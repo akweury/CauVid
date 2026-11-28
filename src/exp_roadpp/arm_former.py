@@ -166,6 +166,24 @@ def load_model(model_file, device="cpu"):
     return model.to(device).eval()
 
 
+LEAD_M = 20.0    # m: a leader at most this far ahead (free gap) holds the vehicle back (`lead_waiting`)
+
+
+def lead_waiting(world_t, sid, lead_m=LEAD_M):
+    """Has the vehicle sid a leader on its own lane within lead_m m (free gap), i.e. a vehicle ahead of it that has
+    not entered the junction yet (the same incoming lane)? None if unknown: not in the world state or not on an
+    incoming edge ("<arm>2C"). The ego counts as a leader."""
+    v = world_t["veh"].get(sid)
+    if v is None or not v["road"].endswith("2C"):
+        return None
+    for uid, u in world_t["veh"].items():
+        if uid == sid or u["lane"] != v["lane"] or u["lane_pos"] <= v["lane_pos"]:
+            continue
+        if u["lane_pos"] - u["length"] - v["lane_pos"] <= lead_m:
+            return True
+    return False
+
+
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
@@ -208,6 +226,21 @@ class ArmPredictor:
             if need_gt and arms[tt] is not None:
                 lab = frame_labels(vt, toks, world[min(tt - 1, len(world) - 1)], arms[tt], angles)[js[ok]]
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
+        return out
+
+    def lead_rows(self, vid, video_atoms, n, t):
+        """(rows,) long `lead_waiting` of agent n[i] at frame t[i] (world state t - 1): 1 / 0, -1 unknown."""
+        with gzip.open(self.dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
+            world = json.load(fh)
+        agent_ids = step05.video_agent_ids(video_atoms)
+        sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
+        out = torch.full((len(n),), -1, dtype=torch.long)
+        for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
+            if a not in sumo_id or sumo_id[a] is None:
+                continue
+            r = lead_waiting(world[min(max(tt - 1, 0), len(world) - 1)], sumo_id[a])
+            if r is not None:
+                out[i] = int(r)
         return out
 
 

@@ -26,6 +26,10 @@ Arm literals (2026-11-28, the user: which arm of the junction the car is on, rel
       (rule_lab/arm_former_scene.pt; run --arm_former first) over the agents of the row's frame;
   armgt:<class>  the simulator's arm (the upper bound; unknown after the ego left the junction);
   each also negated ("!arm:own": the arm known and not own); unknown (no box, not a vehicle): both False.
+Leader literal (2026-11-28, the user; simulator truth, a test before a predicted version):
+  leadgt:waiting  the car has a vehicle ahead on its own incoming lane within `arm_former.LEAD_M` m (free gap) that
+      has not entered the junction (the ego counts); "!leadgt:waiting": on an incoming lane without one; unknown
+      (not on an incoming edge, e.g. already in the junction or leaving it): both False.
   The table "traffic light size" gives the precision of the at-risk rows (and of the first rule's rows) per decile
   of that height (train deciles) and without a traffic light, to choose the range. Per rule on the head's at-risk rows (as
 `pair_table`): rows, precision, row recall, onsets, onset recall, and its negative rows by what the agent does
@@ -144,9 +148,12 @@ def jun_literals(spec):
 ARM_LITS = [f"{p}{k}:{c}" for k in ("arm", "armgt") for c in arm_former.CLASSES for p in ("", "!")]
 
 
+LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting"]
+
+
 def arm_literals(spec):
     """The arm literals written in a rules spec."""
-    return [x for x in ARM_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+    return [x for x in ARM_LITS + LEAD_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
 
 
 def ext_literals(spec):
@@ -160,7 +167,7 @@ def ext_sources(spec, dataset, rule_lab, device="cpu"):
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None) if jl else None)
     arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if any(x.lstrip("!").startswith("arm:") for x in al)
-                                   else None, device) if al else None)
+                                   else None, device) if al else None)          # also the leadgt literals
     return jun, arm
 
 
@@ -201,6 +208,7 @@ the arm is unknown)."""
     need_seen = any("seen" in x for x in jun_lits)
     need_pred = any("pred" in x for x in jun_lits)
     arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
+    lead_lits = [x for x in ext_lits if x.lstrip("!").startswith("leadgt:")]
     need_arm = any(x.lstrip("!").startswith("arm:") for x in arm_lits)
     need_armgt = any(x.lstrip("!").startswith("armgt:") for x in arm_lits)
     for v, vid in enumerate(tqdm(d["vids"], desc=f"{split}: boxes")):
@@ -228,6 +236,10 @@ the arm is unknown)."""
                 val = ac[:, 0 if kind == "arm" else 1]
                 ci = arm_former.CLASSES.index(c)
                 jc[rows, ext_lits.index(x)] = ((val >= 0) & (val != ci)) if x.startswith("!") else (val == ci)
+        if lead_lits:
+            lc = arm.lead_rows(vid, atoms[vid], n, t)                                        # 1 / 0 / -1 unknown
+            for x in lead_lits:
+                jc[rows, ext_lits.index(x)] = (lc == 0) if x.startswith("!") else (lc == 1)
         tl = [i for i, c in enumerate(classes) if c == "TL"]
         if tl:
             hts = (vb[:, tl, 3] - vb[:, tl, 1]).nan_to_num(nan=-1.0).max(dim=1).values      # (T,)
