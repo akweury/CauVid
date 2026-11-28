@@ -33,6 +33,7 @@ Leader literal (2026-11-28, the user; simulator truth, a test before a predicted
   slowgt:approach  the car is on its incoming edge (not in the junction yet) and stopped (< 0.3 m/s) or braking
       (< -1.5 m/s^2), the simulator's instantaneous values (2026-11-28, the user: it will not enter); negated: on the
       incoming edge, neither; unknown as leadgt.
+  stopgt:approach  the car is on its incoming edge and stopped (< 0.3 m/s): waiting before the junction.
   The table "traffic light size" gives the precision of the at-risk rows (and of the first rule's rows) per decile
   of that height (train deciles) and without a traffic light, to choose the range. Per rule on the head's at-risk rows (as
 `pair_table`): rows, precision, row recall, onsets, onset recall, and its negative rows by what the agent does
@@ -155,7 +156,9 @@ def jun_literals(spec):
 ARM_LITS = [f"{p}{k}:{c}" for k in ("arm", "armgt") for c in arm_former.CLASSES for p in ("", "!")]
 
 
-LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:approach"]
+LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:approach", "stopgt:approach",
+             "!stopgt:approach"]
+TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2}            # columns of `ArmPredictor.truth_rows`
 
 
 def arm_literals(spec):
@@ -215,7 +218,7 @@ the arm is unknown)."""
     need_seen = any("seen" in x for x in jun_lits)
     need_pred = any("pred" in x for x in jun_lits)
     arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
-    lead_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("leadgt", "slowgt")]
+    lead_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in TRUTH_COL]
     need_arm = any(x.lstrip("!").startswith("arm:") for x in arm_lits)
     need_armgt = any(x.lstrip("!").startswith("armgt:") for x in arm_lits)
     for v, vid in enumerate(tqdm(d["vids"], desc=f"{split}: boxes")):
@@ -244,9 +247,9 @@ the arm is unknown)."""
                 ci = arm_former.CLASSES.index(c)
                 jc[rows, ext_lits.index(x)] = ((val >= 0) & (val != ci)) if x.startswith("!") else (val == ci)
         if lead_lits:
-            lc = arm.truth_rows(vid, atoms[vid], n, t)                     # (rows, [lead, slow]): 1 / 0 / -1 unknown
+            lc = arm.truth_rows(vid, atoms[vid], n, t)              # (rows, [lead, slow, stop]): 1 / 0 / -1 unknown
             for x in lead_lits:
-                val = lc[:, 0 if x.lstrip("!").startswith("leadgt") else 1]
+                val = lc[:, TRUTH_COL[x.lstrip("!").split(":")[0]]]
                 jc[rows, ext_lits.index(x)] = (val == 0) if x.startswith("!") else (val == 1)
         tl = [i for i, c in enumerate(classes) if c == "TL"]
         if tl:
