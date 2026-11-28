@@ -387,7 +387,7 @@ def main():
                              "recall: onsets predicted by some row of the agent before them")
     parser.add_argument("--hr_vis", type=int, default=10,
                         help="keyframes of this many val failures and misses of the rules' union (0: none)")
-    parser.add_argument("--hr_lead", type=int, default=1,
+    parser.add_argument("--hr_lead", type=int, default=10,
                         help="eventual: an onset counts (recall) only if the agent is in view at least this many frames "
                              "before it; a rule row predicts it only this early")
     parser.add_argument("--hr_edge", type=float, default=0.02, help="box literals: a side this close to the border")

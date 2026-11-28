@@ -42,7 +42,7 @@ def when_text(s, zero):
 
 
 def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, vids, num, H, S, eventual, head, rng,
-                missed=True, fail=True, seen_s=None, lead=1, visible=None):
+                missed=True, fail=True, seen_s=None, lead=10, visible=None):
     """(cases [(video index, agent, reference frame, case name, why, kind)], why_at) of the rules' union m (rows,
     already within the scope in_scope) on the table t: missed onsets (kind "missed"; why_at(row) gives the failing
     conditions per rule) and failures (kind early / later / after / never). eventual: no timing (`hand_rules
@@ -186,6 +186,9 @@ def main():
     parser.add_argument("--kf_eventual", type=str, default="False",
                         help="rule modes, no timing (as hand_rules --hr_eventual): missed = onsets with no rule row of "
                              "the agent before them (after its previous onset)")
+    parser.add_argument("--kf_lead", type=int, default=10,
+                        help="eventual: an onset counts only if the agent is in view in each of the this many frames "
+                             "before it; a rule row predicts it only this early (as hand_rules --hr_lead)")
     parser.add_argument("--kf_seed", type=int, default=0)
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
@@ -254,7 +257,8 @@ def main():
         m = m & in_scope                                                 # --kf_scope: only its rows
         cases, why_at = error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, d["vids"], num, H,
                                     S, args.kf_eventual == "True", args.kf_head, rng, missed=missed, fail=fail,
-                                    seen_s=args.kf_seen_s, visible=hand_rules.box_visible(t, len(used)))
+                                    seen_s=args.kf_seen_s, lead=args.kf_lead,
+                                    visible=hand_rules.box_visible(t, len(used)))
 
     # failures: one folder per rule (a short hash of its text), so runs of different rules do not mix
     mode_tag = {"failures": "fail", "missed": "missed", "errors": "errors"}.get(args.kf_mode)
