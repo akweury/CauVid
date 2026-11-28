@@ -38,6 +38,9 @@ Leader literal (2026-11-28, the user; simulator truth, a test before a predicted
 `pair_table`): rows, precision, row recall, onsets, onset recall, and its negative rows by what the agent does
 (`pair_table.fp_classes`: early / later / after / never). Last: the union of the rules (the head predicted if any
 holds). An unknown literal stops with the closest names.
+Known outcomes only (2026-11-28, the user): a row without a hit where the agent leaves the view within the hit window
+is dropped from every number (base P, rule P, failures, traffic light table); onset recall is unchanged (hits are
+known).
 Failures (negative rows, 2026-11-28, the user): is it the timing (the agent does the head, but earlier / later than the
 hit window: early, later, after) or does the agent do something else (never)? For the "never" rows: the agent's
 label atoms of its own class (not the head) that switch on within the hit window and within the horizon, as shares
@@ -273,6 +276,9 @@ def main():
     parser.add_argument("--hr_rules", type=str, default=CAR_JUN, help="rules ';' separated, literals ' & '")
     parser.add_argument("--hr_train_videos", type=int, default=1000, help="train videos (the first; 0: all)")
     parser.add_argument("--hr_val_videos", type=int, default=500, help="val videos (the first; 0: all)")
+    parser.add_argument("--hr_scope", type=str, default="",
+                        help="evaluate only on the rows where this condition holds (a rule body, e.g. "
+                             "'(armgt:left | armgt:right)'): base P, P, recall (of the onsets in scope), failures")
     parser.add_argument("--hr_edge", type=float, default=0.02, help="box literals: a side this close to the border")
     parser.add_argument("--hr_move", type=int, default=5, help="box literals: frames of the move")
     args = utils_pipe.parse_args(parser)
@@ -288,11 +294,14 @@ def main():
 
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
-    tl_lits = tl_literals(args.hr_rules)
-    ext_lits = ext_literals(args.hr_rules)
-    jun, arm = ext_sources(args.hr_rules, args.dataset_path, args.output_dir / "rule_lab", device)
-    rules, labels = parse_rules(args.hr_rules, {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS}})
-    lits = {t for r in rules for t in rule_literals(r)}
+    spec = args.hr_rules + (f"; {args.hr_scope}" if args.hr_scope else "")      # every literal of rules and scope
+    tl_lits = tl_literals(spec)
+    ext_lits = ext_literals(spec)
+    jun, arm = ext_sources(spec, args.dataset_path, args.output_dir / "rule_lab", device)
+    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS}}
+    rules, labels = parse_rules(args.hr_rules, known_lits)
+    scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
+    lits = {t for r in rules + ([scope] if scope else []) for t in rule_literals(r)}
     used = sorted({lit_of[t] for t in lits if t in lit_of})
     extra = BOX_LITS + tl_lits + ext_lits                                   # computed columns after the literals
     col = {t: used.index(lit_of[t]) if t in lit_of else len(used) + extra.index(t) for t in lits}
@@ -339,57 +348,75 @@ def main():
 
     out = []
     union = {sp: torch.zeros(len(t["F"]), dtype=torch.bool, device=device) for sp, t in data.items()}
+    union_all = {sp: torch.zeros(len(t["F"]), dtype=torch.bool, device=device) for sp, t in data.items()}
+    # Only rows with a known outcome count (2026-11-28, the user): a hit, or the agent stays in view over the hit
+    # window; rows where it leaves the view before (no hit seen) are dropped from every number below.
+    known = {sp: t["y"] | (t["leave"] > w * S) for sp, t in data.items()}
     mask = lambda t, r: rule_holds(t, r, col)
+    if scope is not None:                       # --hr_scope: only its rows count, as if the data were only those
+        known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
+    base = {sp: summary(t, known[sp]) for sp, t in data.items()}
 
     text = rule_text
     for r, lab in list(zip(rules, labels)) + [(None, None)]:
         res = {"rule": (f"[{lab}] " if lab else "") + text(r) if r else "UNION of the rules above"}
         for sp, t in data.items():
-            m = mask(t, r) if r else union[sp]
+            m_all = mask(t, r) if r else union_all[sp]
+            m = m_all & known[sp] if r else union[sp]
             if r:
                 union[sp] |= m
+                union_all[sp] |= m_all
             s = summary(t, m)
             fp = fp_classes(t, m, H, S, masks=True)
             fm = fp.pop("_masks")
+            neg = max(int((m & ~t["y"]).sum()), 1)
             fp["timing"] = sum(fp[k]["share"] for k in ("early", "later", "after"))
-            fp["never_next"] = next_actions(t, fm["never"])
-            # unknown outcome (2026-11-28, the user): no hit and the agent leaves the view within the hit window
-            unk = m & ~t["y"] & (t["leave"] <= w * S)
-            fp["never_left_view"] = float((fm["never"] & (t["leave"] < H)).sum()) / max(int(fm["never"].sum()), 1)
-            res[sp] = {**s, "row_recall": s["hit_rows"] / max(t["total_hit"], 1), "fp": fp,
-                       "unknown": int(unk.sum()), "unknown_share": float(unk.sum()) / max(int(m.sum()), 1),
-                       "precision_known": s["hit_rows"] / max(int(m.sum()) - int(unk.sum()), 1)}
+            # never: the agent stays in view over the horizon without doing it (seen) or leaves the view before the
+            # horizon (whether it does it later is not seen)
+            seen = fm["never"] & (t["leave"] >= H)
+            fp["never_seen"] = float(seen.sum()) / neg
+            fp["never_left"] = float((fm["never"] & (t["leave"] < H)).sum()) / neg
+            fp["never_next"] = next_actions(t, seen)
+            dropped = int((m_all & ~known[sp]).sum())
+            # recall of the onsets / hit rows in scope (all of them without --hr_scope)
+            s["onset_recall"] = s["onsets"] / max(base[sp]["onsets"], 1)
+            row_r = s["hit_rows"] / max(base[sp]["hit_rows"], 1)
+            res[sp] = {**s, "row_recall": row_r, "fp": fp,
+                       "f1_rows": 2 * s["precision"] * row_r / max(s["precision"] + row_r, 1e-9),
+                       "dropped": dropped, "dropped_share": dropped / max(int(m_all.sum()), 1)}
         out.append(res)
         tr, va = res["train"], res["val"]
         print(f"[Hand rules] train P {tr['precision']:.3f} onsets {tr['onsets']} | val P {va['precision']:.3f} "
-              f"(known {va['precision_known']:.3f}, unknown {va['unknown_share']:.2f}) "
+              f"(dropped {va['dropped_share']:.2f}) "
               f"onset R {va['onset_recall']:.3f} never {va['fp']['never']['share']:.2f}  {res['rule']}")
 
-    base = {sp: summary(t, torch.ones(len(t["F"]), dtype=torch.bool, device=device)) for sp, t in data.items()}
     md = [f"# Hand rules of {args.hr_head}", "",
           f"Train {len(tr_ids)} videos, base P {base['train']['precision']:.4f}, {base['train']['onsets']} onsets; "
           f"val {len(va_ids)} videos, base P {base['val']['precision']:.4f}, {base['val']['onsets']} onsets. "
           f"Negatives by what the agent does (share of the rule's negative rows): early = its onset comes later "
-          f"within {H} frames, never = it has no onset. Unknown: the rule's rows without a hit where the agent leaves "
-          f"the view within the hit window ({w * S / 10:g} s), the outcome not seen; P known = P without them.", "",
-          "| train P | train onsets | val P | val P known | val unknown | val onset R | val row R | val early | "
+          f"within {H} frames, never = it has no onset. Only rows with a known outcome count (base P too): rows without a "
+          f"hit where the agent leaves the view within the hit window ({w * S / 10:g} s) are dropped (val dropped: "
+          f"their share of the rule's rows)." + (f" Scope: only the rows where {rule_text(scope)} holds; recall of the "
+          f"onsets in scope; F1 of row P and row recall." if scope else ""), "",
+          "| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
           "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"]
     for x in out:
         tr, va = x["train"], x["val"]
-        md.append(f"| {tr['precision']:.3f} | {tr['onsets']} | {va['precision']:.3f} | {va['precision_known']:.3f} | "
-                  f"{va['unknown_share']:.2f} | {va['onset_recall']:.3f} | "
-                  f"{va['row_recall']:.3f} | {va['fp']['early']['share']:.2f} | {va['fp']['never']['share']:.2f} | "
+        md.append(f"| {tr['precision']:.3f} | {tr['onsets']} | {va['precision']:.3f} | "
+                  f"{va['dropped_share']:.2f} | {va['onset_recall']:.3f} | "
+                  f"{va['row_recall']:.3f} | {va['f1_rows']:.3f} | {va['fp']['early']['share']:.2f} | {va['fp']['never']['share']:.2f} | "
                   f"{x['rule']} |")
     acts = lambda x: ", ".join(f"{a} {v:.2f}" for a, v in x["top"]) + f"; nothing new {x['nothing_new']:.2f}"
     md += ["", "## Failures on val: timing or another action", "",
-           f"timing: the agent does {args.hr_head} but outside the hit window (early / later / after); other: it never "
-           f"does it. Next actions of the 'other' rows: its labels switching on within {w * S / 10:g} s (the hit "
-           f"window) and {H / 10:g} s, as shares of those rows.", "",
-           f"| rule | timing | other | other: left the view within {H / 10:g} s | other: next within {w * S / 10:g} s "
-           f"| other: next within {H / 10:g} s |", "|---|---|---|---|---|---|"]
+           f"Shares of the rule's negative rows (known outcome). timing: the agent does {args.hr_head} but outside the "
+           f"hit window (early / later / after); never, seen: it stays in view {H / 10:g} s and does not; never, left "
+           f"later: it leaves the view within {H / 10:g} s (after the hit window) without doing it, later unknown. Next "
+           f"actions of the 'never, seen' rows: its labels switching on within {w * S / 10:g} s and {H / 10:g} s.", "",
+           f"| rule | timing | never, seen | never, left later | next within {w * S / 10:g} s "
+           f"| next within {H / 10:g} s |", "|---|---|---|---|---|---|"]
     for x in out:
         f = x["val"]["fp"]
-        md.append(f"| {x['rule']} | {f['timing']:.2f} | {f['never']['share']:.2f} | {f['never_left_view']:.2f} | "
+        md.append(f"| {x['rule']} | {f['timing']:.2f} | {f['never_seen']:.2f} | {f['never_left']:.2f} | "
                   f"{acts(f['never_next']['hit_window'])} | {acts(f['never_next']['horizon'])} |")
     # Traffic light size: precision per decile of the TL height (train deciles), all rows and the first rule's rows
     trh = data["train"]["tl_h"]
@@ -407,6 +434,7 @@ def main():
         for sp, t in data.items():
             hh = t["tl_h"]
             b = torch.isnan(hh) if i == len(edges) - 1 else (hh >= edges[i]) & (hh < edges[i + 1])
+            b = b & known[sp]
             ev = eventual[sp]
             rm = b & mask(t, first_rule) if first_rule else b
             row[sp] = {"rows": int(b.sum()), "precision": float(t["y"][b].float().mean()) if b.any() else 0.0,
@@ -427,7 +455,7 @@ def main():
                   f"{va['eventual']:.3f} | {va['rule_rows']} | {va['rule_precision']:.3f} |")
     stem = args.output_dir / "rule_lab" / f"hand_{args.hr_head.replace(':', '_')}"
     open(f"{stem}.md", "w").write("\n".join(md) + "\n")
-    utils_data.save_json({"head": args.hr_head, "base": base, "rules": out, "tl_size": tl_rows}, f"{stem}.json")
+    utils_data.save_json({"head": args.hr_head, "scope": args.hr_scope, "base": base, "rules": out, "tl_size": tl_rows}, f"{stem}.json")
     print("\n".join(md))
     print(f"\n[Hand rules] {stem}.md / .json")
 
