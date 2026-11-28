@@ -42,7 +42,7 @@ def when_text(s, zero):
 
 
 def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, vids, num, H, S, eventual, head, rng,
-                missed=True, fail=True, seen_s=None, lead=1):
+                missed=True, fail=True, seen_s=None, lead=1, visible=None):
     """(cases [(video index, agent, reference frame, case name, why, kind)], why_at) of the rules' union m (rows,
     already within the scope in_scope) on the table t: missed onsets (kind "missed"; why_at(row) gives the failing
     conditions per rule) and failures (kind early / later / after / never). eventual: no timing (`hand_rules
@@ -58,7 +58,12 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
             last[(v, n, tt + f)] = i
         all_on = set(last)
         if eventual:
-            known = hand_rules.eventual_targets(t, H, S) | (leave.to(device) >= hand_rules.LEAVE_NEVER)
+            y_ev = hand_rules.eventual_targets(t, H, S)
+            known = y_ev | (leave.to(device) >= hand_rules.LEAVE_NEVER)
+            # onsets without the agent in view right before them: not counted (as hand_rules)
+            unseen = hand_rules.unseen_onsets(t, visible if visible is not None else in_scope, all_on, lead)
+            known = known & ~hand_rules.rows_toward(t, y_ev, unseen)
+            all_on = all_on - unseen
             in_on = hand_rules.eventual_onsets(t, known & in_scope, all_on, lead)
             caught = hand_rules.eventual_onsets(t, m & known, in_on, lead)
         else:
@@ -249,7 +254,7 @@ def main():
         m = m & in_scope                                                 # --kf_scope: only its rows
         cases, why_at = error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, d["vids"], num, H,
                                     S, args.kf_eventual == "True", args.kf_head, rng, missed=missed, fail=fail,
-                                    seen_s=args.kf_seen_s)
+                                    seen_s=args.kf_seen_s, visible=hand_rules.box_visible(t, len(used)))
 
     # failures: one folder per rule (a short hash of its text), so runs of different rules do not mix
     mode_tag = {"failures": "fail", "missed": "missed", "errors": "errors"}.get(args.kf_mode)

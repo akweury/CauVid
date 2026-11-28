@@ -332,6 +332,33 @@ def eventual_onsets(t, m, within, lead=1):
     return caught
 
 
+def unseen_onsets(t, visible, onsets, lead=1):
+    """The onsets (video, agent, frame) whose agent is not in view (a row with a box, visible) in each of the lead
+    frames right before it (2026-11-28, the user: e.g. it appears already in the junction; the model sees the junction
+    at once, nothing to predict)."""
+    vis = {tuple(r[:3]) for r in t["meta"][visible.to(t["meta"].device)].cpu().tolist()}
+    return {(v, n, f) for v, n, f in onsets if any((v, n, f - k) not in vis for k in range(1, lead + 1))}
+
+
+def rows_toward(t, rows, onsets):
+    """(rows,) bool: rows (a mask) whose agent's next onset (at or after the row's frame) is one of onsets."""
+    meta = t["meta"].cpu()
+    by_agent = {}
+    for v, n, tt, f in meta[t["y"].cpu()].tolist():
+        by_agent.setdefault((v, n), set()).add(tt + f)
+    by_agent = {k: sorted(x) for k, x in by_agent.items()}
+    out = torch.zeros(len(meta), dtype=torch.bool)
+    idx = torch.nonzero(rows.cpu()).flatten().tolist()
+    for i, (v, n, tt, _f) in zip(idx, meta[idx].tolist()):
+        ons = by_agent.get((v, n))
+        if not ons:
+            continue
+        j = bisect.bisect_left(ons, tt)
+        if j < len(ons) and (v, n, ons[j]) in onsets:
+            out[i] = True
+    return out.to(rows.device)
+
+
 def box_visible(t, offset):
     """(rows,) bool: the agent has a GT box at the row's frame (the box literals' columns start at offset; an edge
     literal or its negation holds iff there is a box)."""
@@ -452,6 +479,14 @@ def main():
         known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
     # the onsets in scope: of the hit rows (timed) / of any known row of the agent before them (eventual)
     all_onsets = {sp: onset_set(t, torch.ones_like(t["y"])) for sp, t in data.items()}
+    if eventual:
+        # onsets whose agent is not in view right before them (e.g. it appears already in the junction): nothing to
+        # predict; out of recall, and the rows toward them out of precision (2026-11-28, the user)
+        for sp, t in data.items():
+            unseen = unseen_onsets(t, box_visible(t, len(used)), all_onsets[sp], args.hr_lead)
+            known[sp] = known[sp] & ~rows_toward(t, t["y_eval"], unseen)
+            all_onsets[sp] = all_onsets[sp] - unseen
+            print(f"[Hand rules] {sp}: {len(unseen)} onsets without the agent in view right before them, not counted")
     scope_onsets = {sp: (eventual_onsets(t, known[sp], all_onsets[sp], args.hr_lead) if eventual
                          else onset_set(t, known[sp]))
                     for sp, t in data.items()}
@@ -511,7 +546,8 @@ def main():
            f"wrong if it stays in view to the video's end without; rows where it leaves the view without doing it are "
            f"dropped; onset recall: onsets with a rule row of the "
            f"agent in view >= {args.hr_lead} frame(s) before them (after its previous onset; onsets without such a "
-           f"frame, e.g. the agent appears in the junction, are not counted); only rows with the agent in view; row recall / F1 over the rows of agents that do it later."
+           f"frame, e.g. the agent appears in the junction, are not counted, nor the rows toward "
+           f"them in precision); only rows with the agent in view; row recall / F1 over the rows of agents that do it later."
            if eventual else ""), "",
           "| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
           "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"]
@@ -586,7 +622,7 @@ def main():
             m |= mask(t, r)
         cases, why_at = jun_keyframes.error_cases(
             t, m & in_scope, in_scope, rules, labels, col, t["leave"], t["next"], sel_names, t["vids"], args.hr_vis,
-            H, S, eventual, args.hr_head, random.Random(0), lead=args.hr_lead)
+            H, S, eventual, args.hr_head, random.Random(0), lead=args.hr_lead, visible=box_visible(t, len(used)))
         tag = hashlib.md5((args.hr_rules + args.hr_scope + str(eventual)).encode()).hexdigest()[:6]
         out_dir = args.output_dir / "keyframes" / (f"{args.hr_head.replace(':', '_')}_hand_{tag}"
                                                    + time.strftime("_%Y%m%d-%H%M%S"))
