@@ -287,7 +287,7 @@ def main():
     tl_lits = tl_literals(args.hr_rules)
     ext_lits = ext_literals(args.hr_rules)
     jun, arm = ext_sources(args.hr_rules, args.dataset_path, args.output_dir / "rule_lab", device)
-    rules, labels = parse_rules(args.hr_rules, {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS}})
+    rules, labels = parse_rules(args.hr_rules, {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS}})
     lits = {t for r in rules for t in rule_literals(r)}
     used = sorted({lit_of[t] for t in lits if t in lit_of})
     extra = BOX_LITS + tl_lits + ext_lits                                   # computed columns after the literals
