@@ -217,7 +217,8 @@ def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None
             if ln:
                 lines.append((f"[event] {ln}", "#000000"))
     elif title is not None:
-        top.set_title(title + ("\n" if title_red else ""), fontsize=12 * fs, loc="left", pad=12 if title_red else 6)
+        n_red = title_red.count("\n") + 1 if title_red else 0          # red lines under the title
+        top.set_title(title + "\n" * n_red, fontsize=12 * fs, loc="left", pad=12 if title_red else 6)
         if title_red:                                               # in the title's last (empty) line
             top.text(0, 1.015, title_red, transform=top.transAxes, ha="left", va="bottom", color="red",
                      fontsize=12 * fs)
@@ -282,7 +283,8 @@ def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None
             fig.text(0.01, 1 - (0.08 + i * line_h) / total_h, text, fontsize=9 * fs, color=col, ha="left", va="top")
         fig.subplots_adjust(left=0.01, right=0.99, bottom=0.02, top=1 - text_h / total_h, wspace=0.04)
     elif title is not None:
-        fig.subplots_adjust(left=0.01, right=0.99, bottom=0.02, top=0.84 if title_red else 0.90, wspace=0.04)
+        n_red = title_red.count("\n") + 1 if title_red else 0
+        fig.subplots_adjust(left=0.01, right=0.99, bottom=0.02, top=0.90 - 0.06 * n_red, wspace=0.04)
     else:
         cam_ax.set_title(f"camera view: {len(annos)} GT boxes\n" + (textwrap.fill(note, int(110 / fs)) if note else ""),
                          fontsize=9 * fs, loc="left")
