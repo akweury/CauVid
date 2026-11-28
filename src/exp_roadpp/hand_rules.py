@@ -271,6 +271,17 @@ the arm is unknown)."""
     return out, tl_h, leave, jc
 
 
+def _plain(o):
+    """o with every tensor (also inside dicts / lists) as plain numbers, for the JSON file."""
+    if isinstance(o, torch.Tensor):
+        return o.item() if o.numel() == 1 else o.tolist()
+    if isinstance(o, dict):
+        return {k: _plain(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_plain(v) for v in o]
+    return o
+
+
 def eventual_targets(t, H, S):
     """(rows,) bool: the agent does the head at some later time (a hit, or an onset after the hit window: early /
     later of `fp_classes`), whatever the timing."""
@@ -521,7 +532,7 @@ def main():
                   f"{va['eventual']:.3f} | {va['rule_rows']} | {va['rule_precision']:.3f} |")
     stem = args.output_dir / "rule_lab" / f"hand_{args.hr_head.replace(':', '_')}"
     open(f"{stem}.md", "w").write("\n".join(md) + "\n")
-    utils_data.save_json({"head": args.hr_head, "scope": args.hr_scope, "eventual": eventual, "base": base, "rules": out, "tl_size": tl_rows}, f"{stem}.json")
+    utils_data.save_json(_plain({"head": args.hr_head, "scope": args.hr_scope, "eventual": eventual, "base": base, "rules": out, "tl_size": tl_rows}), f"{stem}.json")
     print("\n".join(md))
     print(f"\n[Hand rules] {stem}.md / .json")
 
