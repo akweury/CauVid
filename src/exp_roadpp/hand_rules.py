@@ -235,8 +235,13 @@ the arm is unknown)."""
         vb, classes, has = step05._agent_boxes(boxes, vid, atoms[vid], X)
         n, t = meta[rows, 1], meta[rows, 2].clamp(max=vb.shape[0] - 1)
         T = has.shape[0]
-        gone = torch.full(has.shape, LEAVE_NEVER, dtype=torch.long)             # first frame > t without a box
-        for f in range(T - 2, -1, -1):
+        # first frame > t without a box (LEAVE_NEVER: in view to the video's end). The video's end is its last frame
+        # with any box: the tensor's last frame(s) may have none for every agent, which made every agent "leave the
+        # view" at the end (2026-11-28: no known negatives at all, base P 1.0)
+        any_box = torch.nonzero(has.any(dim=1)).flatten()
+        last = int(any_box[-1]) if len(any_box) else T - 1
+        gone = torch.full(has.shape, LEAVE_NEVER, dtype=torch.long)
+        for f in range(last - 1, -1, -1):
             gone[f] = torch.where(~has[f + 1], torch.tensor(f + 1), gone[f + 1])
         g = gone[t, n]
         leave[rows] = torch.where(g < LEAVE_NEVER, g - t, torch.tensor(LEAVE_NEVER))
