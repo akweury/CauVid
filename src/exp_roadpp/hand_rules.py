@@ -195,6 +195,8 @@ the arm is unknown)."""
     tl_h = torch.full((len(meta),), float("nan"))
     leave = torch.full((len(meta),), LEAVE_NEVER, dtype=torch.long)
     jc = torch.zeros((len(meta), len(ext_lits)), dtype=torch.bool)
+    # the junction / arm models see the label atoms only (the vocabulary's first atoms, `step05.load_vocabulary`)
+    num_label = len(utils_data.load_json(cfg["unique_atoms_file"])) if ext_lits else num_atoms
     jun_lits = [x for x in ext_lits if x.lstrip("!").startswith("jun:")]
     need_seen = any("seen" in x for x in jun_lits)
     need_pred = any("pred" in x for x in jun_lits)
@@ -215,12 +217,12 @@ the arm is unknown)."""
         g = gone[t, n]
         leave[rows] = torch.where(g < LEAVE_NEVER, g - t, torch.tensor(LEAVE_NEVER))
         if jun_lits:
-            fc = jun.frame_columns(vid, X, vb, classes, need_seen, need_pred)[t]           # (rows, [seen, pred])
+            fc = jun.frame_columns(vid, X[:, :, :num_label], vb, classes, need_seen, need_pred)[t]           # (rows, [seen, pred])
             for x in jun_lits:
                 val = fc[:, 0 if "seen" in x else 1]
                 jc[rows, ext_lits.index(x)] = ~val if x.startswith("!") else val
         if arm_lits:
-            ac = arm.rows(vid, atoms[vid], boxes, X, n, t, need_arm, need_armgt)        # (rows, [pred, sim])
+            ac = arm.rows(vid, atoms[vid], boxes, X[:, :, :num_label], n, t, need_arm, need_armgt)        # (rows, [pred, sim])
             for x in arm_lits:
                 kind, c = x.lstrip("!").split(":")
                 val = ac[:, 0 if kind == "arm" else 1]

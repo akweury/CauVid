@@ -192,6 +192,9 @@ class ArmPredictor:
             if not vt.has[tt].any():
                 continue
             toks, feat = vt.frame(tt, cap=None)
+            if need_pred and feat.shape[1] != self.model.inp[0].in_features:
+                raise ValueError(f"arm model expects {self.model.inp[0].in_features} inputs, got {feat.shape[1]} "
+                                 "(pass X with the label atoms only)")
             pos = {a: j for j, a in enumerate(toks)}
             js = torch.tensor([pos.get(int(a), -1) for a in n[sel]])
             ok = (js >= 0) & ~vt.is_tl[n[sel]]

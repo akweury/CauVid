@@ -184,6 +184,8 @@ class JunVisibility:
             if self.model is None:
                 raise FileNotFoundError("jun:pred needs the model of jun_visible.py (run --jun_visible first)")
             m = self.model
+            if "num_atoms" in m and X.shape[2] != m["num_atoms"]:
+                raise ValueError(f"jun model expects {m['num_atoms']} label atoms, got {X.shape[2]}")
             F = video_features(X, video_tl_h(vb, classes))[:, m["cols"]].float()
             out[:, 1] = torch.sigmoid(F @ m["weight"] + m["bias"]) >= m["threshold"]
         return out
@@ -340,7 +342,7 @@ def main():
         print(f"[JunVisible] {var}: AP {aps}, P/R at {args.jv_threshold}: {res['variants'][var]['pr_at_threshold']}")
         if var == "no_jun":                                  # the model of hand_rules' jun:pred
             models[var] = {"cols": cols, "weight": lin.weight.detach()[0].clone(), "bias": float(lin.bias),
-                           "threshold": args.jv_threshold, "min_px": args.jv_min_px,
+                           "threshold": args.jv_threshold, "min_px": args.jv_min_px, "num_atoms": A,
                            "fnames": [fnames[c] for c in cols]}
     out = args.output_dir / "rule_lab"
     out.mkdir(parents=True, exist_ok=True)
