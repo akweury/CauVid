@@ -1,0 +1,297 @@
+"""On which arm of the junction is each vehicle? A Transformer over the agents of a frame (2026-11-28, the user):
+for junctions without a traffic light, the arm a car is on (relative to the ego) may tell what it will do; no rule
+decides it, a trained network does. Single-junction SUMO maps (sumo_maps_v*) only.
+
+Target per vehicle and frame (SUMO world state, not shown to the model), relative to the ego's arm (the arm it
+approaches on; while the ego is inside the junction the arm it came from; frames after it left are skipped):
+  own (the ego's arm), opp (the opposite arm, |angle| > 135 deg), left, right (by the arms' angles in the map spec),
+  jun (on an internal lane ":C...": in the junction). Other roads (none on these maps) are ignored.
+
+Tokens of frame t (inputs only from the current atoms and GT boxes, as the other models):
+  every agent with a box at t (the vehicles, traffic lights, pedestrians; at most MAX_TOKENS, the largest boxes) and
+  the ego: its box at t and the change of its box over the last HIST frames (every HIST_STEP), present flags, its
+  label atoms at t and any in the last RECENT frames, the flags ego / traffic light.
+Variants: "token" (no attention: each agent alone) and "scene" (--af_layers Transformer layers over the frame's
+tokens). Cross entropy on the labelled vehicles; the epoch with the best val accuracy is kept; accuracy, balanced
+accuracy and the confusion matrix on val / test, also split by a traffic light in view.
+
+    ./run_roadpp_docker.sh --gpu 3 --arm_former -- --exp sumo_maps_v8 --machine dgx-jing --run_id 20261125-v8_lab
+Writes <output_dir>/rule_lab/arm_former.md / .json and arm_former_<variant>.pt (the weights).
+"""
+import gzip
+import json
+import re
+from pathlib import Path
+
+import torch
+from torch import nn
+from tqdm import tqdm
+
+from src.exp_roadpp import config, step05, utils_data, utils_pipe
+from src.exp_roadpp.synth.sumo import scenario
+
+CLASSES = ("own", "opp", "left", "right", "jun")
+IGNORE = -100
+HIST, HIST_STEP = 20, 2       # frames of box history, every HIST_STEP
+RECENT = 20                   # frames of the "recent" atoms
+MAX_TOKENS = 48
+ARM_RE = re.compile(r"^(?:([A-Za-z]+)2C|C2([A-Za-z]+))$")
+
+
+def _wrap(d):
+    return (d + 180.0) % 360.0 - 180.0
+
+
+def arm_of(road):
+    """The arm of an edge "<arm>2C" / "C2<arm>", "jun" for an internal lane, else None."""
+    if road.startswith(":"):
+        return "jun"
+    m = ARM_RE.match(road)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def arm_class(road, ego_arm, angles):
+    """CLASSES index of a vehicle on road, relative to the ego's arm; IGNORE if unknown."""
+    arm = arm_of(road)
+    if arm is None or (arm != "jun" and arm not in angles):
+        return IGNORE
+    if arm == "jun":
+        return CLASSES.index("jun")
+    if arm == ego_arm:
+        return CLASSES.index("own")
+    d = _wrap(angles[arm] - angles[ego_arm])      # arm angles from +x, ccw: the left arm is at -90 of the ego's
+    if abs(d) > 135.0:
+        return CLASSES.index("opp")
+    return CLASSES.index("left" if d < 0 else "right")
+
+
+def map_angles(dataset, vid, index):
+    """{arm: angle} of the video's map (maps.json spec; the default four-way junction without an index)."""
+    if index is None:
+        spec = scenario.DEFAULT_SPEC
+    else:
+        entry = index["maps"].get(index.get("videos", {}).get(vid)) or {}
+        spec = entry.get("spec", entry)
+    return {a: float(v["angle"]) for a, v in spec.get("arms", {}).items()}
+
+
+def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
+    """[(features (n, D) half, labels (n,) long, traffic light in view)] of the frames every step of one video."""
+    X = step05.build_video_tensor(video_atoms, num_atoms)                 # (T, N, A)
+    T = X.shape[0]
+    if T < 2:
+        return []
+    agent_ids = step05.video_agent_ids(video_atoms)
+    vb, classes, has = step05._agent_boxes(boxes, vid, video_atoms, X)
+    ego_n = agent_ids.get(None)
+    sumo_id = {n: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, n in agent_ids.items()}
+    is_tl = torch.tensor([c in ("TL", "OthTL") for c in classes])
+    cum = torch.cat([torch.zeros((1,) + X.shape[1:]), X.float().cumsum(0)])  # (T + 1, N, A)
+    offs = list(range(HIST_STEP, HIST + 1, HIST_STEP))
+    out, ego_arm = [], None
+    for t in range(1, T):
+        w = world[min(t - 1, len(world) - 1)]
+        ego = w["veh"].get("ego")
+        if ego is None:
+            continue
+        a = arm_of(ego["road"])
+        if a not in (None, "jun") and ego["road"].endswith("2C"):
+            ego_arm = a                                                   # approaching on this arm
+        elif a != "jun":
+            ego_arm = None                                                # left the junction (or unknown)
+        if ego_arm is None or t % step:
+            continue
+        toks = torch.nonzero(has[t]).flatten()
+        if len(toks) > MAX_TOKENS - 1:
+            hts = vb[t, toks, 3] - vb[t, toks, 1]
+            toks = toks[torch.argsort(hts, descending=True)[:MAX_TOKENS - 1]]
+        toks = toks.tolist() + ([ego_n] if ego_n is not None else [])
+        idx = torch.tensor(toks, dtype=torch.long)
+        cur = vb[t, idx].nan_to_num(0.0)                                  # (n, 4); the ego: zeros
+        hist, pres = [], [has[t, idx]]
+        for k in offs:
+            tk = max(t - k, 0)
+            ok = has[tk, idx] & has[t, idx]
+            hist.append(torch.where(ok[:, None], vb[tk, idx].nan_to_num(0.0) - cur, torch.zeros_like(cur)))
+            pres.append(ok)
+        now = X[t, idx].float()
+        recent = ((cum[t + 1, idx] - cum[max(t - RECENT, 0), idx]) > 0).float()
+        flags = torch.stack([idx == (ego_n if ego_n is not None else -1), is_tl[idx]], dim=1).float()
+        feat = torch.cat([cur] + hist + [torch.stack(pres, 1).float(), now, recent, flags], dim=1)
+        labels = torch.full((len(toks),), IGNORE, dtype=torch.long)
+        for j, n in enumerate(toks):
+            v = w["veh"].get(sumo_id.get(n)) if n != ego_n else None
+            if v is not None and not is_tl[n]:
+                labels[j] = arm_class(v["road"], ego_arm, angles)
+        if (labels != IGNORE).any():
+            out.append((feat.half(), labels, bool(is_tl[idx].any())))
+    return out
+
+
+def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index):
+    af, bf = atom_dir / f"{split}_atoms_compressed.json", atom_dir / f"{split}_boxes.pt"
+    if not af.exists() or not bf.exists():
+        print(f"[ArmFormer] no {split} split ({af})")
+        return None
+    atoms = utils_data.load_json(af)
+    boxes = torch.load(bf, map_location="cpu")
+    samples = []
+    for vid in tqdm(sorted(atoms)[:max_videos or None], desc=f"{split}: frames"):
+        with gzip.open(dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
+            world = json.load(fh)
+        samples += video_samples(vid, atoms[vid], boxes, world, map_angles(dataset, vid, index), num_atoms, step)
+    return samples
+
+
+def batches(samples, size, shuffle, gen=None):
+    order = torch.randperm(len(samples), generator=gen) if shuffle else torch.arange(len(samples))
+    for i in range(0, len(samples), size):
+        part = [samples[j] for j in order[i:i + size].tolist()]
+        n = max(s[0].shape[0] for s in part)
+        D = part[0][0].shape[1]
+        F = torch.zeros((len(part), n, D))
+        Y = torch.full((len(part), n), IGNORE, dtype=torch.long)
+        pad = torch.ones((len(part), n), dtype=torch.bool)
+        for b, (f, y, _tl) in enumerate(part):
+            F[b, :len(y)], Y[b, :len(y)], pad[b, :len(y)] = f.float(), y, False
+        tl = torch.tensor([s[2] for s in part])
+        yield F, Y, pad, tl
+
+
+class ArmFormer(nn.Module):
+    def __init__(self, dim_in, dim=128, layers=3, heads=4, dropout=0.1):
+        super().__init__()
+        self.inp = nn.Sequential(nn.Linear(dim_in, dim), nn.GELU(), nn.Linear(dim, dim))
+        self.enc = nn.TransformerEncoder(
+            nn.TransformerEncoderLayer(dim, heads, 4 * dim, dropout, batch_first=True, norm_first=True),
+            layers, enable_nested_tensor=False) if layers else None
+        self.out = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, len(CLASSES)))
+
+    def forward(self, F, pad):
+        h = self.inp(F)
+        if self.enc is not None:
+            h = self.enc(h, src_key_padding_mask=pad)
+        return self.out(h)
+
+
+def evaluate(model, samples, device, size=256):
+    """{"all" / "tl" / "no_tl": {acc, bal_acc, n, confusion (rows: true, row shares)}}."""
+    model.eval()
+    conf = {k: torch.zeros((len(CLASSES), len(CLASSES)), dtype=torch.long) for k in ("all", "tl", "no_tl")}
+    with torch.no_grad():
+        for F, Y, pad, tl in batches(samples, size, False):
+            pred = model(F.to(device), pad.to(device)).argmax(-1).cpu()
+            lab = Y != IGNORE
+            tok_tl = tl[:, None].expand_as(Y)
+            for key, m in (("all", lab), ("tl", lab & tok_tl), ("no_tl", lab & ~tok_tl)):
+                conf[key] += torch.bincount(Y[m] * len(CLASSES) + pred[m],
+                                            minlength=len(CLASSES) ** 2).view(len(CLASSES), len(CLASSES))
+    out = {}
+    for key, c in conf.items():
+        n = int(c.sum())
+        rec = c.diag().float() / c.sum(1).clamp(min=1)
+        present = c.sum(1) > 0
+        out[key] = {"n": n, "acc": round(float(c.diag().sum()) / max(n, 1), 3),
+                    "bal_acc": round(float(rec[present].mean()) if present.any() else 0.0, 3),
+                    "recall": {k: round(float(r), 3) for k, r, p in zip(CLASSES, rec, present) if p},
+                    "confusion": [[round(float(x), 3) for x in row / max(int(row.sum()), 1)] for row in c]}
+    return out
+
+
+def train(samples, val, dim_in, layers, args, device):
+    torch.manual_seed(args.af_seed)
+    gen = torch.Generator().manual_seed(args.af_seed)
+    model = ArmFormer(dim_in, args.af_dim, layers).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.af_lr, weight_decay=0.01)
+    best, best_state, log = -1.0, None, []
+    for ep in range(args.af_epochs):
+        model.train()
+        tot, num = 0.0, 0
+        for F, Y, pad, _tl in batches(samples, args.af_batch, True, gen):
+            F, Y, pad = F.to(device), Y.to(device), pad.to(device)
+            loss = nn.functional.cross_entropy(model(F, pad).flatten(0, 1), Y.flatten(), ignore_index=IGNORE)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            tot, num = tot + float(loss), num + 1
+        ev = evaluate(model, val, device)["all"]
+        log.append({"epoch": ep + 1, "loss": round(tot / max(num, 1), 4), "val_acc": ev["acc"],
+                    "val_bal_acc": ev["bal_acc"]})
+        print(f"[ArmFormer] layers {layers} epoch {ep + 1}: {log[-1]}")
+        if ev["bal_acc"] > best:
+            best, best_state = ev["bal_acc"], {k: v.detach().clone() for k, v in model.state_dict().items()}
+    model.load_state_dict(best_state)
+    return model, log
+
+
+def to_md(res):
+    lines = ["# Arm of each vehicle (relative to the ego), Transformer over the frame's agents", "",
+             "| split | frames | labelled vehicles | " + " | ".join(CLASSES) + " |",
+             "|---|---|---|" + "---|" * len(CLASSES)]
+    for sp, s in res["splits"].items():
+        lines.append(f"| {sp} | {s['frames']} | {s['vehicles']} | " + " | ".join(f"{s['share'][k]:.3f}" for k in CLASSES)
+                     + " |")
+    for var, v in res["variants"].items():
+        lines += ["", f"## {var} ({v['layers']} attention layers)", "",
+                  "| split | subset | n | acc | balanced acc |", "|---|---|---|---|---|"]
+        for sp, ev in v["eval"].items():
+            for key in ("all", "tl", "no_tl"):
+                lines.append(f"| {sp} | {key} | {ev[key]['n']} | {ev[key]['acc']} | {ev[key]['bal_acc']} |")
+        ev = v["eval"].get("test", v["eval"]["val"])["no_tl"]
+        lines += ["", "Confusion, no traffic light in view (rows: true, shares):", "",
+                  "| true \\ pred | " + " | ".join(CLASSES) + " |", "|---|" + "---|" * len(CLASSES)]
+        for k, row in zip(CLASSES, ev["confusion"]):
+            lines.append(f"| {k} | " + " | ".join(f"{x:.2f}" for x in row) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = utils_pipe.get_parser()
+    parser.add_argument("--af_train_videos", type=int, default=500, help="train videos (the first; 0: all)")
+    parser.add_argument("--af_eval_videos", type=int, default=200, help="val / test videos (the first; 0: all)")
+    parser.add_argument("--af_step", type=int, default=5, help="every this many frames")
+    parser.add_argument("--af_epochs", type=int, default=10)
+    parser.add_argument("--af_layers", type=int, default=3, help="attention layers of the scene variant")
+    parser.add_argument("--af_dim", type=int, default=128)
+    parser.add_argument("--af_lr", type=float, default=3e-4)
+    parser.add_argument("--af_batch", type=int, default=128, help="frames per batch")
+    parser.add_argument("--af_seed", type=int, default=0)
+    args = utils_pipe.parse_args(parser)
+    args = config.machine_setup(args)
+    args.run_dir = args.output_dir / "runs" / args.run_id
+    cfg = step05.get_cfg(config.get_step_05_input(args))
+    device = cfg["device"]
+    num_atoms = len(utils_data.load_json(cfg["unique_atoms_file"]))
+    dataset = Path(args.dataset_path)
+    index_file = dataset / "meta" / "maps.json"
+    index = json.loads(index_file.read_text()) if index_file.exists() else None
+    atom_dir = args.output_dir / "step_dataset_output" / "atoms"
+    data = {}
+    for sp, cap in (("train", args.af_train_videos), ("val", args.af_eval_videos), ("test", args.af_eval_videos)):
+        s = load_split(sp, atom_dir, dataset, num_atoms, cap, args.af_step, index)
+        if s:
+            data[sp] = s
+    res = {"splits": {}, "variants": {}, "args": {k: v for k, v in vars(args).items() if k.startswith("af_")}}
+    for sp, s in data.items():
+        y = torch.cat([x[1] for x in s])
+        y = y[y != IGNORE]
+        cnt = torch.bincount(y, minlength=len(CLASSES)).float()
+        res["splits"][sp] = {"frames": len(s), "vehicles": int(len(y)),
+                             "share": {k: float(c / max(len(y), 1)) for k, c in zip(CLASSES, cnt)}}
+    print(f"[ArmFormer] {res['splits']}")
+    dim_in = data["train"][0][0].shape[1]
+    out = args.output_dir / "rule_lab"
+    out.mkdir(parents=True, exist_ok=True)
+    for var, layers in (("token", 0), ("scene", args.af_layers)):
+        model, log = train(data["train"], data["val"], dim_in, layers, args, device)
+        res["variants"][var] = {"layers": layers, "log": log,
+                                "eval": {sp: evaluate(model, data[sp], device) for sp in data if sp != "train"}}
+        torch.save(model.state_dict(), out / f"arm_former_{var}.pt")
+        print(f"[ArmFormer] {var}: " + json.dumps({sp: e["all"] for sp, e in res["variants"][var]["eval"].items()}))
+    (out / "arm_former.json").write_text(json.dumps(res, indent=1))
+    (out / "arm_former.md").write_text(to_md(res))
+    print(f"[ArmFormer] wrote {out / 'arm_former.md'}")
+
+
+if __name__ == "__main__":
+    main()

@@ -151,6 +151,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.jun_keyframes"
     elif [[ "$arg" == "--jun_visible" ]]; then
         ENTRY_MODULE="src.exp_roadpp.jun_visible"
+    elif [[ "$arg" == "--arm_former" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.arm_former"
     elif [[ "$arg" == "--head_clips" ]]; then
         ENTRY_MODULE="src.exp_roadpp.head_clips"
     elif [[ "$arg" == "--turn_fail_clips" ]]; then
