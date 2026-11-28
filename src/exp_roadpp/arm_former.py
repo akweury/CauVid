@@ -75,57 +75,137 @@ def map_angles(dataset, vid, index):
     return {a: float(v["angle"]) for a, v in spec.get("arms", {}).items()}
 
 
-def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
-    """[(features (n, D) half, labels (n,) long, traffic light in view)] of the frames every step of one video."""
-    X = step05.build_video_tensor(video_atoms, num_atoms)                 # (T, N, A)
-    T = X.shape[0]
-    if T < 2:
-        return []
-    agent_ids = step05.video_agent_ids(video_atoms)
-    vb, classes, has = step05._agent_boxes(boxes, vid, video_atoms, X)
-    ego_n = agent_ids.get(None)
-    sumo_id = {n: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, n in agent_ids.items()}
-    is_tl = torch.tensor([c in ("TL", "OthTL") for c in classes])
-    cum = torch.cat([torch.zeros((1,) + X.shape[1:]), X.float().cumsum(0)])  # (T + 1, N, A)
-    offs = list(range(HIST_STEP, HIST + 1, HIST_STEP))
-    out, ego_arm = [], None
+class VideoTokens:
+    """The per-video arrays the tokens of any frame are built from (`frame`)."""
+
+    def __init__(self, vid, video_atoms, boxes, num_atoms, X=None):
+        self.X = step05.build_video_tensor(video_atoms, num_atoms) if X is None else X     # (T, N, A)
+        self.T = self.X.shape[0]
+        agent_ids = step05.video_agent_ids(video_atoms)
+        self.vb, classes, self.has = step05._agent_boxes(boxes, vid, video_atoms, self.X)
+        self.ego_n = agent_ids.get(None)
+        self.sumo_id = {n: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, n in agent_ids.items()}
+        self.is_tl = torch.tensor([c in ("TL", "OthTL") for c in classes], dtype=torch.bool)
+        self.cum = torch.cat([torch.zeros((1,) + self.X.shape[1:]), self.X.float().cumsum(0)])   # (T + 1, N, A)
+
+    def frame(self, t, cap=MAX_TOKENS):
+        """(agent indices [n], features (n, D)) of frame t: the agents with a box (at most cap - 1, the largest; no
+        cap: None) and the ego last."""
+        toks = torch.nonzero(self.has[t]).flatten()
+        if cap is not None and len(toks) > cap - 1:
+            hts = self.vb[t, toks, 3] - self.vb[t, toks, 1]
+            toks = toks[torch.argsort(hts, descending=True)[:cap - 1]]
+        toks = toks.tolist() + ([self.ego_n] if self.ego_n is not None else [])
+        idx = torch.tensor(toks, dtype=torch.long)
+        vb, has = self.vb, self.has
+        cur = vb[t, idx].nan_to_num(0.0)                                  # (n, 4); the ego: zeros
+        hist, pres = [], [has[t, idx]]
+        for k in range(HIST_STEP, HIST + 1, HIST_STEP):
+            tk = max(t - k, 0)
+            ok = has[tk, idx] & has[t, idx]
+            hist.append(torch.where(ok[:, None], vb[tk, idx].nan_to_num(0.0) - cur, torch.zeros_like(cur)))
+            pres.append(ok)
+        now = self.X[t, idx].float()
+        recent = ((self.cum[t + 1, idx] - self.cum[max(t - RECENT, 0), idx]) > 0).float()
+        flags = torch.stack([idx == (self.ego_n if self.ego_n is not None else -1), self.is_tl[idx]], dim=1).float()
+        return toks, torch.cat([cur] + hist + [torch.stack(pres, 1).float(), now, recent, flags], dim=1)
+
+
+def ego_arms(world, T):
+    """[T] the ego's arm per frame index t (world state t - 1): the arm it approaches on, kept inside the junction;
+    None before it is known and after it left the junction."""
+    out, ego_arm = [None] * T, None
     for t in range(1, T):
-        w = world[min(t - 1, len(world) - 1)]
-        ego = w["veh"].get("ego")
+        ego = world[min(t - 1, len(world) - 1)]["veh"].get("ego")
         if ego is None:
+            ego_arm = None
             continue
         a = arm_of(ego["road"])
         if a not in (None, "jun") and ego["road"].endswith("2C"):
             ego_arm = a                                                   # approaching on this arm
         elif a != "jun":
             ego_arm = None                                                # left the junction (or unknown)
-        if ego_arm is None or t % step:
-            continue
-        toks = torch.nonzero(has[t]).flatten()
-        if len(toks) > MAX_TOKENS - 1:
-            hts = vb[t, toks, 3] - vb[t, toks, 1]
-            toks = toks[torch.argsort(hts, descending=True)[:MAX_TOKENS - 1]]
-        toks = toks.tolist() + ([ego_n] if ego_n is not None else [])
-        idx = torch.tensor(toks, dtype=torch.long)
-        cur = vb[t, idx].nan_to_num(0.0)                                  # (n, 4); the ego: zeros
-        hist, pres = [], [has[t, idx]]
-        for k in offs:
-            tk = max(t - k, 0)
-            ok = has[tk, idx] & has[t, idx]
-            hist.append(torch.where(ok[:, None], vb[tk, idx].nan_to_num(0.0) - cur, torch.zeros_like(cur)))
-            pres.append(ok)
-        now = X[t, idx].float()
-        recent = ((cum[t + 1, idx] - cum[max(t - RECENT, 0), idx]) > 0).float()
-        flags = torch.stack([idx == (ego_n if ego_n is not None else -1), is_tl[idx]], dim=1).float()
-        feat = torch.cat([cur] + hist + [torch.stack(pres, 1).float(), now, recent, flags], dim=1)
-        labels = torch.full((len(toks),), IGNORE, dtype=torch.long)
-        for j, n in enumerate(toks):
-            v = w["veh"].get(sumo_id.get(n)) if n != ego_n else None
-            if v is not None and not is_tl[n]:
-                labels[j] = arm_class(v["road"], ego_arm, angles)
-        if (labels != IGNORE).any():
-            out.append((feat.half(), labels, bool(is_tl[idx].any())))
+        out[t] = ego_arm
     return out
+
+
+def frame_labels(vt, toks, world_t, ego_arm, angles):
+    """(n,) CLASSES index of the tokens' vehicles (IGNORE: ego, traffic lights, pedestrians, unknown)."""
+    labels = torch.full((len(toks),), IGNORE, dtype=torch.long)
+    for j, n in enumerate(toks):
+        v = world_t["veh"].get(vt.sumo_id.get(n)) if n != vt.ego_n else None
+        if v is not None and not vt.is_tl[n]:
+            labels[j] = arm_class(v["road"], ego_arm, angles)
+    return labels
+
+
+def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
+    """[(features (n, D) half, labels (n,) long, traffic light in view)] of the frames every step of one video."""
+    vt = VideoTokens(vid, video_atoms, boxes, num_atoms)
+    if vt.T < 2:
+        return []
+    arms = ego_arms(world, vt.T)
+    out = []
+    for t in range(step, vt.T, step):
+        if arms[t] is None:
+            continue
+        toks, feat = vt.frame(t)
+        labels = frame_labels(vt, toks, world[min(t - 1, len(world) - 1)], arms[t], angles)
+        if (labels != IGNORE).any():
+            out.append((feat.half(), labels, bool(vt.is_tl[torch.tensor(toks)].any())))
+    return out
+
+
+def load_model(model_file, device="cpu"):
+    """An ArmFormer from its saved weights (`arm_former_<variant>.pt`; the sizes read from the weights)."""
+    state = torch.load(model_file, map_location="cpu")
+    dim, dim_in = state["inp.0.weight"].shape
+    layers = len({k.split(".")[2] for k in state if k.startswith("enc.layers.")})
+    model = ArmFormer(dim_in, dim, layers)
+    model.load_state_dict(state)
+    return model.to(device).eval()
+
+
+class ArmPredictor:
+    """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
+
+    def __init__(self, dataset, model_file=None, device="cpu"):
+        self.dataset = Path(dataset)
+        self.device = device
+        self.model = load_model(model_file, device) if model_file else None
+        index_file = self.dataset / "meta" / "maps.json"
+        self.index = json.loads(index_file.read_text()) if index_file.exists() else None
+
+    def rows(self, vid, video_atoms, boxes, X, n, t, need_pred=True, need_gt=True):
+        """(rows, 2) long [predicted, simulator] CLASSES index of agent n[i] at frame t[i]; -1 where unknown (no
+        box at t, not a vehicle; simulator: also the ego's arm unknown)."""
+        out = torch.full((len(n), 2), -1, dtype=torch.long)
+        vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
+        world = arms = angles = None
+        if need_gt:
+            with gzip.open(self.dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
+                world = json.load(fh)
+            arms = ego_arms(world, vt.T)
+            angles = map_angles(self.dataset, vid, self.index)
+        for tt in torch.unique(t).tolist():
+            sel = torch.nonzero(t == tt).flatten()
+            if not vt.has[tt].any():
+                continue
+            toks, feat = vt.frame(tt, cap=None)
+            pos = {a: j for j, a in enumerate(toks)}
+            js = torch.tensor([pos.get(int(a), -1) for a in n[sel]])
+            ok = (js >= 0) & ~vt.is_tl[n[sel]]
+            if not ok.any():
+                continue
+            if need_pred:
+                with torch.no_grad():
+                    pred = self.model(feat[None].to(self.device),
+                                      torch.zeros((1, len(toks)), dtype=torch.bool, device=self.device))[0].argmax(-1)
+                out[sel[ok], 0] = pred.cpu()[js[ok]]
+            if need_gt and arms[tt] is not None:
+                lab = frame_labels(vt, toks, world[min(tt - 1, len(world) - 1)], arms[tt], angles)[js[ok]]
+                out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
+        return out
 
 
 def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index):

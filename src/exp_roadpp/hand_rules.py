@@ -12,7 +12,8 @@ Box literals (2026-11-28; no atom says this, read from the agent's GT box at the
   box:h_grow    over the last --hr_move frames the box height grew (the width does not matter);
   box:new       a box at t but none at t - --hr_move: the agent just appeared (no history; its negated shape and
                 state literals hold without saying anything);
-  the edge literals and box:new need only the box at t, the others also the box at t - --hr_move;
+  box:lower_left the box centre in the image's lower left quarter (x < 0.5, y > 0.5; 2026-11-28);
+  the edge literals, box:new and box:lower_left need only the box at t, the others also the box at t - --hr_move;
 each also negated ("!box:leaving"; false where the agent has no box at t or t - --hr_move).
 Traffic light size (2026-11-28): the height (share of the image height) of the largest "TL" box at the row's frame;
   literals "tl:h>=0.03", "tl:h<0.2" (any number; false without a traffic light in view) and "tl:none" / "tl:any".
@@ -20,6 +21,11 @@ Junction literals (2026-11-28, the user: without a traffic light, Car:Jun only w
   jun:pred  the junction-in-view model of `jun_visible` (atoms only, no_jun variant; run --jun_visible first);
   jun:seen  the simulator's truth (>= its min_px of a junction surface in the image; the upper bound);
   each also negated ("!jun:pred").
+Arm literals (2026-11-28, the user: which arm of the junction the car is on, relative to the ego's):
+  arm:own / arm:opp / arm:left / arm:right / arm:jun  predicted by the `arm_former` scene Transformer
+      (rule_lab/arm_former_scene.pt; run --arm_former first) over the agents of the row's frame;
+  armgt:<class>  the simulator's arm (the upper bound; unknown after the ego left the junction);
+  each also negated ("!arm:own": the arm known and not own); unknown (no box, not a vehicle): both False.
   The table "traffic light size" gives the precision of the at-risk rows (and of the first rule's rows) per decile
   of that height (train deciles) and without a traffic light, to choose the range. Per rule on the head's at-risk rows (as
 `pair_table`): rows, precision, row recall, onsets, onset recall, and its negative rows by what the agent does
@@ -40,7 +46,7 @@ import re
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import config, jun_visible, step05, step05_mine, utils_data, utils_pipe
+from src.exp_roadpp import arm_former, config, jun_visible, step05, step05_mine, utils_data, utils_pipe
 from src.exp_roadpp.pair_table import collect, fp_classes, split_tables, summary
 
 # Car:Jun (the car enters the junction within the hit window): hypotheses from the length-1 table
@@ -118,19 +124,44 @@ def rows_next(model, training_data, ids, h, possible, head_mask, S, w, device, d
                 yield vid, rows["inputs"][keep], y[keep], rows["rows"][keep], rows["first"][keep][:, h]
 
 
-BOX_NAMES = ("edge_left", "edge_right", "edge_bottom", "to_left", "to_right", "to_bottom", "leaving", "h_grow", "new")
-NOW_ONLY = ("edge_left", "edge_right", "edge_bottom", "new")    # need only the box at t (the others also at t - k)
+BOX_NAMES = ("edge_left", "edge_right", "edge_bottom", "to_left", "to_right", "to_bottom", "leaving", "h_grow", "new",
+             "lower_left")
+NOW_ONLY = ("edge_left", "edge_right", "edge_bottom", "new", "lower_left")    # need only the box at t (the others also at t - k)
 BOX_LITS = [f"box:{x}" for x in BOX_NAMES] + [f"!box:{x}" for x in BOX_NAMES]
 MOVE_EPS = 0.002
 LEAVE_NEVER = 10 ** 9
 
 
+ARM_MODEL = "arm_former_scene.pt"      # in <output_dir>/rule_lab (`arm_former`)
 JUN_LITS = ["jun:seen", "!jun:seen", "jun:pred", "!jun:pred"]
 
 
 def jun_literals(spec):
     """The junction literals written in a rules spec (each also negated)."""
     return [x for x in JUN_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+
+
+ARM_LITS = [f"{p}{k}:{c}" for k in ("arm", "armgt") for c in arm_former.CLASSES for p in ("", "!")]
+
+
+def arm_literals(spec):
+    """The arm literals written in a rules spec."""
+    return [x for x in ARM_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+
+
+def ext_literals(spec):
+    """The junction and arm literals of a spec, in the column order of `box_columns`' last output."""
+    return jun_literals(spec) + arm_literals(spec)
+
+
+def ext_sources(spec, dataset, rule_lab, device="cpu"):
+    """(JunVisibility or None, ArmPredictor or None) the spec's junction / arm literals need."""
+    jl, al = jun_literals(spec), arm_literals(spec)
+    jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
+                                     else None) if jl else None)
+    arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if any(x.lstrip("!").startswith("arm:") for x in al)
+                                   else None, device) if al else None)
+    return jun, arm
 
 
 TL_LIT = re.compile(r"^tl:h(>=|<)([0-9.]+)$")
@@ -149,21 +180,27 @@ def tl_column(tl_h, lit):
     return (tl_h >= float(v)) if op == ">=" else (tl_h < float(v))          # NaN compares False
 
 
-def box_columns(d, cfg, split, num_atoms, edge, k, jun=None, jun_lits=()):
+def box_columns(d, cfg, split, num_atoms, edge, k, jun=None, arm=None, ext_lits=()):
     """(rows, len(BOX_LITS)) bool of the rows of `pair_table.collect` d (meta: video index, agent, frame t), from
     the split's GT boxes (`step05._agent_boxes`, normalised x1, y1, x2, y2), and (rows,) float the height of the
     largest traffic light ("TL") box at the row's frame (NaN: none), and (rows,) long the frames from t to the first
     later frame where the agent has no box (it left the view; LEAVE_NEVER if it stays in view to the video's end), and
-(rows, len(jun_lits)) bool the junction literals jun_lits at the row's frame (jun: `jun_visible.JunVisibility`)."""
+(rows, len(ext_lits)) bool the junction / arm literals ext_lits of the row's frame / agent (jun:
+`jun_visible.JunVisibility`, arm: `arm_former.ArmPredictor`; an arm literal and its negation are both False where
+the arm is unknown)."""
     atoms = utils_data.load_json(cfg[f"{split}_atom_file"])
     boxes = torch.load(cfg[f"{split}_box_file"], map_location="cpu")
     meta = d["meta"]
     out = torch.zeros((len(meta), len(BOX_LITS)), dtype=torch.bool)
     tl_h = torch.full((len(meta),), float("nan"))
     leave = torch.full((len(meta),), LEAVE_NEVER, dtype=torch.long)
-    jc = torch.zeros((len(meta), len(jun_lits)), dtype=torch.bool)
+    jc = torch.zeros((len(meta), len(ext_lits)), dtype=torch.bool)
+    jun_lits = [x for x in ext_lits if x.lstrip("!").startswith("jun:")]
     need_seen = any("seen" in x for x in jun_lits)
     need_pred = any("pred" in x for x in jun_lits)
+    arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
+    need_arm = any(x.lstrip("!").startswith("arm:") for x in arm_lits)
+    need_armgt = any(x.lstrip("!").startswith("armgt:") for x in arm_lits)
     for v, vid in enumerate(tqdm(d["vids"], desc=f"{split}: boxes")):
         rows = torch.nonzero(meta[:, 0] == v).flatten()
         if not len(rows):
@@ -179,9 +216,16 @@ def box_columns(d, cfg, split, num_atoms, edge, k, jun=None, jun_lits=()):
         leave[rows] = torch.where(g < LEAVE_NEVER, g - t, torch.tensor(LEAVE_NEVER))
         if jun_lits:
             fc = jun.frame_columns(vid, X, vb, classes, need_seen, need_pred)[t]           # (rows, [seen, pred])
-            for j, x in enumerate(jun_lits):
+            for x in jun_lits:
                 val = fc[:, 0 if "seen" in x else 1]
-                jc[rows, j] = ~val if x.startswith("!") else val
+                jc[rows, ext_lits.index(x)] = ~val if x.startswith("!") else val
+        if arm_lits:
+            ac = arm.rows(vid, atoms[vid], boxes, X, n, t, need_arm, need_armgt)        # (rows, [pred, sim])
+            for x in arm_lits:
+                kind, c = x.lstrip("!").split(":")
+                val = ac[:, 0 if kind == "arm" else 1]
+                ci = arm_former.CLASSES.index(c)
+                jc[rows, ext_lits.index(x)] = ((val >= 0) & (val != ci)) if x.startswith("!") else (val == ci)
         tl = [i for i, c in enumerate(classes) if c == "TL"]
         if tl:
             hts = (vb[:, tl, 3] - vb[:, tl, 1]).nan_to_num(nan=-1.0).max(dim=1).values      # (T,)
@@ -194,7 +238,8 @@ def box_columns(d, cfg, split, num_atoms, edge, k, jun=None, jun_lits=()):
         cx, cx0 = (x1 + x2) / 2, (b0[:, 0] + b0[:, 2]) / 2
         f = {"edge_left": x1 <= edge, "edge_right": x2 >= 1 - edge, "edge_bottom": y2 >= 1 - edge,
              "to_left": cx < cx0 - MOVE_EPS, "to_right": cx > cx0 + MOVE_EPS, "to_bottom": y2 > b0[:, 3] + MOVE_EPS,
-             "h_grow": (y2 - y1) > (b0[:, 3] - b0[:, 1]) + MOVE_EPS, "new": ~(has[t0, n] & (t >= k))}
+             "h_grow": (y2 - y1) > (b0[:, 3] - b0[:, 1]) + MOVE_EPS, "new": ~(has[t0, n] & (t >= k)),
+             "lower_left": (cx < 0.5) & ((y1 + y2) / 2 > 0.5)}
         f["leaving"] = (f["edge_left"] & f["to_left"]) | (f["edge_right"] & f["to_right"]) | \
             (f["edge_bottom"] & f["to_bottom"])
         for j, name in enumerate(BOX_NAMES):
@@ -226,13 +271,12 @@ def main():
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
     tl_lits = tl_literals(args.hr_rules)
-    jun_lits = jun_literals(args.hr_rules)
-    jun = (jun_visible.JunVisibility(args.dataset_path, args.output_dir / "rule_lab" / jun_visible.MODEL_FILE
-                                     if any("pred" in x for x in jun_lits) else None) if jun_lits else None)
-    rules, labels = parse_rules(args.hr_rules, {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS}})
+    ext_lits = ext_literals(args.hr_rules)
+    jun, arm = ext_sources(args.hr_rules, args.dataset_path, args.output_dir / "rule_lab", device)
+    rules, labels = parse_rules(args.hr_rules, {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS}})
     lits = {t for r in rules for t in rule_literals(r)}
     used = sorted({lit_of[t] for t in lits if t in lit_of})
-    extra = BOX_LITS + tl_lits + jun_lits                                   # computed columns after the literals
+    extra = BOX_LITS + tl_lits + ext_lits                                   # computed columns after the literals
     col = {t: used.index(lit_of[t]) if t in lit_of else len(used) + extra.index(t) for t in lits}
     cols = torch.tensor(used or [0], dtype=torch.long, device=device)
 
@@ -256,7 +300,7 @@ def main():
         d = collect(gen(ids, sp, store), model, cols)
         d["F"] = d["F"][:, :len(used)]
         bc, tl_h, leave, jc = box_columns(d, cfg, sp, training_data["num_atoms"], args.hr_edge, args.hr_move,
-                                          jun, jun_lits)
+                                          jun, arm, ext_lits)
         d["F"] = torch.cat([d["F"], bc] + [tl_column(tl_h, x)[:, None] for x in tl_lits] + [jc], dim=1)
         data[sp] = split_tables(d, torch.arange(d["F"].shape[1]), device)
         data[sp]["tl_h"] = tl_h.to(device)
