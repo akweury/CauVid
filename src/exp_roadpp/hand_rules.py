@@ -520,10 +520,10 @@ def main():
         (~torch.isnan(trh)).any() else []
     edges = [0.0] + q + [float("inf")]
     first_rule = rules[0] if rules else None
-    eventual = {}                                                           # the agent does it later (any time)
+    later_rows = {}                                                         # the agent does it later (any time)
     for sp, t in data.items():
         fa = fp_classes(t, torch.ones_like(t["y"]), H, S, masks=True)["_masks"]
-        eventual[sp] = t["y"] | fa["early"] | fa["later"]
+        later_rows[sp] = t["y"] | fa["early"] | fa["later"]
     tl_rows = []
     for i in range(len(edges)):
         row = {"bin": "none" if i == len(edges) - 1 else [edges[i], edges[i + 1]]}
@@ -531,7 +531,7 @@ def main():
             hh = t["tl_h"]
             b = torch.isnan(hh) if i == len(edges) - 1 else (hh >= edges[i]) & (hh < edges[i + 1])
             b = b & known[sp]
-            ev = eventual[sp]
+            ev = later_rows[sp]
             rm = b & mask(t, first_rule) if first_rule else b
             row[sp] = {"rows": int(b.sum()), "precision": float(t["y_eval"][b].float().mean()) if b.any() else 0.0,
                        "eventual": float(ev[b].float().mean()) if b.any() else 0.0,
