@@ -214,6 +214,13 @@ def stop_approach(world_t, sid):
     return v["speed"] < STOP_MS
 
 
+def incoming(world_t, sid):
+    """Is the vehicle sid on an incoming edge ("<arm>2C": it will enter the junction, the only way on)? None if it is
+    not in the world state."""
+    v = world_t["veh"].get(sid)
+    return None if v is None else v["road"].endswith("2C")
+
+
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
@@ -258,21 +265,22 @@ class ArmPredictor:
         return out
 
     def truth_rows(self, vid, video_atoms, n, t):
-        """(rows, 3) long [`lead_waiting`, `slow_approach`, `stop_approach`] of agent n[i] at frame t[i] (world state t - 1): 1 / 0,
-        -1 unknown."""
+        """(rows, 4) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`] of agent n[i] at frame t[i]
+        (world state t - 1): 1 / 0, -1 unknown."""
         world = load_world(str(self.dataset), vid)
         agent_ids = step05.video_agent_ids(video_atoms)
         sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
-        out = torch.full((len(n), 3), -1, dtype=torch.long)
+        out = torch.full((len(n), 4), -1, dtype=torch.long)
         for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
             if a not in sumo_id or sumo_id[a] is None:
                 continue
             w = world[min(max(tt - 1, 0), len(world) - 1)]
-            for j, fn in enumerate((lead_waiting, slow_approach, stop_approach)):
+            for j, fn in enumerate((lead_waiting, slow_approach, stop_approach, incoming)):
                 r = fn(w, sumo_id[a])
                 if r is not None:
                     out[i, j] = int(r)
         return out
+
 
 
 def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index):

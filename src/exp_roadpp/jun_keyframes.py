@@ -13,7 +13,8 @@
                     onset's last hit row (or the exception that blocks it). Camera view as in failures.
 --kf_mode errors    both (the rule computed once): <run>/fail/ and <run>/missed/, --kf_num cases each.
 Cases from the first --kf_val_videos val videos; the agent outlined in red. The text says only what matters; the
-video, agent and frame are in the folder name.
+video, agent and frame are in the folder name. `hand_rules` renders the errors of its rules itself (`error_cases`,
+`render_cases`; 2026-11-28, the user: one command).
 
     ./run_roadpp_docker.sh --gpu 3 --jun_keyframes -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --kf_head Car:Jun --kf_mode failures
@@ -32,10 +33,134 @@ from src.exp_roadpp.pair_table import collect, fp_classes, split_tables
 from src.exp_roadpp.rule_direct import head_rows
 
 USER_RULE = "!shp:rec_w_shrink+h_shrink(own)@1 & av:tl_grow(other)@1"
+ON_TIMES = (-4, -3, -2, -1, 0, 1, 2)          # s from the onset (onsets, missed)
+FAIL_TIMES = (-1, 0, 1, 2, 4)                 # s from the predicting frame (failures)
 
 
 def when_text(s, zero):
     return zero if s == 0 else f"{s:+.0f} s" if s == int(s) else f"{s:+.1f} s"
+
+
+def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, vids, num, H, S, eventual, head, rng,
+                missed=True, fail=True, seen_s=None):
+    """(cases [(video index, agent, reference frame, case name, why, kind)], why_at) of the rules' union m (rows,
+    already within the scope in_scope) on the table t: missed onsets (kind "missed"; why_at(row) gives the failing
+    conditions per rule) and failures (kind early / later / after / never). eventual: no timing (`hand_rules
+    --hr_eventual`): missed = onsets with no rule row of the agent before them; a failure = the agent stays in view to
+    the video's end without the head (leaving the view: unknown)."""
+    device = m.device
+    cases, why_at = [], None
+    meta = t["meta"].cpu().tolist()
+    if missed:
+        last = {}                                                        # onset -> its last hit row (time order)
+        for i in torch.nonzero(t["y"]).flatten().tolist():
+            v, n, tt, f = meta[i]
+            last[(v, n, tt + f)] = i
+        all_on = set(last)
+        if eventual:
+            known = hand_rules.eventual_targets(t, H, S) | (leave.to(device) >= hand_rules.LEAVE_NEVER)
+            in_on = hand_rules.eventual_onsets(t, known & in_scope, all_on)
+            caught = hand_rules.eventual_onsets(t, m & known, in_on)
+        else:
+            in_on = hand_rules.onset_set(t, in_scope)
+            caught = hand_rules.onset_set(t, m) & in_on
+        miss = sorted(in_on - caught)
+        print(f"[Keyframes] {len(in_on)} onsets of {head} in scope{' (eventual)' if eventual else ''}; the rules "
+              f"catch {len(caught)} ({len(caught) / max(len(in_on), 1):.3f}), miss {len(miss)}")
+        per_rule = []
+        for r, lab in zip(rules, rule_labels):
+            conds = [(" | ".join(c), t["F"][:, [col[x] for x in c]].any(dim=1)) for c in r[0]]
+            blocks = [(" & ".join(" | ".join(c) for c in e), hand_rules._conj_holds(t, e, col)) for e in r[1]]
+            per_rule.append((lab, conds, blocks))
+        row_of = {(v, n, tt): i for i, (v, n, tt, _f) in enumerate(meta)}
+
+        def why_at(v, n, f):
+            """Per rule its failing conditions at agent n's row of frame f (no row: not evaluated there)."""
+            i = row_of.get((v, n, f))
+            if i is None:
+                return "rule not evaluated here (not at risk)"
+            parts = []
+            for lab, conds, blocks in per_rule:
+                off = [txt for txt, cm in conds if not bool(cm[i])]
+                blk = [txt for txt, bm in blocks if bool(bm[i])]
+                txt = "holds" if not off and not blk else \
+                    ("not met: " + ", ".join(off) if off else "") + ("; " if off and blk else "") + \
+                    ("blocked by: " + ", ".join(blk) if blk else "")
+                parts.append((f"{lab}: " if lab and len(per_rule) > 1 else "") + txt)
+            return "\n".join(parts)
+
+        for v, n, f_on in rng.sample(miss, min(num, len(miss))):
+            cases.append((v, n, f_on, f"missed_{vids[v]}_a{n}_f{f_on}", "", "missed"))
+    if fail:
+        fp = fp_classes(t, m, H, S, masks=True)
+        kind = torch.full((len(m),), -1, dtype=torch.long, device=device)
+        kinds = ("early", "later", "after", "never")
+        for i, k in enumerate(kinds):
+            kind[fp["_masks"][k]] = i
+        # after / never: it does not happen; unknown (not shown): the agent leaves the view within seen_s (eventual:
+        # before the video's end)
+        no = (kind == 2) | (kind == 3)
+        lv = leave.to(device)
+        need = int(round((seen_s if seen_s is not None else H / 10) * 10))
+        seen = (lv >= hand_rules.LEAVE_NEVER) if eventual else (lv >= need)
+        print(f"[Keyframes] it does not happen on {int(no.sum())} rows; the outcome is not seen on "
+              f"{int((no & ~seen).sum())} of them (dropped)")
+        rows = torch.nonzero(no & seen).flatten().tolist()
+        rng.shuffle(rows)
+        kind = kind.cpu().tolist()
+        per_agent = {}
+        for i in rows:                                                   # one random failing row per agent
+            per_agent.setdefault((meta[i][0], meta[i][1]), i)
+        picked = rng.sample(sorted(per_agent.values()), min(num, len(per_agent)))
+        for i in picked:
+            v, n, tt, _first = meta[i]
+            k = kinds[kind[i]]
+            acts = sorted((int(f), sel_names[j]) for j, f in enumerate(nxt[i].tolist()) if f < H)
+            why = ("no Jun later (only before)" if k == "after" else "never Jun") + "; next: " + \
+                (", ".join(f"{a} {f / 10:.1f} s" for f, a in acts[:3]) if acts else "nothing new")
+            stay = int(leave[i])
+            why += "; in view " + (f"{stay / 10:.1f} s" if stay < hand_rules.LEAVE_NEVER else "to the end")
+            cases.append((v, n, tt, f"{k}_{vids[v]}_a{n}_f{tt}", why, k))
+        print(f"[Keyframes] {len(rows)} rows where it never happens, {len(per_agent)} agents; "
+              f"{sum(c[5] != 'missed' for c in cases)} failures shown")
+    return cases, why_at
+
+
+def render_cases(cases, vids, cfg, dataset, out_dir, head, why_at=None, groups=True, cam_only=True,
+                 on_times=ON_TIMES, fail_times=FAIL_TIMES):
+    """One image per frame of each case (`error_cases`; kind None: an onset) in out_dir[/fail|/missed]/<case>/;
+    returns [{"case", "why", "kind"}]."""
+    dataset = Path(dataset)
+    atoms = utils_data.load_json(cfg["val_atom_file"])
+    unique_atoms = utils_data.load_json(cfg["unique_atoms_file"])
+    label_names = [step05._atom_name(sig) for sig in unique_atoms]
+    done = []
+    for v, n, ref, case, why, k in cases:
+        vid = vids[v]
+        X = step05.build_video_tensor(atoms[vid], len(unique_atoms))
+        tube = {i: uid for uid, i in step05.video_agent_ids(atoms[vid]).items()}.get(n)
+        num_frames = len(residual_clips.sumo_render._video(dataset, vid)[1]["frames"])
+        group = "missed" if k == "missed" else "fail" if k else None
+        case_dir = out_dir / group / case if groups and group else out_dir / case
+        for j, s in enumerate(fail_times if group == "fail" else on_times):
+            f = ref + int(round(s * 10))
+            if not 1 <= f <= num_frames:
+                continue
+            labs = [label_names[a].partition(":")[2] for a in torch.nonzero(X[min(f, X.shape[0] - 1), n]).flatten().tolist()]
+            car = f"car: {', '.join(labs) or 'not in view'}"
+            if group == "fail":
+                title = f"predicted {head}, {when_text(s, 'now')} | {why}\n{car}"
+            elif group == "missed":
+                title = f"{head} {when_text(s, 'onset')}, missed\n{car}"
+            else:
+                title = f"{head} {when_text(s, 'onset')}\n{car}"
+            red = why_at(v, n, f) if group == "missed" and why_at else None
+            residual_clips.sumo_render.render(dataset, vid, f, case_dir / f"{j}_{s:+g}s.png", highlight=tube,
+                                              title=title, cam_keep={tube} if cam_only else None, title_red=red)
+        done.append({"case": str(case_dir.relative_to(out_dir)), "why": why, "kind": k})
+        print(f"  {case_dir.relative_to(out_dir.parent)}")
+    print(f"[Keyframes] {out_dir}")
+    return done
 
 
 def main():
@@ -81,6 +206,7 @@ def main():
     nv = args.kf_val_videos if args.kf_val_videos is not None else (0 if ruled else 200)
     ids = sorted(training_data["val_videos"])[:nv or None]
     rng = random.Random(args.kf_seed)
+    why_at = None
 
     if not ruled:
         d = collect(head_rows(model, training_data, ids, h, possible, head_mask, S, w, device, "val"), model,
@@ -119,138 +245,21 @@ def main():
             m |= hand_rules.rule_holds(t, r, col)
         in_scope = hand_rules.rule_holds(t, scope, col) if scope else torch.ones_like(m)
         m = m & in_scope                                                 # --kf_scope: only its rows
-        eventual = args.kf_eventual == "True"
-        cases = []
-    if missed:
-        # the onsets (in scope) the rule misses: timed, none of its hit rows holds the rule; eventual, no rule row of
-        # the agent before it (after its previous onset). why: the failing conditions per frame (red)
-        meta = d["meta"].tolist()
-        last = {}                                                        # onset -> its last hit row (time order)
-        for i in torch.nonzero(t["y"]).flatten().tolist():
-            v, n, tt, f = meta[i]
-            last[(v, n, tt + f)] = i
-        all_on = set(last)
-        if eventual:
-            known = hand_rules.eventual_targets(t, H, S) | (leave.to(device) > H)
-            in_on = hand_rules.eventual_onsets(t, known & in_scope, all_on)
-            caught = hand_rules.eventual_onsets(t, m & known, in_on)
-        else:
-            in_on = hand_rules.onset_set(t, in_scope)
-            caught = hand_rules.onset_set(t, m) & in_on
-        miss = sorted(in_on - caught)
-        print(f"[Keyframes] {len(in_on)} onsets of {args.kf_head} in scope in {len(ids)} val videos"
-              f"{' (eventual)' if eventual else ''}; the rules catch {len(caught)} ({len(caught) / max(len(in_on), 1):.3f}),"
-              f" miss {len(miss)}")
-        per_rule = []
-        for r, lab in zip(rules, rule_labels):
-            conds = [(" | ".join(c), t["F"][:, [col[x] for x in c]].any(dim=1)) for c in r[0]]
-            blocks = [(" & ".join(" | ".join(c) for c in e), hand_rules._conj_holds(t, e, col)) for e in r[1]]
-            per_rule.append((lab, conds, blocks))
-        row_of = {(v, n, tt): i for i, (v, n, tt, _f) in enumerate(meta)}
+        cases, why_at = error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, d["vids"], num, H,
+                                    S, args.kf_eventual == "True", args.kf_head, rng, missed=missed, fail=fail,
+                                    seen_s=args.kf_seen_s)
 
-        def why_at(i):
-            """Per rule its failing conditions at row i (None: no row, the rule is not evaluated there)."""
-            if i is None:
-                return "rule not evaluated here (not at risk)"
-            parts = []
-            for lab, conds, blocks in per_rule:
-                off = [txt for txt, cm in conds if not bool(cm[i])]
-                blk = [txt for txt, bm in blocks if bool(bm[i])]
-                txt = "holds" if not off and not blk else \
-                    ("not met: " + ", ".join(off) if off else "") + ("; " if off and blk else "") + \
-                    ("blocked by: " + ", ".join(blk) if blk else "")
-                parts.append((f"{lab}: " if lab and len(per_rule) > 1 else "") + txt)
-            return "\n".join(parts)
-
-        for e in rng.sample(miss, min(num, len(miss))):
-            i = last[e]
-            v, n, f_on = e
-            cases.append((v, n, f_on, f"missed_{d['vids'][v]}_a{n}_f{f_on}", why_at(i), "missed"))
-    if fail:
-        fp = fp_classes(t, m, H, S, masks=True)
-        kind = torch.full((len(m),), -1, dtype=torch.long, device=device)
-        kinds = ("early", "later", "after", "never")
-        for i, k in enumerate(kinds):
-            kind[fp["_masks"][k]] = i
-        happens = m & (t["y"] | fp["_masks"]["early"] | fp["_masks"]["later"])     # the agent does it later
-        fa = fp_classes(t, torch.ones_like(m), H, S, masks=True)["_masks"]
-        base_rows = float((t["y"] | fa["early"] | fa["later"]).float().mean())
-        key = d["meta"][:, 0] * 1_000_000 + d["meta"][:, 1]
-        ag_all, ag_ok = torch.unique(key[m.cpu()]), torch.unique(key[happens.cpu()])
-        print(f"[Keyframes] timing ignored: the rule holds on {int(m.sum())} rows of {len(ag_all)} agents; the agent "
-              f"does {args.kf_head} later on {float(happens.sum()) / max(int(m.sum()), 1):.3f} of the rows, "
-              f"{len(ag_ok) / max(len(ag_all), 1):.3f} of the agents (base: {base_rows:.3f} of all rows)")
-        # after / never: it does not happen; the agent leaving the view within --kf_seen_s: unknown, not shown
-        no = (kind == 2) | (kind == 3)
-        lv = leave.to(device)
-        key_d = key.to(device)
-        for sec in (1, 2, 4, 6, 8, H / 10):
-            ok_s = no & (lv >= int(sec * 10))
-            print(f"[Keyframes]   agent in view >= {sec:g} s after the prediction: {int(ok_s.sum())} rows, "
-                  f"{len(torch.unique(key_d[ok_s]))} agents")
-        need = int(round((args.kf_seen_s if args.kf_seen_s is not None else H / 10) * 10))
-        seen = lv >= need
-        print(f"[Keyframes] it does not happen on {int(no.sum())} rows; the agent leaves the view within {need / 10:g} s "
-              f"on {int((no & ~seen).sum())} of them (unknown, dropped)")
-        rows = torch.nonzero(no & seen).flatten().tolist()
-        rng.shuffle(rows)
-        meta, kind = d["meta"].tolist(), kind.cpu().tolist()
-        per_agent = {}
-        for i in rows:                                                   # one random failing row per agent
-            per_agent.setdefault((meta[i][0], meta[i][1]), i)
-        picked = rng.sample(sorted(per_agent.values()), min(num, len(per_agent)))
-        for i in picked:
-            v, n, tt, first = meta[i]
-            k = kinds[kind[i]]
-            acts = sorted((int(f), sel_names[j]) for j, f in enumerate(nxt[i].tolist()) if f < H)
-            why = ("no Jun later (only before)" if k == "after" else "never Jun") + "; next: " + \
-                (", ".join(f"{a} {f / 10:.1f} s" for f, a in acts[:3]) if acts else "nothing new")
-            stay = int(leave[i])
-            why += "; in view " + (f"{stay / 10:.1f} s" if stay < hand_rules.LEAVE_NEVER else "to the end")
-            cases.append((v, n, tt, f"{k}_{d['vids'][v]}_a{n}_f{tt}", why, k))
-        counts = {k: sum(c[5] == k for c in cases) for k in kinds + ("missed",)}
-        print(f"[Keyframes] {len(rows)} rows where it never happens, {len(per_agent)} agents; {len(cases)} shown "
-              f"{counts}")
-
-    dataset = Path(args.dataset_path)
-    atoms = utils_data.load_json(cfg["val_atom_file"])
-    unique_atoms = utils_data.load_json(cfg["unique_atoms_file"])
-    label_names = [step05._atom_name(sig) for sig in unique_atoms]
     # failures: one folder per rule (a short hash of its text), so runs of different rules do not mix
     mode_tag = {"failures": "fail", "missed": "missed", "errors": "errors"}.get(args.kf_mode)
     tag = f"_{mode_tag}_" + hashlib.md5((args.kf_rule + args.kf_scope + args.kf_eventual).encode()).hexdigest()[:6] \
         if ruled else ""
     # every run its own folder (the start time), so runs never mix
     out_dir = args.output_dir / "keyframes" / (args.kf_head.replace(":", "_") + tag + time.strftime("_%Y%m%d-%H%M%S"))
-    done = []
-    for v, n, ref, case, why, k in cases:
-        vid = d["vids"][v]
-        X = step05.build_video_tensor(atoms[vid], len(unique_atoms))
-        tube = {i: uid for uid, i in step05.video_agent_ids(atoms[vid]).items()}.get(n)
-        num_frames = len(residual_clips.sumo_render._video(dataset, vid)[1]["frames"])
-        group = "missed" if k == "missed" else "fail" if k else None
-        case_dir = out_dir / group / case if args.kf_mode == "errors" else out_dir / case
-        for j, s in enumerate(fail_times if group == "fail" else on_times):
-            f = ref + int(round(s * 10))
-            if not 1 <= f <= num_frames:
-                continue
-            labs = [label_names[a].partition(":")[2] for a in torch.nonzero(X[min(f, X.shape[0] - 1), n]).flatten().tolist()]
-            car = f"car: {', '.join(labs) or 'not in view'}"
-            if group == "fail":
-                title = f"predicted {args.kf_head}, {when_text(s, 'now')} | {why}\n{car}"
-            elif group == "missed":
-                title = f"{args.kf_head} {when_text(s, 'onset')}, missed\n{car}"
-            else:
-                title = f"{args.kf_head} {when_text(s, 'onset')}\n{car}"
-            red = why_at(row_of.get((v, n, f))) if group == "missed" else None
-            residual_clips.sumo_render.render(dataset, vid, f, case_dir / f"{j}_{s:+g}s.png", highlight=tube,
-                                              title=title, cam_keep={tube} if ruled else None, title_red=red)
-        done.append({"case": str(case_dir.relative_to(out_dir)), "why": why, "kind": k})
-        print(f"  {case_dir.relative_to(out_dir.parent)}")
+    done = render_cases(cases, d["vids"], cfg, args.dataset_path, out_dir, args.kf_head, why_at,
+                        groups=args.kf_mode == "errors", cam_only=ruled, on_times=on_times, fail_times=fail_times)
     if ruled:
         utils_data.save_json({"rule": args.kf_rule, "scope": args.kf_scope, "eventual": args.kf_eventual,
                               "mode": args.kf_mode, "cases": done}, out_dir / "cases.json")
-    print(f"[Keyframes] {out_dir}")
 
 
 if __name__ == "__main__":

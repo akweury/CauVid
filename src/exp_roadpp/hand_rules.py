@@ -34,6 +34,8 @@ Leader literal (2026-11-28, the user; simulator truth, a test before a predicted
       (< -1.5 m/s^2), the simulator's instantaneous values (2026-11-28, the user: it will not enter); negated: on the
       incoming edge, neither; unknown as leadgt.
   stopgt:approach  the car is on its incoming edge and stopped (< 0.3 m/s): waiting before the junction.
+  incgt:lane  the car is on an incoming edge ("<arm>2C"; on the single-junction maps it will enter the junction, every
+      route is <arm>2C C2<arm>); "!incgt:lane": on another edge (outgoing, or inside the junction).
   The table "traffic light size" gives the precision of the at-risk rows (and of the first rule's rows) per decile
   of that height (train deciles) and without a traffic light, to choose the range. Per rule on the head's at-risk rows (as
 `pair_table`): rows, precision, row recall, onsets, onset recall, and its negative rows by what the agent does
@@ -49,11 +51,15 @@ of those rows ("nothing new": none switches on).
 
     ./run_roadpp_docker.sh --gpu 3 --hand_rules -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --hr_head Car:Jun
-Writes <output_dir>/rule_lab/hand_<head>.md / .json.
+Writes <output_dir>/rule_lab/hand_<head>.md / .json, and keyframes of --hr_vis val failures and misses of the rules'
+union (`jun_keyframes`) to <output_dir>/keyframes/<head>_hand_<hash>_<date-time>/fail|missed/.
 """
 import bisect
 import difflib
+import hashlib
+import random
 import re
+import time
 
 import torch
 from tqdm import tqdm
@@ -157,8 +163,8 @@ ARM_LITS = [f"{p}{k}:{c}" for k in ("arm", "armgt") for c in arm_former.CLASSES 
 
 
 LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:approach", "stopgt:approach",
-             "!stopgt:approach"]
-TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2}            # columns of `ArmPredictor.truth_rows`
+             "!stopgt:approach", "incgt:lane", "!incgt:lane"]
+TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3}            # columns of `ArmPredictor.truth_rows`
 
 
 def arm_literals(spec):
@@ -292,15 +298,17 @@ def eventual_targets(t, H, S):
     return t["y"] | fa["early"] | fa["later"]
 
 
-def eventual_onsets(t, m, within):
+def eventual_onsets(t, m, within, by_agent=None):
     """Onsets (video, agent, onset frame) among `within` (an onset set) predicted by the rows m: some row of m of the
-    same agent after its previous onset and at or before this one (`--hr_eventual`)."""
+    same agent after its previous onset and at or before this one (`--hr_eventual`). by_agent: {(video, agent): sorted
+    onset frames} (default: the head's onsets of the hit rows)."""
     meta = t["meta"].cpu()
-    y = t["y"].cpu()
-    by_agent = {}
-    for v, n, tt, f in meta[y].tolist():
-        by_agent.setdefault((v, n), set()).add(tt + f)
-    by_agent = {k: sorted(x) for k, x in by_agent.items()}
+    if by_agent is None:
+        y = t["y"].cpu()
+        by_agent = {}
+        for v, n, tt, f in meta[y].tolist():
+            by_agent.setdefault((v, n), set()).add(tt + f)
+        by_agent = {k: sorted(x) for k, x in by_agent.items()}
     rows = {}
     for v, n, tt, _f in meta[m.cpu()].tolist():
         rows.setdefault((v, n), []).append(tt)
@@ -339,6 +347,8 @@ def main():
                         help="True: no timing (2026-11-28, the user): a row is right if the agent does the head at any "
                              "later time; rows where it does not and leaves the view within the horizon are dropped; "
                              "recall: onsets predicted by some row of the agent before them")
+    parser.add_argument("--hr_vis", type=int, default=10,
+                        help="keyframes of this many val failures and misses of the rules' union (0: none)")
     parser.add_argument("--hr_edge", type=float, default=0.02, help="box literals: a side this close to the border")
     parser.add_argument("--hr_move", type=int, default=5, help="box literals: frames of the move")
     args = utils_pipe.parse_args(parser)
@@ -358,6 +368,7 @@ def main():
     tl_lits = tl_literals(spec)
     ext_lits = ext_literals(spec)
     jun, arm = ext_sources(spec, args.dataset_path, args.output_dir / "rule_lab", device)
+
     known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
@@ -392,6 +403,7 @@ def main():
         data[sp] = split_tables(d, torch.arange(d["F"].shape[1]), device)
         data[sp]["tl_h"] = tl_h.to(device)
         data[sp]["leave"] = leave.to(device)
+        data[sp]["vids"] = d["vids"]
         data[sp]["next"] = torch.cat(store).to(device) if store else torch.zeros((0, len(sel)), device=device)
 
     def next_actions(t, m, top=5):
@@ -414,8 +426,11 @@ def main():
     eventual = args.hr_eventual == "True"
     for t in data.values():
         t["y_eval"] = eventual_targets(t, H, S) if eventual else t["y"]
-    # known outcome: a hit, or no hit seen while the agent stays in view (the hit window; eventual: the horizon)
-    known = {sp: t["y_eval"] | (t["leave"] > (H if eventual else w * S)) for sp, t in data.items()}
+    # known outcome: a hit, or no hit seen while the agent stays in view over the hit window; eventual (2026-11-28,
+    # the user: the errors are predicted but no Jun shown, or Jun shown but not predicted): it does the head later in
+    # the video, or it stays in view to the video's end without; it leaves the view without doing it: not counted
+    known = {sp: t["y_eval"] | ((t["leave"] >= LEAVE_NEVER) if eventual else (t["leave"] > w * S))
+             for sp, t in data.items()}
     mask = lambda t, r: rule_holds(t, r, col)
     if scope is not None:                       # --hr_scope: only its rows count, as if the data were only those
         known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
@@ -427,7 +442,7 @@ def main():
     def stats(sp, t, m):
         """Rows, hit rows, onsets (in scope, predicted), precision and onset recall of the rows m."""
         hit = m & t["y_eval"]
-        ons = (eventual_onsets(t, m, scope_onsets[sp]) if eventual else onset_set(t, m) & scope_onsets[sp])
+        ons = eventual_onsets(t, m, scope_onsets[sp]) if eventual else onset_set(t, m) & scope_onsets[sp]
         rows, hits = int(m.sum()), int(hit.sum())
         return {"rows": rows, "hit_rows": hits, "negatives": rows - hits, "onsets": len(ons),
                 "precision": hits / max(rows, 1), "onset_recall": len(ons) / max(len(scope_onsets[sp]), 1)}
@@ -474,8 +489,9 @@ def main():
           f"hit where the agent leaves the view within the hit window ({w * S / 10:g} s) are dropped (val dropped: "
           f"their share of the rule's rows)." + (f" Scope: only the rows where {rule_text(scope)} holds; recall of the "
           f"onsets in scope; F1 of row P and row recall." if scope else "") +
-          (f" Eventual (no timing): a row is right if the agent does {args.hr_head} at any later time; rows where it "
-           f"does not and leaves the view within {H / 10:g} s are dropped; onset recall: onsets with a rule row of the "
+          (f" Eventual (no timing): a row is right if the agent does {args.hr_head} at any later time in the video, "
+           f"wrong if it stays in view to the video's end without; rows where it leaves the view without doing it are "
+           f"dropped; onset recall: onsets with a rule row of the "
            f"agent before them (after its previous onset); row recall / F1 over the rows of agents that do it later."
            if eventual else ""), "",
           "| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
@@ -538,6 +554,24 @@ def main():
     utils_data.save_json(_plain({"head": args.hr_head, "scope": args.hr_scope, "eventual": eventual, "base": base, "rules": out, "tl_size": tl_rows}), f"{stem}.json")
     print("\n".join(md))
     print(f"\n[Hand rules] {stem}.md / .json")
+
+    # keyframes of the val errors of the rules' union, in the same run (2026-11-28, the user: one command)
+    if args.hr_vis > 0:
+        from src.exp_roadpp import jun_keyframes                        # (it imports this module)
+        t = data["val"]
+        in_scope = mask(t, scope) if scope is not None else torch.ones_like(t["y"])
+        m = torch.zeros_like(t["y"])
+        for r in rules:
+            m |= mask(t, r)
+        cases, why_at = jun_keyframes.error_cases(
+            t, m & in_scope, in_scope, rules, labels, col, t["leave"], t["next"], sel_names, t["vids"], args.hr_vis,
+            H, S, eventual, args.hr_head, random.Random(0))
+        tag = hashlib.md5((args.hr_rules + args.hr_scope + str(eventual)).encode()).hexdigest()[:6]
+        out_dir = args.output_dir / "keyframes" / (f"{args.hr_head.replace(':', '_')}_hand_{tag}"
+                                                   + time.strftime("_%Y%m%d-%H%M%S"))
+        done = jun_keyframes.render_cases(cases, t["vids"], cfg, args.dataset_path, out_dir, args.hr_head, why_at)
+        utils_data.save_json({"rules": args.hr_rules, "scope": args.hr_scope, "eventual": eventual, "cases": done},
+                             out_dir / "cases.json")
 
 
 if __name__ == "__main__":
