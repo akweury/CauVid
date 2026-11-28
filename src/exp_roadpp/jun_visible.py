@@ -173,8 +173,8 @@ class JunVisibility:
         T = X.shape[0]
         out = torch.zeros((T, 2), dtype=torch.bool)
         if need_seen:
-            with gzip.open(self.dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
-                world = json.load(fh)
+            from src.exp_roadpp.arm_former import load_world        # cached, shared with the arm literals
+            world = load_world(str(self.dataset), vid)
             net_file, _ = sumo_render.network_of(self.dataset, vid)
             if net_file not in self.nets:
                 self.nets[net_file] = junction_samples(net_file)

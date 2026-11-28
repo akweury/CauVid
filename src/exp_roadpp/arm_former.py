@@ -18,6 +18,7 @@ accuracy and the confusion matrix on val / test, also split by a traffic light i
     ./run_roadpp_docker.sh --gpu 3 --arm_former -- --exp sumo_maps_v8 --machine dgx-jing --run_id 20261125-v8_lab
 Writes <output_dir>/rule_lab/arm_former.md / .json and arm_former_<variant>.pt (the weights).
 """
+import functools
 import gzip
 import json
 import re
@@ -36,6 +37,14 @@ HIST, HIST_STEP = 20, 2       # frames of box history, every HIST_STEP
 RECENT = 20                   # frames of the "recent" atoms
 MAX_TOKENS = 48
 ARM_RE = re.compile(r"^(?:([A-Za-z]+)2C|C2([A-Za-z]+))$")
+
+
+@functools.lru_cache(maxsize=4)
+def load_world(dataset, vid):
+    """The world states of a video (meta/world/<vid>.json.gz), cached: the junction, arm and truth literals of a
+    video read it once."""
+    with gzip.open(Path(dataset) / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
+        return json.load(fh)
 
 
 def _wrap(d):
@@ -214,8 +223,7 @@ class ArmPredictor:
         vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
         world = arms = angles = None
         if need_gt:
-            with gzip.open(self.dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
-                world = json.load(fh)
+            world = load_world(str(self.dataset), vid)
             arms = ego_arms(world, vt.T)
             angles = map_angles(self.dataset, vid, self.index)
         for tt in torch.unique(t).tolist():
@@ -244,8 +252,7 @@ class ArmPredictor:
     def truth_rows(self, vid, video_atoms, n, t):
         """(rows, 2) long [`lead_waiting`, `slow_approach`] of agent n[i] at frame t[i] (world state t - 1): 1 / 0,
         -1 unknown."""
-        with gzip.open(self.dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
-            world = json.load(fh)
+        world = load_world(str(self.dataset), vid)
         agent_ids = step05.video_agent_ids(video_atoms)
         sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
         out = torch.full((len(n), 2), -1, dtype=torch.long)
