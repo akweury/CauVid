@@ -50,6 +50,7 @@ of those rows ("nothing new": none switches on).
         --run_id 20261125-v8_lab --hr_head Car:Jun
 Writes <output_dir>/rule_lab/hand_<head>.md / .json.
 """
+import bisect
 import difflib
 import re
 
@@ -57,7 +58,7 @@ import torch
 from tqdm import tqdm
 
 from src.exp_roadpp import arm_former, config, jun_visible, step05, step05_mine, utils_data, utils_pipe
-from src.exp_roadpp.pair_table import collect, fp_classes, split_tables, summary
+from src.exp_roadpp.pair_table import collect, fp_classes, split_tables
 
 # Car:Jun (the car enters the junction within the hit window): hypotheses from the length-1 table
 CAR_JUN = "; ".join([
@@ -270,6 +271,47 @@ the arm is unknown)."""
     return out, tl_h, leave, jc
 
 
+def eventual_targets(t, H, S):
+    """(rows,) bool: the agent does the head at some later time (a hit, or an onset after the hit window: early /
+    later of `fp_classes`), whatever the timing."""
+    fa = fp_classes(t, torch.ones_like(t["y"]), H, S, masks=True)["_masks"]
+    return t["y"] | fa["early"] | fa["later"]
+
+
+def eventual_onsets(t, m, within):
+    """Onsets (video, agent, onset frame) among `within` (an onset set) predicted by the rows m: some row of m of the
+    same agent after its previous onset and at or before this one (`--hr_eventual`)."""
+    meta = t["meta"].cpu()
+    y = t["y"].cpu()
+    by_agent = {}
+    for v, n, tt, f in meta[y].tolist():
+        by_agent.setdefault((v, n), set()).add(tt + f)
+    by_agent = {k: sorted(x) for k, x in by_agent.items()}
+    rows = {}
+    for v, n, tt, _f in meta[m.cpu()].tolist():
+        rows.setdefault((v, n), []).append(tt)
+    for k in rows:
+        rows[k].sort()
+    caught = set()
+    for v, n, f in within:
+        ts = rows.get((v, n))
+        if not ts:
+            continue
+        ons = by_agent[(v, n)]
+        i = bisect.bisect_left(ons, f)
+        prev = ons[i - 1] if i > 0 else -1
+        j = bisect.bisect_right(ts, prev)
+        if j < len(ts) and ts[j] <= f:
+            caught.add((v, n, f))
+    return caught
+
+
+def onset_set(t, m):
+    """The onsets (video, agent, onset frame) of the hit rows among m."""
+    meta = t["meta"][(m & t["y"]).to(t["meta"].device)].cpu()
+    return {(v, n, tt + f) for v, n, tt, f in meta.tolist()}
+
+
 def main():
     parser = utils_pipe.get_parser()
     parser.add_argument("--hr_head", type=str, default="Car:Jun")
@@ -279,6 +321,10 @@ def main():
     parser.add_argument("--hr_scope", type=str, default="",
                         help="evaluate only on the rows where this condition holds (a rule body, e.g. "
                              "'(armgt:left | armgt:right)'): base P, P, recall (of the onsets in scope), failures")
+    parser.add_argument("--hr_eventual", type=str, default="False",
+                        help="True: no timing (2026-11-28, the user): a row is right if the agent does the head at any "
+                             "later time; rows where it does not and leaves the view within the horizon are dropped; "
+                             "recall: onsets predicted by some row of the agent before them")
     parser.add_argument("--hr_edge", type=float, default=0.02, help="box literals: a side this close to the border")
     parser.add_argument("--hr_move", type=int, default=5, help="box literals: frames of the move")
     args = utils_pipe.parse_args(parser)
@@ -351,11 +397,28 @@ def main():
     union_all = {sp: torch.zeros(len(t["F"]), dtype=torch.bool, device=device) for sp, t in data.items()}
     # Only rows with a known outcome count (2026-11-28, the user): a hit, or the agent stays in view over the hit
     # window; rows where it leaves the view before (no hit seen) are dropped from every number below.
-    known = {sp: t["y"] | (t["leave"] > w * S) for sp, t in data.items()}
+    eventual = args.hr_eventual == "True"
+    for t in data.values():
+        t["y_eval"] = eventual_targets(t, H, S) if eventual else t["y"]
+    # known outcome: a hit, or no hit seen while the agent stays in view (the hit window; eventual: the horizon)
+    known = {sp: t["y_eval"] | (t["leave"] > (H if eventual else w * S)) for sp, t in data.items()}
     mask = lambda t, r: rule_holds(t, r, col)
     if scope is not None:                       # --hr_scope: only its rows count, as if the data were only those
         known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
-    base = {sp: summary(t, known[sp]) for sp, t in data.items()}
+    # the onsets in scope: of the hit rows (timed) / of any known row of the agent before them (eventual)
+    all_onsets = {sp: onset_set(t, torch.ones_like(t["y"])) for sp, t in data.items()}
+    scope_onsets = {sp: (eventual_onsets(t, known[sp], all_onsets[sp]) if eventual else onset_set(t, known[sp]))
+                    for sp, t in data.items()}
+
+    def stats(sp, t, m):
+        """Rows, hit rows, onsets (in scope, predicted), precision and onset recall of the rows m."""
+        hit = m & t["y_eval"]
+        ons = (eventual_onsets(t, m, scope_onsets[sp]) if eventual else onset_set(t, m) & scope_onsets[sp])
+        rows, hits = int(m.sum()), int(hit.sum())
+        return {"rows": rows, "hit_rows": hits, "negatives": rows - hits, "onsets": len(ons),
+                "precision": hits / max(rows, 1), "onset_recall": len(ons) / max(len(scope_onsets[sp]), 1)}
+
+    base = {sp: stats(sp, t, known[sp]) for sp, t in data.items()}
 
     text = rule_text
     for r, lab in list(zip(rules, labels)) + [(None, None)]:
@@ -366,10 +429,10 @@ def main():
             if r:
                 union[sp] |= m
                 union_all[sp] |= m_all
-            s = summary(t, m)
-            fp = fp_classes(t, m, H, S, masks=True)
+            s = stats(sp, t, m)
+            fp = fp_classes(t, m & ~t["y_eval"], H, S, masks=True)      # eventual: only after / never are wrong
             fm = fp.pop("_masks")
-            neg = max(int((m & ~t["y"]).sum()), 1)
+            neg = max(int((m & ~t["y_eval"]).sum()), 1)
             fp["timing"] = sum(fp[k]["share"] for k in ("early", "later", "after"))
             # never: the agent stays in view over the horizon without doing it (seen) or leaves the view before the
             # horizon (whether it does it later is not seen)
@@ -378,8 +441,7 @@ def main():
             fp["never_left"] = float((fm["never"] & (t["leave"] < H)).sum()) / neg
             fp["never_next"] = next_actions(t, seen)
             dropped = int((m_all & ~known[sp]).sum())
-            # recall of the onsets / hit rows in scope (all of them without --hr_scope)
-            s["onset_recall"] = s["onsets"] / max(base[sp]["onsets"], 1)
+            # recall of the hit rows in scope (all of them without --hr_scope)
             row_r = s["hit_rows"] / max(base[sp]["hit_rows"], 1)
             res[sp] = {**s, "row_recall": row_r, "fp": fp,
                        "f1_rows": 2 * s["precision"] * row_r / max(s["precision"] + row_r, 1e-9),
@@ -397,7 +459,11 @@ def main():
           f"within {H} frames, never = it has no onset. Only rows with a known outcome count (base P too): rows without a "
           f"hit where the agent leaves the view within the hit window ({w * S / 10:g} s) are dropped (val dropped: "
           f"their share of the rule's rows)." + (f" Scope: only the rows where {rule_text(scope)} holds; recall of the "
-          f"onsets in scope; F1 of row P and row recall." if scope else ""), "",
+          f"onsets in scope; F1 of row P and row recall." if scope else "") +
+          (f" Eventual (no timing): a row is right if the agent does {args.hr_head} at any later time; rows where it "
+           f"does not and leaves the view within {H / 10:g} s are dropped; onset recall: onsets with a rule row of the "
+           f"agent before them (after its previous onset); row recall / F1 over the rows of agents that do it later."
+           if eventual else ""), "",
           "| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
           "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"]
     for x in out:
@@ -437,9 +503,9 @@ def main():
             b = b & known[sp]
             ev = eventual[sp]
             rm = b & mask(t, first_rule) if first_rule else b
-            row[sp] = {"rows": int(b.sum()), "precision": float(t["y"][b].float().mean()) if b.any() else 0.0,
+            row[sp] = {"rows": int(b.sum()), "precision": float(t["y_eval"][b].float().mean()) if b.any() else 0.0,
                        "eventual": float(ev[b].float().mean()) if b.any() else 0.0,
-                       "rule_rows": int(rm.sum()), "rule_precision": float(t["y"][rm].float().mean()) if rm.any() else 0.0}
+                       "rule_rows": int(rm.sum()), "rule_precision": float(t["y_eval"][rm].float().mean()) if rm.any() else 0.0}
         tl_rows.append(row)
     lab0 = (f"[{labels[0]}]" if labels and labels[0] else "the first rule") if first_rule else "-"
     md += ["", "## Traffic light size (height of the largest TL box, share of the image height)", "",
@@ -455,7 +521,7 @@ def main():
                   f"{va['eventual']:.3f} | {va['rule_rows']} | {va['rule_precision']:.3f} |")
     stem = args.output_dir / "rule_lab" / f"hand_{args.hr_head.replace(':', '_')}"
     open(f"{stem}.md", "w").write("\n".join(md) + "\n")
-    utils_data.save_json({"head": args.hr_head, "scope": args.hr_scope, "base": base, "rules": out, "tl_size": tl_rows}, f"{stem}.json")
+    utils_data.save_json({"head": args.hr_head, "scope": args.hr_scope, "eventual": eventual, "base": base, "rules": out, "tl_size": tl_rows}, f"{stem}.json")
     print("\n".join(md))
     print(f"\n[Hand rules] {stem}.md / .json")
 
