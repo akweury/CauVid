@@ -467,10 +467,10 @@ def main():
     eventual = args.hr_eventual == "True"
     for t in data.values():
         t["y_eval"] = eventual_targets(t, H, S) if eventual else t["y"]
-    # known outcome: a hit, or no hit seen while the agent stays in view over the hit window; eventual (2026-11-28,
-    # the user: the errors are predicted but no Jun shown, or Jun shown but not predicted): it does the head later in
-    # the video, or it stays in view to the video's end without; it leaves the view without doing it: not counted
-    known = {sp: t["y_eval"] | ((t["leave"] >= LEAVE_NEVER) if eventual else (t["leave"] > w * S))
+    # known outcome: a hit, or no hit seen while the agent stays in view over the hit window; eventual (2026-11-29,
+    # the user): right if it does the head later in the video; wrong if it leaves the view without doing it; still in
+    # view at the video's end without it (e.g. waiting): not counted
+    known = {sp: t["y_eval"] | ((t["leave"] < LEAVE_NEVER) if eventual else (t["leave"] > w * S))
              for sp, t in data.items()}
     if eventual:                                # only the frames where the agent is in view (has a box)
         known = {sp: k & box_visible(data[sp], len(used)) for sp, k in known.items()}
@@ -543,8 +543,8 @@ def main():
           f"their share of the rule's rows)." + (f" Scope: only the rows where {rule_text(scope)} holds; recall of the "
           f"onsets in scope; F1 of row P and row recall." if scope else "") +
           (f" Eventual (no timing): a row is right if the agent does {args.hr_head} at any later time in the video, "
-           f"wrong if it stays in view to the video's end without; rows where it leaves the view without doing it are "
-           f"dropped; onset recall: onsets with a rule row of the "
+           f"wrong if it leaves the view without doing it; rows where it is still in view at the video's end without it "
+           f"are dropped; onset recall: onsets with a rule row of the "
            f"agent in view >= {args.hr_lead} frame(s) before them (after its previous onset; onsets without such a "
            f"frame, e.g. the agent appears in the junction, are not counted, nor the rows toward "
            f"them in precision); only rows with the agent in view; row recall / F1 over the rows of agents that do it later."

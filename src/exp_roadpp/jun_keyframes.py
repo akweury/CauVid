@@ -46,8 +46,8 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
     """(cases [(video index, agent, reference frame, case name, why, kind)], why_at) of the rules' union m (rows,
     already within the scope in_scope) on the table t: missed onsets (kind "missed"; why_at(row) gives the failing
     conditions per rule) and failures (kind early / later / after / never). eventual: no timing (`hand_rules
-    --hr_eventual`): missed = onsets with no rule row of the agent before them; a failure = the agent stays in view to
-    the video's end without the head (leaving the view: unknown)."""
+    --hr_eventual`): missed = onsets with no rule row of the agent before them; a failure = the agent leaves the view
+    without the head (still in view at the video's end: unknown)."""
     device = m.device
     cases, why_at = [], None
     meta = t["meta"].cpu().tolist()
@@ -59,7 +59,7 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
         all_on = set(last)
         if eventual:
             y_ev = hand_rules.eventual_targets(t, H, S)
-            known = y_ev | (leave.to(device) >= hand_rules.LEAVE_NEVER)
+            known = y_ev | (leave.to(device) < hand_rules.LEAVE_NEVER)
             # onsets without the agent in view right before them: not counted (as hand_rules)
             unseen = hand_rules.unseen_onsets(t, visible if visible is not None else in_scope, all_on, lead)
             known = known & ~hand_rules.rows_toward(t, y_ev, unseen)
@@ -102,12 +102,12 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
         kinds = ("early", "later", "after", "never")
         for i, k in enumerate(kinds):
             kind[fp["_masks"][k]] = i
-        # after / never: it does not happen; unknown (not shown): the agent leaves the view within seen_s (eventual:
-        # before the video's end)
+        # after / never: it does not happen; unknown (not shown): the agent leaves the view within seen_s (eventual,
+        # 2026-11-29: a failure = it leaves the view without the head; still in view at the video's end: unknown)
         no = (kind == 2) | (kind == 3)
         lv = leave.to(device)
         need = int(round((seen_s if seen_s is not None else H / 10) * 10))
-        seen = (lv >= hand_rules.LEAVE_NEVER) if eventual else (lv >= need)
+        seen = (lv < hand_rules.LEAVE_NEVER) if eventual else (lv >= need)
         print(f"[Keyframes] it does not happen on {int(no.sum())} rows; the outcome is not seen on "
               f"{int((no & ~seen).sum())} of them (dropped)")
         rows = torch.nonzero(no & seen).flatten().tolist()
