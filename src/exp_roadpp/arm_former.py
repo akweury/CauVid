@@ -184,6 +184,19 @@ def lead_waiting(world_t, sid, lead_m=LEAD_M):
     return False
 
 
+STOP_MS, BRAKE_MS2 = 0.3, -1.5   # m/s, m/s^2: as the Stop / Brake labels switch on (`synth/sumo/labels.py`)
+
+
+def slow_approach(world_t, sid):
+    """Is the vehicle sid stopped (speed < STOP_MS) or braking (acceleration < BRAKE_MS2) before the junction (on an
+    incoming edge "<arm>2C")? None if unknown: not in the world state or not on an incoming edge. Instantaneous
+    values (the labels add hysteresis and debouncing)."""
+    v = world_t["veh"].get(sid)
+    if v is None or not v["road"].endswith("2C"):
+        return None
+    return v["speed"] < STOP_MS or v.get("acc", 0.0) < BRAKE_MS2
+
+
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
@@ -228,19 +241,22 @@ class ArmPredictor:
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
         return out
 
-    def lead_rows(self, vid, video_atoms, n, t):
-        """(rows,) long `lead_waiting` of agent n[i] at frame t[i] (world state t - 1): 1 / 0, -1 unknown."""
+    def truth_rows(self, vid, video_atoms, n, t):
+        """(rows, 2) long [`lead_waiting`, `slow_approach`] of agent n[i] at frame t[i] (world state t - 1): 1 / 0,
+        -1 unknown."""
         with gzip.open(self.dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
             world = json.load(fh)
         agent_ids = step05.video_agent_ids(video_atoms)
         sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
-        out = torch.full((len(n),), -1, dtype=torch.long)
+        out = torch.full((len(n), 2), -1, dtype=torch.long)
         for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
             if a not in sumo_id or sumo_id[a] is None:
                 continue
-            r = lead_waiting(world[min(max(tt - 1, 0), len(world) - 1)], sumo_id[a])
-            if r is not None:
-                out[i] = int(r)
+            w = world[min(max(tt - 1, 0), len(world) - 1)]
+            for j, fn in enumerate((lead_waiting, slow_approach)):
+                r = fn(w, sumo_id[a])
+                if r is not None:
+                    out[i, j] = int(r)
         return out
 
 
