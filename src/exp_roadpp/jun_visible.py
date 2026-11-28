@@ -17,6 +17,8 @@ Variant "no_jun": without the agents' Jun atoms (does the rest tell it?).
 Per variant: the length-1 and length-2 rules (conjunctions of inputs) by train precision with >= --jv_min_rows train
 positives, checked on val (at most 5 rows each); a logistic regression on all inputs (train fit, val / test AP);
 APs split by a traffic light in view or not. Frames every --jv_step frames.
+The no_jun model is saved (rule_lab/jun_visible_model.pt) for the literal jun:pred of `hand_rules` (2026-11-28, the
+user: without a traffic light, Car:Jun only where a junction is seen); `JunVisibility` gives both literals per frame.
 
     ./run_roadpp_docker.sh --gpu 3 --jun_visible -- --exp sumo_maps_v8 --machine dgx-jing --run_id 20261125-v8_lab
 Writes <output_dir>/rule_lab/jun_visible.md / .json.
@@ -38,6 +40,7 @@ SAMPLE_M = 0.5            # m, grid of the junction polygon samples
 RECENT = 20               # frames of the "2s:" inputs
 TL_BINS = (0.028, 0.054)  # traffic light height bins (`hand_rules`: < 0.028 poor, 0.039 - 0.054 best)
 MD_ROWS = 5
+MODEL_FILE = "jun_visible_model.pt"   # in <output_dir>/rule_lab: the no_jun logistic model (hand_rules jun:pred)
 
 
 def _inside(px, py, poly):
@@ -112,24 +115,78 @@ def split_frames(split, atom_file, box_file, dataset, num_atoms, names, max_vide
             nets[net_file] = junction_samples(net_file)
         pts = nets[net_file][0]
         vb, classes, _has = step05._agent_boxes(boxes, vid, atoms[vid], X)
-        tl = [i for i, c in enumerate(classes) if c == "TL"]
-        T = X.shape[0]
-        tl_h = ((vb[:, tl, 3] - vb[:, tl, 1]).nan_to_num(nan=-1.0).max(dim=1).values if tl
-                else torch.full((T,), -1.0))
-        now = X.any(dim=1)                                                   # (T, A)
-        cum = torch.cat([torch.zeros((1, num_atoms)), now.float().cumsum(0)])
-        for t in range(1, T, step):
-            w = world[min(t - 1, len(world) - 1)]
-            if "ego" not in w["veh"]:
+        tl_h = video_tl_h(vb, classes)
+        F = video_features(X, tl_h)
+        vpx = video_px(world, pts, X.shape[0])
+        for t in range(1, X.shape[0], step):
+            if torch.isnan(vpx[t]):
                 continue
-            recent = (cum[t + 1] - cum[max(t - RECENT, 0)]) > 0
-            h = float(tl_h[t])
-            tlf = [h < 0, h >= 0, 0 <= h < TL_BINS[0], TL_BINS[0] <= h < TL_BINS[1], h >= TL_BINS[1]]
-            feats.append(torch.cat([now[t], recent, torch.tensor(tlf)]))
-            px.append(visible_px(w["veh"]["ego"], pts))
-            has_tl.append(h >= 0)
+            feats.append(F[t])
+            px.append(float(vpx[t]))
+            has_tl.append(bool(tl_h[t] >= 0))
             meta.append((vid, t))
     return torch.stack(feats), torch.tensor(px), torch.tensor(has_tl), meta
+
+
+def video_tl_h(vb, classes):
+    """(T,) height of the largest "TL" box per frame (-1: none)."""
+    tl = [i for i, c in enumerate(classes) if c == "TL"]
+    if not tl:
+        return torch.full((vb.shape[0],), -1.0)
+    return (vb[:, tl, 3] - vb[:, tl, 1]).nan_to_num(nan=-1.0).max(dim=1).values
+
+
+def video_features(X, tl_h):
+    """(T, D) bool inputs of every frame of a video (`feature_names`): X (T, N, A) atoms, tl_h (T,)."""
+    now = X.any(dim=1)                                                       # (T, A)
+    cum = torch.cat([torch.zeros((1, X.shape[2])), now.float().cumsum(0)])
+    T = X.shape[0]
+    start = (torch.arange(T) - RECENT).clamp(min=0)
+    recent = (cum[1:] - cum[start]) > 0                                      # frames t - RECENT .. t
+    h = tl_h
+    tlf = torch.stack([h < 0, h >= 0, (h >= 0) & (h < TL_BINS[0]), (h >= TL_BINS[0]) & (h < TL_BINS[1]),
+                       h >= TL_BINS[1]], dim=1)
+    return torch.cat([now, recent, tlf], dim=1)
+
+
+def video_px(world, pts, T):
+    """(T,) visible junction pixels of frame index t (world state t - 1); NaN without the ego."""
+    out = torch.full((T,), float("nan"))
+    for t in range(1, T):
+        w = world[min(t - 1, len(world) - 1)]
+        if "ego" in w["veh"]:
+            out[t] = visible_px(w["veh"]["ego"], pts)
+    return out
+
+
+class JunVisibility:
+    """Per-frame junction literals of a video for `hand_rules`: "seen" (the simulator: >= min_px of a junction in
+    the image) and "pred" (the logistic model this script saved, `MODEL_FILE`: probability >= its threshold)."""
+
+    def __init__(self, dataset, model_file=None):
+        self.dataset = Path(dataset)
+        self.nets = {}
+        self.model = torch.load(model_file, map_location="cpu") if model_file else None
+
+    def frame_columns(self, vid, X, vb, classes, need_seen=True, need_pred=True):
+        """(T, 2) bool [seen, pred] of every frame (False where unknown)."""
+        T = X.shape[0]
+        out = torch.zeros((T, 2), dtype=torch.bool)
+        if need_seen:
+            with gzip.open(self.dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
+                world = json.load(fh)
+            net_file, _ = sumo_render.network_of(self.dataset, vid)
+            if net_file not in self.nets:
+                self.nets[net_file] = junction_samples(net_file)
+            min_px = self.model["min_px"] if self.model else 500.0
+            out[:, 0] = (video_px(world, self.nets[net_file][0], T) >= min_px)     # NaN compares False
+        if need_pred:
+            if self.model is None:
+                raise FileNotFoundError("jun:pred needs the model of jun_visible.py (run --jun_visible first)")
+            m = self.model
+            F = video_features(X, video_tl_h(vb, classes))[:, m["cols"]].float()
+            out[:, 1] = torch.sigmoid(F @ m["weight"] + m["bias"]) >= m["threshold"]
+        return out
 
 
 def feature_names(names):
@@ -191,6 +248,17 @@ def logistic(F, y, evals, cols, device, epochs=300, l2=1e-4):
             ap = [average_precision(s, ye), average_precision(s[tle], ye[tle.cpu()]),
                   average_precision(s[~tle], ye[~tle.cpu()])]
             out[name] = [None if a is None else round(a, 3) for a in ap]
+    return out, lin.cpu()
+
+
+def pr_at(lin, F, y, tl, cols, thr):
+    """{"all" / "no_tl": [P, R]} of the frames with probability >= thr."""
+    with torch.no_grad():
+        p = torch.sigmoid(lin(F[:, cols].float()).squeeze(1)) >= thr
+    out = {}
+    for key, m in (("all", torch.ones_like(tl)), ("no_tl", ~tl)):
+        tp = float((p & y & m).sum())
+        out[key] = [round(tp / max(float((p & m).sum()), 1), 3), round(tp / max(float((y & m).sum()), 1), 3)]
     return out
 
 
@@ -206,6 +274,10 @@ def to_md(res):
         lines += ["| split | AP | AP TL | AP no TL |", "|---|---|---|---|"]
         for sp, ap in v["logistic"].items():
             lines.append(f"| {sp} | {ap[0]} | {ap[1]} | {ap[2]} |")
+        lines += ["", "P / R at the threshold (all, no TL in view):", "", "| split | P | R | P no TL | R no TL |",
+                  "|---|---|---|---|---|"]
+        for sp, pr in v.get("pr_at_threshold", {}).items():
+            lines.append(f"| {sp} | {pr['all'][0]} | {pr['all'][1]} | {pr['no_tl'][0]} | {pr['no_tl'][1]} |")
         for key, rows in v["rules"].items():
             lines += ["", f"Rules {key} (best train P, >= {res['min_rows']} train positives):", "",
                       "| rule | train P | train R | val P | val R |", "|---|---|---|---|---|"]
@@ -220,6 +292,7 @@ def main():
     parser.add_argument("--jv_step", type=int, default=5, help="every this many frames")
     parser.add_argument("--jv_train_videos", type=int, default=1000, help="train videos (the first; 0: all)")
     parser.add_argument("--jv_eval_videos", type=int, default=0, help="val / test videos (the first; 0: all)")
+    parser.add_argument("--jv_threshold", type=float, default=0.5, help="jun:pred: probability at least")
     parser.add_argument("--jv_min_rows", type=int, default=50, help="rules: train positive frames at least")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
@@ -254,15 +327,24 @@ def main():
     variants = {"all": list(range(len(fnames))), "no_jun": [i for i in range(len(fnames)) if i not in set(is_jun)]}
     tr, va = data["train"], data["val"]
     evals = {sp: (d["F"], d["y"], d["tl"]) for sp, d in data.items()}
+    models = {}
     for var, cols in variants.items():
         # inputs that never hold on train say nothing
         cols = [c for c in cols if tr["F"][:, c].any()]
-        res["variants"][var] = {"logistic": logistic(tr["F"], tr["y"], evals, cols, device),
+        aps, lin = logistic(tr["F"], tr["y"], evals, cols, device)
+        res["variants"][var] = {"logistic": aps,
+                                "pr_at_threshold": {sp: pr_at(lin, d["F"], d["y"], d["tl"], cols, args.jv_threshold)
+                                                    for sp, d in data.items()},
                                 "rules": rules_table(tr["F"], tr["y"], va["F"], va["y"], fnames, cols,
                                                      args.jv_min_rows, device)}
-        print(f"[JunVisible] {var}: AP {res['variants'][var]['logistic']}")
+        print(f"[JunVisible] {var}: AP {aps}, P/R at {args.jv_threshold}: {res['variants'][var]['pr_at_threshold']}")
+        if var == "no_jun":                                  # the model of hand_rules' jun:pred
+            models[var] = {"cols": cols, "weight": lin.weight.detach()[0].clone(), "bias": float(lin.bias),
+                           "threshold": args.jv_threshold, "min_px": args.jv_min_px,
+                           "fnames": [fnames[c] for c in cols]}
     out = args.output_dir / "rule_lab"
     out.mkdir(parents=True, exist_ok=True)
+    torch.save(models["no_jun"], out / MODEL_FILE)
     (out / "jun_visible.json").write_text(json.dumps(res, indent=1))
     (out / "jun_visible.md").write_text(to_md(res))
     print(f"[JunVisible] wrote {out / 'jun_visible.md'}")

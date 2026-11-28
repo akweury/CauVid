@@ -16,6 +16,10 @@ Box literals (2026-11-28; no atom says this, read from the agent's GT box at the
 each also negated ("!box:leaving"; false where the agent has no box at t or t - --hr_move).
 Traffic light size (2026-11-28): the height (share of the image height) of the largest "TL" box at the row's frame;
   literals "tl:h>=0.03", "tl:h<0.2" (any number; false without a traffic light in view) and "tl:none" / "tl:any".
+Junction literals (2026-11-28, the user: without a traffic light, Car:Jun only where a junction is seen):
+  jun:pred  the junction-in-view model of `jun_visible` (atoms only, no_jun variant; run --jun_visible first);
+  jun:seen  the simulator's truth (>= its min_px of a junction surface in the image; the upper bound);
+  each also negated ("!jun:pred").
   The table "traffic light size" gives the precision of the at-risk rows (and of the first rule's rows) per decile
   of that height (train deciles) and without a traffic light, to choose the range. Per rule on the head's at-risk rows (as
 `pair_table`): rows, precision, row recall, onsets, onset recall, and its negative rows by what the agent does
@@ -36,7 +40,7 @@ import re
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import config, step05, step05_mine, utils_data, utils_pipe
+from src.exp_roadpp import config, jun_visible, step05, step05_mine, utils_data, utils_pipe
 from src.exp_roadpp.pair_table import collect, fp_classes, split_tables, summary
 
 # Car:Jun (the car enters the junction within the hit window): hypotheses from the length-1 table
@@ -121,6 +125,14 @@ MOVE_EPS = 0.002
 LEAVE_NEVER = 10 ** 9
 
 
+JUN_LITS = ["jun:seen", "!jun:seen", "jun:pred", "!jun:pred"]
+
+
+def jun_literals(spec):
+    """The junction literals written in a rules spec (each also negated)."""
+    return [x for x in JUN_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+
+
 TL_LIT = re.compile(r"^tl:h(>=|<)([0-9.]+)$")
 
 
@@ -137,17 +149,21 @@ def tl_column(tl_h, lit):
     return (tl_h >= float(v)) if op == ">=" else (tl_h < float(v))          # NaN compares False
 
 
-def box_columns(d, cfg, split, num_atoms, edge, k):
+def box_columns(d, cfg, split, num_atoms, edge, k, jun=None, jun_lits=()):
     """(rows, len(BOX_LITS)) bool of the rows of `pair_table.collect` d (meta: video index, agent, frame t), from
     the split's GT boxes (`step05._agent_boxes`, normalised x1, y1, x2, y2), and (rows,) float the height of the
     largest traffic light ("TL") box at the row's frame (NaN: none), and (rows,) long the frames from t to the first
-    later frame where the agent has no box (it left the view; LEAVE_NEVER if it stays in view to the video's end)."""
+    later frame where the agent has no box (it left the view; LEAVE_NEVER if it stays in view to the video's end), and
+(rows, len(jun_lits)) bool the junction literals jun_lits at the row's frame (jun: `jun_visible.JunVisibility`)."""
     atoms = utils_data.load_json(cfg[f"{split}_atom_file"])
     boxes = torch.load(cfg[f"{split}_box_file"], map_location="cpu")
     meta = d["meta"]
     out = torch.zeros((len(meta), len(BOX_LITS)), dtype=torch.bool)
     tl_h = torch.full((len(meta),), float("nan"))
     leave = torch.full((len(meta),), LEAVE_NEVER, dtype=torch.long)
+    jc = torch.zeros((len(meta), len(jun_lits)), dtype=torch.bool)
+    need_seen = any("seen" in x for x in jun_lits)
+    need_pred = any("pred" in x for x in jun_lits)
     for v, vid in enumerate(tqdm(d["vids"], desc=f"{split}: boxes")):
         rows = torch.nonzero(meta[:, 0] == v).flatten()
         if not len(rows):
@@ -161,6 +177,11 @@ def box_columns(d, cfg, split, num_atoms, edge, k):
             gone[f] = torch.where(~has[f + 1], torch.tensor(f + 1), gone[f + 1])
         g = gone[t, n]
         leave[rows] = torch.where(g < LEAVE_NEVER, g - t, torch.tensor(LEAVE_NEVER))
+        if jun_lits:
+            fc = jun.frame_columns(vid, X, vb, classes, need_seen, need_pred)[t]           # (rows, [seen, pred])
+            for j, x in enumerate(jun_lits):
+                val = fc[:, 0 if "seen" in x else 1]
+                jc[rows, j] = ~val if x.startswith("!") else val
         tl = [i for i, c in enumerate(classes) if c == "TL"]
         if tl:
             hts = (vb[:, tl, 3] - vb[:, tl, 1]).nan_to_num(nan=-1.0).max(dim=1).values      # (T,)
@@ -180,7 +201,7 @@ def box_columns(d, cfg, split, num_atoms, edge, k):
             known = now if name in NOW_ONLY else ok
             out[rows, j] = f[name] & known
             out[rows, len(BOX_NAMES) + j] = ~f[name] & known
-    return out, tl_h, leave
+    return out, tl_h, leave, jc
 
 
 def main():
@@ -205,10 +226,13 @@ def main():
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
     tl_lits = tl_literals(args.hr_rules)
-    rules, labels = parse_rules(args.hr_rules, {**lit_of, **{b: None for b in BOX_LITS + tl_lits}})
+    jun_lits = jun_literals(args.hr_rules)
+    jun = (jun_visible.JunVisibility(args.dataset_path, args.output_dir / "rule_lab" / jun_visible.MODEL_FILE
+                                     if any("pred" in x for x in jun_lits) else None) if jun_lits else None)
+    rules, labels = parse_rules(args.hr_rules, {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS}})
     lits = {t for r in rules for t in rule_literals(r)}
     used = sorted({lit_of[t] for t in lits if t in lit_of})
-    extra = BOX_LITS + tl_lits                                              # computed columns after the literals
+    extra = BOX_LITS + tl_lits + jun_lits                                   # computed columns after the literals
     col = {t: used.index(lit_of[t]) if t in lit_of else len(used) + extra.index(t) for t in lits}
     cols = torch.tensor(used or [0], dtype=torch.long, device=device)
 
@@ -231,8 +255,9 @@ def main():
         store = []
         d = collect(gen(ids, sp, store), model, cols)
         d["F"] = d["F"][:, :len(used)]
-        bc, tl_h, leave = box_columns(d, cfg, sp, training_data["num_atoms"], args.hr_edge, args.hr_move)
-        d["F"] = torch.cat([d["F"], bc] + [tl_column(tl_h, x)[:, None] for x in tl_lits], dim=1)
+        bc, tl_h, leave, jc = box_columns(d, cfg, sp, training_data["num_atoms"], args.hr_edge, args.hr_move,
+                                          jun, jun_lits)
+        d["F"] = torch.cat([d["F"], bc] + [tl_column(tl_h, x)[:, None] for x in tl_lits] + [jc], dim=1)
         data[sp] = split_tables(d, torch.arange(d["F"].shape[1]), device)
         data[sp]["tl_h"] = tl_h.to(device)
         data[sp]["leave"] = leave.to(device)
