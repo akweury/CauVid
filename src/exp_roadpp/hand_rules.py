@@ -298,17 +298,16 @@ def eventual_targets(t, H, S):
     return t["y"] | fa["early"] | fa["later"]
 
 
-def eventual_onsets(t, m, within, by_agent=None):
+def eventual_onsets(t, m, within, lead=1):
     """Onsets (video, agent, onset frame) among `within` (an onset set) predicted by the rows m: some row of m of the
-    same agent after its previous onset and at or before this one (`--hr_eventual`). by_agent: {(video, agent): sorted
-    onset frames} (default: the head's onsets of the hit rows)."""
+    same agent after its previous onset and at least lead frames before this one (`--hr_eventual`; 2026-11-28, the
+    user: an onset with no frame before it cannot be predicted)."""
     meta = t["meta"].cpu()
-    if by_agent is None:
-        y = t["y"].cpu()
-        by_agent = {}
-        for v, n, tt, f in meta[y].tolist():
-            by_agent.setdefault((v, n), set()).add(tt + f)
-        by_agent = {k: sorted(x) for k, x in by_agent.items()}
+    y = t["y"].cpu()
+    by_agent = {}
+    for v, n, tt, f in meta[y].tolist():
+        by_agent.setdefault((v, n), set()).add(tt + f)
+    by_agent = {k: sorted(x) for k, x in by_agent.items()}
     rows = {}
     for v, n, tt, _f in meta[m.cpu()].tolist():
         rows.setdefault((v, n), []).append(tt)
@@ -323,9 +322,16 @@ def eventual_onsets(t, m, within, by_agent=None):
         i = bisect.bisect_left(ons, f)
         prev = ons[i - 1] if i > 0 else -1
         j = bisect.bisect_right(ts, prev)
-        if j < len(ts) and ts[j] <= f:
+        if j < len(ts) and ts[j] <= f - lead:
             caught.add((v, n, f))
     return caught
+
+
+def box_visible(t, offset):
+    """(rows,) bool: the agent has a GT box at the row's frame (the box literals' columns start at offset; an edge
+    literal or its negation holds iff there is a box)."""
+    i = BOX_NAMES.index("edge_left")
+    return t["F"][:, offset + i] | t["F"][:, offset + len(BOX_NAMES) + i]
 
 
 def onset_set(t, m):
@@ -349,6 +355,9 @@ def main():
                              "recall: onsets predicted by some row of the agent before them")
     parser.add_argument("--hr_vis", type=int, default=10,
                         help="keyframes of this many val failures and misses of the rules' union (0: none)")
+    parser.add_argument("--hr_lead", type=int, default=1,
+                        help="eventual: an onset counts (recall) only if the agent is in view at least this many frames "
+                             "before it; a rule row predicts it only this early")
     parser.add_argument("--hr_edge", type=float, default=0.02, help="box literals: a side this close to the border")
     parser.add_argument("--hr_move", type=int, default=5, help="box literals: frames of the move")
     args = utils_pipe.parse_args(parser)
@@ -431,18 +440,22 @@ def main():
     # the video, or it stays in view to the video's end without; it leaves the view without doing it: not counted
     known = {sp: t["y_eval"] | ((t["leave"] >= LEAVE_NEVER) if eventual else (t["leave"] > w * S))
              for sp, t in data.items()}
+    if eventual:                                # only the frames where the agent is in view (has a box)
+        known = {sp: k & box_visible(data[sp], len(used)) for sp, k in known.items()}
     mask = lambda t, r: rule_holds(t, r, col)
     if scope is not None:                       # --hr_scope: only its rows count, as if the data were only those
         known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
     # the onsets in scope: of the hit rows (timed) / of any known row of the agent before them (eventual)
     all_onsets = {sp: onset_set(t, torch.ones_like(t["y"])) for sp, t in data.items()}
-    scope_onsets = {sp: (eventual_onsets(t, known[sp], all_onsets[sp]) if eventual else onset_set(t, known[sp]))
+    scope_onsets = {sp: (eventual_onsets(t, known[sp], all_onsets[sp], args.hr_lead) if eventual
+                         else onset_set(t, known[sp]))
                     for sp, t in data.items()}
 
     def stats(sp, t, m):
         """Rows, hit rows, onsets (in scope, predicted), precision and onset recall of the rows m."""
         hit = m & t["y_eval"]
-        ons = eventual_onsets(t, m, scope_onsets[sp]) if eventual else onset_set(t, m) & scope_onsets[sp]
+        ons = (eventual_onsets(t, m & known[sp], scope_onsets[sp], args.hr_lead) if eventual
+               else onset_set(t, m) & scope_onsets[sp])
         rows, hits = int(m.sum()), int(hit.sum())
         return {"rows": rows, "hit_rows": hits, "negatives": rows - hits, "onsets": len(ons),
                 "precision": hits / max(rows, 1), "onset_recall": len(ons) / max(len(scope_onsets[sp]), 1)}
@@ -492,7 +505,8 @@ def main():
           (f" Eventual (no timing): a row is right if the agent does {args.hr_head} at any later time in the video, "
            f"wrong if it stays in view to the video's end without; rows where it leaves the view without doing it are "
            f"dropped; onset recall: onsets with a rule row of the "
-           f"agent before them (after its previous onset); row recall / F1 over the rows of agents that do it later."
+           f"agent in view >= {args.hr_lead} frame(s) before them (after its previous onset; onsets without such a "
+           f"frame, e.g. the agent appears in the junction, are not counted); only rows with the agent in view; row recall / F1 over the rows of agents that do it later."
            if eventual else ""), "",
           "| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
           "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"]
@@ -560,12 +574,14 @@ def main():
         from src.exp_roadpp import jun_keyframes                        # (it imports this module)
         t = data["val"]
         in_scope = mask(t, scope) if scope is not None else torch.ones_like(t["y"])
+        if eventual:
+            in_scope = in_scope & box_visible(t, len(used))
         m = torch.zeros_like(t["y"])
         for r in rules:
             m |= mask(t, r)
         cases, why_at = jun_keyframes.error_cases(
             t, m & in_scope, in_scope, rules, labels, col, t["leave"], t["next"], sel_names, t["vids"], args.hr_vis,
-            H, S, eventual, args.hr_head, random.Random(0))
+            H, S, eventual, args.hr_head, random.Random(0), lead=args.hr_lead)
         tag = hashlib.md5((args.hr_rules + args.hr_scope + str(eventual)).encode()).hexdigest()[:6]
         out_dir = args.output_dir / "keyframes" / (f"{args.hr_head.replace(':', '_')}_hand_{tag}"
                                                    + time.strftime("_%Y%m%d-%H%M%S"))

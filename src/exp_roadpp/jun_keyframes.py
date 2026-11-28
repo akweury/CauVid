@@ -42,7 +42,7 @@ def when_text(s, zero):
 
 
 def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, vids, num, H, S, eventual, head, rng,
-                missed=True, fail=True, seen_s=None):
+                missed=True, fail=True, seen_s=None, lead=1):
     """(cases [(video index, agent, reference frame, case name, why, kind)], why_at) of the rules' union m (rows,
     already within the scope in_scope) on the table t: missed onsets (kind "missed"; why_at(row) gives the failing
     conditions per rule) and failures (kind early / later / after / never). eventual: no timing (`hand_rules
@@ -59,8 +59,8 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
         all_on = set(last)
         if eventual:
             known = hand_rules.eventual_targets(t, H, S) | (leave.to(device) >= hand_rules.LEAVE_NEVER)
-            in_on = hand_rules.eventual_onsets(t, known & in_scope, all_on)
-            caught = hand_rules.eventual_onsets(t, m & known, in_on)
+            in_on = hand_rules.eventual_onsets(t, known & in_scope, all_on, lead)
+            caught = hand_rules.eventual_onsets(t, m & known, in_on, lead)
         else:
             in_on = hand_rules.onset_set(t, in_scope)
             caught = hand_rules.onset_set(t, m) & in_on
@@ -244,6 +244,8 @@ def main():
         for r in rules:
             m |= hand_rules.rule_holds(t, r, col)
         in_scope = hand_rules.rule_holds(t, scope, col) if scope else torch.ones_like(m)
+        if args.kf_eventual == "True":                                   # only frames with the agent in view
+            in_scope = in_scope & hand_rules.box_visible(t, len(used))
         m = m & in_scope                                                 # --kf_scope: only its rows
         cases, why_at = error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, d["vids"], num, H,
                                     S, args.kf_eventual == "True", args.kf_head, rng, missed=missed, fail=fail,
