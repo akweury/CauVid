@@ -35,7 +35,15 @@ from src.exp_roadpp.synth.sumo import scenario
 CLASSES = ("own", "opp", "left", "right", "jun")
 # The heads (2026-11-29, the user: predict the atoms the hand rules take from the simulator): the arm (CLASSES); inc,
 # the vehicle is on an incoming edge ("<arm>2C": before the junction, it will enter); stop, its speed < STOP_MS.
-HEADS = {"arm": CLASSES, "inc": ("no", "yes"), "stop": ("no", "yes")}
+HEADS = {"arm": CLASSES, "inc": ("no", "yes"), "stop": ("no", "yes"),
+         # (2026-11-29, the user: can the model tell distances and arrival times?) dist: m from the vehicle's front to
+         # the stop line (vehicles on an incoming edge); tta: s until the vehicle enters the junction (the simulator's
+         # actual entry, waiting included; not entering before the video's end: ">10s" if >= 10 s of video are left,
+         # else unknown)
+         "dist": ("<10m", "10-25m", "25-50m", ">50m"), "tta": ("<2s", "2-5s", "5-10s", ">10s")}
+DIST_EDGES = (10.0, 25.0, 50.0)       # m
+TTA_EDGES = (2.0, 5.0, 10.0)          # s
+FPS = 10.0
 IGNORE = -100
 HIST, HIST_STEP = 20, 2       # frames of box history, every HIST_STEP
 RECENT = 20                   # frames of the "recent" atoms
@@ -142,16 +150,46 @@ def ego_arms(world, T):
     return out
 
 
-def frame_labels(vt, toks, world_t, ego_arm, angles):
-    """(n, len(HEADS)) labels of the tokens' vehicles: the CLASSES index of the arm, inc and stop (0 / 1); IGNORE for
-    the ego, traffic lights, pedestrians, unknown."""
+def _bin(x, edges):
+    return sum(x >= e for e in edges)
+
+
+def entry_frames(world):
+    """{vehicle id: sorted world indices where it enters the junction (an internal lane, not one in the state before)}."""
+    out, prev = {}, {}
+    for i, w in enumerate(world):
+        for sid, v in w["veh"].items():
+            inside = v["road"].startswith(":")
+            if inside and not prev.get(sid, False):
+                out.setdefault(sid, []).append(i)
+        prev = {sid: v["road"].startswith(":") for sid, v in w["veh"].items()}
+    return out
+
+
+def frame_labels(vt, toks, world, t, ego_arm, angles, entries=None):
+    """(n, len(HEADS)) labels of the tokens' vehicles at frame index t (world state t - 1): the CLASSES index of the
+    arm, inc and stop (0 / 1), the dist and tta bins (vehicles on an incoming edge; entries: `entry_frames`, needed
+    for tta); IGNORE for the ego, traffic lights, pedestrians, unknown."""
+    wi = min(max(t - 1, 0), len(world) - 1)
+    world_t = world[wi]
     labels = torch.full((len(toks), len(HEADS)), IGNORE, dtype=torch.long)
     for j, n in enumerate(toks):
-        v = world_t["veh"].get(vt.sumo_id.get(n)) if n != vt.ego_n else None
-        if v is not None and not vt.is_tl[n]:
-            labels[j, 0] = arm_class(v["road"], ego_arm, angles)
-            labels[j, 1] = int(v["road"].endswith("2C"))
-            labels[j, 2] = int(v["speed"] < STOP_MS)
+        sid = vt.sumo_id.get(n) if n != vt.ego_n else None
+        v = world_t["veh"].get(sid) if sid is not None else None
+        if v is None or vt.is_tl[n]:
+            continue
+        labels[j, 0] = arm_class(v["road"], ego_arm, angles)
+        labels[j, 1] = int(v["road"].endswith("2C"))
+        labels[j, 2] = int(v["speed"] < STOP_MS)
+        if v["road"].endswith("2C"):
+            if "lane_len" in v:
+                labels[j, 3] = _bin(max(v["lane_len"] - v["lane_pos"], 0.0), DIST_EDGES)
+            if entries is not None:
+                nxt = [e for e in entries.get(sid, []) if e > wi]
+                if nxt:
+                    labels[j, 4] = _bin((nxt[0] - wi) / FPS, TTA_EDGES)
+                elif (len(world) - 1 - wi) / FPS >= TTA_EDGES[-1]:
+                    labels[j, 4] = len(TTA_EDGES)                    # no entry in the >= 10 s left: > 10 s
     return labels
 
 
@@ -162,12 +200,13 @@ def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
     if vt.T < 2:
         return []
     arms = ego_arms(world, vt.T)
+    entries = entry_frames(world)
     out = []
     for t in range(step, vt.T, step):
         if arms[t] is None:
             continue
         toks, feat = vt.frame(t)
-        labels = frame_labels(vt, toks, world[min(t - 1, len(world) - 1)], arms[t], angles)
+        labels = frame_labels(vt, toks, world, t, arms[t], angles, entries)
         if (labels[:, 0] != IGNORE).any():
             out.append((feat.half(), labels, bool(vt.is_tl[torch.tensor(toks)].any())))
     return out
@@ -178,9 +217,14 @@ def load_model(model_file, device="cpu"):
     state = torch.load(model_file, map_location="cpu")
     dim, dim_in = state["inp.0.weight"].shape
     layers = len({k.split(".")[2] for k in state if k.startswith("enc.layers.")})
-    n_out = state["out.1.weight"].shape[0]                        # 5: an arm-only model (before 2026-11-29)
-    model = ArmFormer(dim_in, dim, layers, heads_out=[len(v) for v in HEADS.values()] if n_out > len(CLASSES)
-                      else [len(CLASSES)])
+    n_out = state["out.1.weight"].shape[0]                        # older models: the first heads of HEADS only
+    sizes, total = [], 0
+    for v in HEADS.values():
+        if total + len(v) > n_out:
+            break
+        sizes.append(len(v))
+        total += len(v)
+    model = ArmFormer(dim_in, dim, layers, heads_out=sizes)
     model.load_state_dict(state)
     return model.to(device).eval()
 
@@ -272,7 +316,7 @@ class ArmPredictor:
                 for col, x in zip((0, 2, 3), split_heads(self.model, logits)):
                     out[sel[ok], col] = x.argmax(-1).cpu()[js[ok]]
             if need_gt and arms[tt] is not None:
-                lab = frame_labels(vt, toks, world[min(tt - 1, len(world) - 1)], arms[tt], angles)[js[ok], 0]   # the arm
+                lab = frame_labels(vt, toks, world, tt, arms[tt], angles)[js[ok], 0]   # the arm
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
         return out
 
@@ -391,8 +435,9 @@ def train(samples, val, dim_in, layers, args, device):
         tot, num = 0.0, 0
         for F, Y, pad, _tl in batches(samples, args.af_batch, True, gen):
             F, Y, pad = F.to(device), Y.to(device), pad.to(device)
+            # a head without a label in the batch adds nothing (cross entropy over no rows would be NaN)
             loss = sum(nn.functional.cross_entropy(x.flatten(0, 1), Y[..., hi].flatten(), ignore_index=IGNORE)
-                       for hi, x in enumerate(split_heads(model, model(F, pad))))
+                       for hi, x in enumerate(split_heads(model, model(F, pad))) if (Y[..., hi] != IGNORE).any())
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -427,7 +472,15 @@ def to_md(res):
             for h, e in ev["heads"].items():
                 lines.append(f"| {sp} | {h} | {e['all']['bal_acc']} | {e['tl']['bal_acc']} | {e['no_tl']['bal_acc']} | "
                              + ", ".join(f"{k} {r}" for k, r in e["all"]["recall"].items()) + " |")
-        ev = v["eval"].get("test", v["eval"]["val"])["no_tl"]
+        evh = (v["eval"].get("test") or v["eval"].get("val") or next(iter(v["eval"].values())))["heads"]
+        for h in ("dist", "tta"):
+            if h not in evh:
+                continue
+            lines += ["", f"{h} confusion, all (rows: true, shares):", "",
+                      "| true \\ pred | " + " | ".join(HEADS[h]) + " |", "|---|" + "---|" * len(HEADS[h])]
+            for k, row in zip(HEADS[h], evh[h]["all"]["confusion"]):
+                lines.append(f"| {k} | " + " | ".join(f"{x:.2f}" for x in row) + " |")
+        ev = (v["eval"].get("test") or v["eval"].get("val") or next(iter(v["eval"].values())))["no_tl"]
         lines += ["", "Arm confusion, no traffic light in view (rows: true, shares):", "",
                   "| true \\ pred | " + " | ".join(CLASSES) + " |", "|---|" + "---|" * len(CLASSES)]
         for k, row in zip(CLASSES, ev["confusion"]):
