@@ -59,7 +59,7 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
         all_on = set(last)
         if eventual:
             y_ev = hand_rules.eventual_targets(t, H, S)
-            known = y_ev | (leave.to(device) < hand_rules.LEAVE_NEVER)
+            known = y_ev                                 # (2026-11-29) no Jun later: not counted
             # onsets without the agent in view right before them: not counted (as hand_rules)
             unseen = hand_rules.unseen_onsets(t, visible if visible is not None else in_scope, all_on, lead)
             known = known & ~hand_rules.rows_toward(t, y_ev, unseen)
@@ -224,6 +224,8 @@ def main():
         print(f"[Keyframes] {len(onsets)} onsets of {args.kf_head} in {len(ids)} val videos; {len(cases)} shown")
     else:
         lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
+        args.kf_rule = hand_rules.resolve(args.kf_rule, "rules")
+        args.kf_scope = hand_rules.resolve(args.kf_scope, "scope")
         spec = args.kf_rule + (f"; {args.kf_scope}" if args.kf_scope else "")
         tl_lits = hand_rules.tl_literals(spec)
         ext_lits = hand_rules.ext_literals(spec)

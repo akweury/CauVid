@@ -68,6 +68,40 @@ from src.exp_roadpp import arm_former, config, jun_visible, step05, step05_mine,
 from src.exp_roadpp.pair_table import collect, fp_classes, split_tables
 
 # Car:Jun (the car enters the junction within the hit window): hypotheses from the length-1 table
+# Saved rule sets: --hr_rules @<name> (also --kf_rule); each with the scope it was evaluated on (--hr_scope @<name>
+# takes it too). car_jun_side_gt (2026-11-29, the user): Car:Jun of the cars on the left / right arm, with the
+# simulator's truth (armgt, stopgt); evaluated with --hr_eventual True (no timing, outcomes the video shows only,
+# onsets with the agent in view the --hr_lead frames before): val 200 videos, onset recall 0.933 (28 / 30).
+RULE_SETS = {
+    "car_jun_side_gt": {
+        "rules": "left_move:= armgt:left & box:to_right unless box:lower_left & box:to_left & box:to_bottom; "
+                 "right_move:= armgt:right & box:to_left unless box:lower_left & box:to_left & box:to_bottom; "
+                 "side_wait:= (armgt:left | armgt:right) & stopgt:approach",
+        "scope": "(armgt:left | armgt:right)",
+    },
+    # car_jun_all_gt (2026-11-29, the user): car_jun_side_gt plus the own-arm and opposite-arm cars on an incoming
+    # lane (incgt:lane: on the single-junction maps such a car will enter); all Car:Jun, no scope
+    "car_jun_all_gt": {
+        "rules": "left_move:= armgt:left & box:to_right unless box:lower_left & box:to_left & box:to_bottom; "
+                 "right_move:= armgt:right & box:to_left unless box:lower_left & box:to_left & box:to_bottom; "
+                 "side_wait:= (armgt:left | armgt:right) & stopgt:approach; "
+                 "own_ahead:= armgt:own & incgt:lane; "
+                 "opp_ahead:= armgt:opp & incgt:lane",
+        "scope": "",
+    },
+}
+
+
+def resolve(text, key):
+    """A saved rule set's rules / scope (key) for "@<name>", else text itself."""
+    if text and text.startswith("@"):
+        name = text[1:]
+        if name not in RULE_SETS:
+            raise ValueError(f"unknown rule set {name!r}; saved: {sorted(RULE_SETS)}")
+        return RULE_SETS[name][key]
+    return text
+
+
 CAR_JUN = "; ".join([
     "Car:IncomLane(own)@1 & !Car:Stop(own)@1",                         # approaching on the incoming lane, moving
     "Car:IncomLane(own)@2 & !Car:IncomLane(own)@1 & !Car:Stop(own)@1",  # just left the incoming lane
@@ -405,6 +439,7 @@ def main():
 
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
+    args.hr_rules, args.hr_scope = resolve(args.hr_rules, "rules"), resolve(args.hr_scope, "scope")
     spec = args.hr_rules + (f"; {args.hr_scope}" if args.hr_scope else "")      # every literal of rules and scope
     tl_lits = tl_literals(spec)
     ext_lits = ext_literals(spec)
@@ -468,10 +503,10 @@ def main():
     for t in data.values():
         t["y_eval"] = eventual_targets(t, H, S) if eventual else t["y"]
     # known outcome: a hit, or no hit seen while the agent stays in view over the hit window; eventual (2026-11-29,
-    # the user): right if it does the head later in the video; wrong if it leaves the view without doing it; still in
-    # view at the video's end without it (e.g. waiting): not counted
-    known = {sp: t["y_eval"] | ((t["leave"] < LEAVE_NEVER) if eventual else (t["leave"] > w * S))
-             for sp, t in data.items()}
+    # the user): right if it does the head later in the video; not counted if it does not (it leaves the view, or is
+    # still in view at the video's end): every counted prediction is right, so P = 1 by construction and only the
+    # recall and the dropped share (predictions whose outcome the video does not show) say anything
+    known = {sp: t["y_eval"] if eventual else t["y_eval"] | (t["leave"] > w * S) for sp, t in data.items()}
     if eventual:                                # only the frames where the agent is in view (has a box)
         known = {sp: k & box_visible(data[sp], len(used)) for sp, k in known.items()}
     mask = lambda t, r: rule_holds(t, r, col)
@@ -543,8 +578,8 @@ def main():
           f"their share of the rule's rows)." + (f" Scope: only the rows where {rule_text(scope)} holds; recall of the "
           f"onsets in scope; F1 of row P and row recall." if scope else "") +
           (f" Eventual (no timing): a row is right if the agent does {args.hr_head} at any later time in the video, "
-           f"wrong if it leaves the view without doing it; rows where it is still in view at the video's end without it "
-           f"are dropped; onset recall: onsets with a rule row of the "
+           f"otherwise (it leaves the view or the video ends first) the row is dropped, so P = 1 by construction; val "
+           f"dropped = the share of the rule's rows whose outcome the video does not show; onset recall: onsets with a rule row of the "
            f"agent in view >= {args.hr_lead} frame(s) before them (after its previous onset; onsets without such a "
            f"frame, e.g. the agent appears in the junction, are not counted, nor the rows toward "
            f"them in precision); only rows with the agent in view; row recall / F1 over the rows of agents that do it later."
