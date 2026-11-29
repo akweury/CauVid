@@ -51,7 +51,7 @@ of those rows ("nothing new": none switches on).
 
     ./run_roadpp_docker.sh --gpu 3 --hand_rules -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --hr_head Car:Jun
-Every run writes one folder <output_dir>/hand_runs/<head>_<rule set name | rule hash>[_eventual]_<date-time>/:
+Every run writes one folder <output_dir>/sync/hand_<head>_<rule set name | rule hash>[_eventual]_<date-time>/:
 hand_<head>.md / .json and keyframes/fail|missed/ (--hr_vis val failures and misses of the union,
 `jun_keyframes`) with keyframes/cases.json.
 """
@@ -60,7 +60,6 @@ import difflib
 import hashlib
 import random
 import re
-import time
 
 import torch
 from tqdm import tqdm
@@ -465,14 +464,12 @@ def main():
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
     # every run in its own folder (statistics and keyframes; 2026-11-29, the user: download one folder):
-    # <output_dir>/hand_runs/<head>_<rule set name or rule hash>_<date-time>/
+    # <output_dir>/sync/hand_<head>_<rule set name or rule hash>[_eventual]_<date-time>/ (`config.sync_dir`)
     set_name = args.hr_rules[1:] if args.hr_rules.startswith("@") else None
     args.hr_rules, args.hr_scope = resolve(args.hr_rules, "rules"), resolve(args.hr_scope, "scope")
     run_tag = set_name or hashlib.md5((args.hr_rules + args.hr_scope).encode()).hexdigest()[:6]
-    run_out = args.output_dir / "hand_runs" / (f"{args.hr_head.replace(':', '_')}_{run_tag}"
-                                               + ("_eventual" if args.hr_eventual == "True" else "")
-                                               + time.strftime("_%Y%m%d-%H%M%S"))
-    run_out.mkdir(parents=True, exist_ok=True)
+    run_out = config.sync_dir(args, f"hand_{args.hr_head.replace(':', '_')}_{run_tag}"
+                                    + ("_eventual" if args.hr_eventual == "True" else ""))
     spec = args.hr_rules + (f"; {args.hr_scope}" if args.hr_scope else "")      # every literal of rules and scope
     tl_lits = tl_literals(spec)
     ext_lits = ext_literals(spec)

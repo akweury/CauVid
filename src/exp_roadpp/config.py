@@ -49,6 +49,15 @@ def synthetic_dataset_path(machine, name):
     return roadpp_dataset_path(machine).parent / "synthetic" / name
 
 
+def sync_dir(args, name):
+    """A new folder <output_dir>/sync/<name>_<date-time>/ for the results of one diagnostic run (2026-11-29, the user:
+    only what is read locally goes to sync/, which `sync_results.sh` pulls; models and data stay outside)."""
+    import time
+    out = args.output_dir / "sync" / f"{name}_{time.strftime('%Y%m%d-%H%M%S')}"
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
 def machine_setup(args):
     """args.device, args.dataset_path and args.output_dir of args.machine and args.exp (no run folder;
     `step_0_setup` adds it). Diagnostics that only read the shared step outputs use this alone."""

@@ -347,9 +347,10 @@ def main():
     out = args.output_dir / "rule_lab"
     out.mkdir(parents=True, exist_ok=True)
     torch.save(models["no_jun"], out / MODEL_FILE)
-    (out / "jun_visible.json").write_text(json.dumps(res, indent=1))
-    (out / "jun_visible.md").write_text(to_md(res))
-    print(f"[JunVisible] wrote {out / 'jun_visible.md'}")
+    rep = config.sync_dir(args, "jun_visible")                   # the report (the model stays in rule_lab)
+    (rep / "jun_visible.json").write_text(json.dumps(res, indent=1))
+    (rep / "jun_visible.md").write_text(to_md(res))
+    print(f"[JunVisible] wrote {rep / 'jun_visible.md'} (model: {out / MODEL_FILE})")
 
 
 if __name__ == "__main__":

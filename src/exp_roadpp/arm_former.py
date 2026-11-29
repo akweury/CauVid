@@ -16,7 +16,8 @@ tokens). Cross entropy on the labelled vehicles; the epoch with the best val acc
 accuracy and the confusion matrix on val / test, also split by a traffic light in view.
 
     ./run_roadpp_docker.sh --gpu 3 --arm_former -- --exp sumo_maps_v8 --machine dgx-jing --run_id 20261125-v8_lab
-Writes <output_dir>/rule_lab/arm_former.md / .json and arm_former_<variant>.pt (the weights).
+Writes <output_dir>/sync/arm_former_<date-time>/arm_former.md / .json and <output_dir>/rule_lab/arm_former_<variant>.pt
+(the weights).
 """
 import functools
 import gzip
@@ -477,9 +478,10 @@ def main():
                                 "eval": {sp: evaluate(model, data[sp], device) for sp in data if sp != "train"}}
         torch.save(model.state_dict(), out / f"arm_former_{var}.pt")
         print(f"[ArmFormer] {var}: " + json.dumps({sp: e["all"] for sp, e in res["variants"][var]["eval"].items()}))
-    (out / "arm_former.json").write_text(json.dumps(res, indent=1))
-    (out / "arm_former.md").write_text(to_md(res))
-    print(f"[ArmFormer] wrote {out / 'arm_former.md'}")
+    rep = config.sync_dir(args, "arm_former")                    # the report (the weights stay in rule_lab)
+    (rep / "arm_former.json").write_text(json.dumps(res, indent=1))
+    (rep / "arm_former.md").write_text(to_md(res))
+    print(f"[ArmFormer] wrote {rep / 'arm_former.md'} (weights: {out})")
 
 
 if __name__ == "__main__":
