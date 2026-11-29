@@ -79,6 +79,15 @@ RULE_SETS = {
                  "side_wait:= (armgt:left | armgt:right) & stopgt:approach",
         "scope": "(armgt:left | armgt:right)",
     },
+    # car_jun_best_gt (2026-11-29, the user: the best so far, truth atoms): every arm on an incoming lane; own arm only
+    # within 10 m of the stop line; no vehicle waiting ahead on the lane (leadgt). --hr_eventual True, val 200 videos:
+    # P 0.260 (base 0.172), onset recall 0.993 (133 / 134); per arm P own 0.435, opp 0.304, left / right 0.119
+    "car_jun_best_gt": {
+        "rules": "own_10_free:= armgt:own & incgt:lane & distgt:<10m & !leadgt:waiting; "
+                 "opp_free:= armgt:opp & incgt:lane & !leadgt:waiting; "
+                 "side_free:= (armgt:left | armgt:right) & incgt:lane & !leadgt:waiting",
+        "scope": "",
+    },
     # car_jun_all_pred (2026-11-29, the user): car_jun_all_gt with the predicted atoms (arm_former heads) instead of
     # the simulator's: arm:<class>, inc:lane, stop:approach
     "car_jun_all_pred": {
@@ -214,6 +223,17 @@ TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3, "distgt": 4}
 DIST_LIT = re.compile(r"!?distgt:<[0-9.]+m")
 
 
+# leaving the view (2026-11-29, the user: a car that will leave the view is not predicted): leavegt:<Xs, the agent's
+# box disappears within X s after the row's frame (future, from the GT boxes; the video's end is not leaving);
+# "!leavegt:<Xs": it stays in view at least X s (or to the video's end)
+LEAVE_LIT = re.compile(r"!?leavegt:<[0-9.]+s")
+
+
+def leave_literals(spec):
+    """The leaving-the-view literals written in a rules spec."""
+    return sorted(set(LEAVE_LIT.findall(spec)))
+
+
 def dist_literals(spec):
     """The truth distance literals written in a rules spec."""
     return sorted(set(DIST_LIT.findall(spec)))            # columns of `ArmPredictor.truth_rows`
@@ -230,7 +250,7 @@ def arm_literals(spec):
 
 def ext_literals(spec):
     """The junction, arm and distance literals of a spec, in the column order of `box_columns`' last output."""
-    return jun_literals(spec) + arm_literals(spec) + dist_literals(spec)
+    return jun_literals(spec) + arm_literals(spec) + dist_literals(spec) + leave_literals(spec)
 
 
 def ext_sources(spec, dataset, rule_lab, device="cpu"):
@@ -302,6 +322,10 @@ the arm is unknown)."""
             gone[f] = torch.where(~has[f + 1], torch.tensor(f + 1), gone[f + 1])
         g = gone[t, n]
         leave[rows] = torch.where(g < LEAVE_NEVER, g - t, torch.tensor(LEAVE_NEVER))
+        for x in ext_lits:
+            if x.lstrip("!").startswith("leavegt:"):
+                soon = leave[rows] < float(x.split("<")[1][:-1]) * 10
+                jc[rows, ext_lits.index(x)] = ~soon if x.startswith("!") else soon
         if jun_lits:
             fc = jun.frame_columns(vid, X[:, :, :num_label], vb, classes, need_seen, need_pred)[t]           # (rows, [seen, pred])
             for x in jun_lits:
@@ -488,7 +512,7 @@ def main():
     jun, arm = ext_sources(spec, args.dataset_path, args.output_dir / "rule_lab", device)
 
     known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS
-                                   + dist_literals(spec)}}
+                                   + dist_literals(spec) + leave_literals(spec)}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
     lits = {t for r in rules + ([scope] if scope else []) for t in rule_literals(r)}
