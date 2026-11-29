@@ -132,8 +132,9 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
 
 
 def render_cases(cases, vids, cfg, dataset, out_dir, head, why_at=None, groups=True, cam_only=True,
-                 on_times=ON_TIMES, fail_times=FAIL_TIMES):
-    """One image per frame of each case (`error_cases`; kind None: an onset) in out_dir[/fail|/missed]/<case>/;
+                 on_times=ON_TIMES, fail_times=FAIL_TIMES, fail_dir="fail"):
+    """One image per frame of each case (`error_cases`; kind None: an onset) in out_dir[/<fail_dir>|/missed]/<case>/
+    (fail_dir "unverified" in the eventual mode: predictions whose outcome the video does not show, not counted);
     returns [{"case", "why", "kind"}]."""
     dataset = Path(dataset)
     atoms = utils_data.load_json(cfg["val_atom_file"])
@@ -146,7 +147,8 @@ def render_cases(cases, vids, cfg, dataset, out_dir, head, why_at=None, groups=T
         tube = {i: uid for uid, i in step05.video_agent_ids(atoms[vid]).items()}.get(n)
         num_frames = len(residual_clips.sumo_render._video(dataset, vid)[1]["frames"])
         group = "missed" if k == "missed" else "fail" if k else None
-        case_dir = out_dir / group / case if groups and group else out_dir / case
+        sub = fail_dir if group == "fail" else group           # eventual: "unverified" (not counted)
+        case_dir = out_dir / sub / case if groups and group else out_dir / case
         for j, s in enumerate(fail_times if group == "fail" else on_times):
             f = ref + int(round(s * 10))
             if not 1 <= f <= num_frames:
@@ -269,6 +271,7 @@ def main():
     # every run its own folder (the start time), so runs never mix
     out_dir = args.output_dir / "keyframes" / (args.kf_head.replace(":", "_") + tag + time.strftime("_%Y%m%d-%H%M%S"))
     done = render_cases(cases, d["vids"], cfg, args.dataset_path, out_dir, args.kf_head, why_at,
+                        fail_dir="unverified" if args.kf_eventual == "True" else "fail",
                         groups=args.kf_mode == "errors", cam_only=ruled, on_times=on_times, fail_times=fail_times)
     if ruled:
         utils_data.save_json({"rule": args.kf_rule, "scope": args.kf_scope, "eventual": args.kf_eventual,

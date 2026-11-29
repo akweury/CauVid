@@ -32,6 +32,9 @@ from src.exp_roadpp import config, step05, utils_data, utils_pipe
 from src.exp_roadpp.synth.sumo import scenario
 
 CLASSES = ("own", "opp", "left", "right", "jun")
+# The heads (2026-11-29, the user: predict the atoms the hand rules take from the simulator): the arm (CLASSES); inc,
+# the vehicle is on an incoming edge ("<arm>2C": before the junction, it will enter); stop, its speed < STOP_MS.
+HEADS = {"arm": CLASSES, "inc": ("no", "yes"), "stop": ("no", "yes")}
 IGNORE = -100
 HIST, HIST_STEP = 20, 2       # frames of box history, every HIST_STEP
 RECENT = 20                   # frames of the "recent" atoms
@@ -139,17 +142,21 @@ def ego_arms(world, T):
 
 
 def frame_labels(vt, toks, world_t, ego_arm, angles):
-    """(n,) CLASSES index of the tokens' vehicles (IGNORE: ego, traffic lights, pedestrians, unknown)."""
-    labels = torch.full((len(toks),), IGNORE, dtype=torch.long)
+    """(n, len(HEADS)) labels of the tokens' vehicles: the CLASSES index of the arm, inc and stop (0 / 1); IGNORE for
+    the ego, traffic lights, pedestrians, unknown."""
+    labels = torch.full((len(toks), len(HEADS)), IGNORE, dtype=torch.long)
     for j, n in enumerate(toks):
         v = world_t["veh"].get(vt.sumo_id.get(n)) if n != vt.ego_n else None
         if v is not None and not vt.is_tl[n]:
-            labels[j] = arm_class(v["road"], ego_arm, angles)
+            labels[j, 0] = arm_class(v["road"], ego_arm, angles)
+            labels[j, 1] = int(v["road"].endswith("2C"))
+            labels[j, 2] = int(v["speed"] < STOP_MS)
     return labels
 
 
 def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
-    """[(features (n, D) half, labels (n,) long, traffic light in view)] of the frames every step of one video."""
+    """[(features (n, D) half, labels (n, len(HEADS)) long, traffic light in view)] of the frames every step of one
+    video."""
     vt = VideoTokens(vid, video_atoms, boxes, num_atoms)
     if vt.T < 2:
         return []
@@ -160,7 +167,7 @@ def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
             continue
         toks, feat = vt.frame(t)
         labels = frame_labels(vt, toks, world[min(t - 1, len(world) - 1)], arms[t], angles)
-        if (labels != IGNORE).any():
+        if (labels[:, 0] != IGNORE).any():
             out.append((feat.half(), labels, bool(vt.is_tl[torch.tensor(toks)].any())))
     return out
 
@@ -170,7 +177,9 @@ def load_model(model_file, device="cpu"):
     state = torch.load(model_file, map_location="cpu")
     dim, dim_in = state["inp.0.weight"].shape
     layers = len({k.split(".")[2] for k in state if k.startswith("enc.layers.")})
-    model = ArmFormer(dim_in, dim, layers)
+    n_out = state["out.1.weight"].shape[0]                        # 5: an arm-only model (before 2026-11-29)
+    model = ArmFormer(dim_in, dim, layers, heads_out=[len(v) for v in HEADS.values()] if n_out > len(CLASSES)
+                      else [len(CLASSES)])
     model.load_state_dict(state)
     return model.to(device).eval()
 
@@ -232,9 +241,10 @@ class ArmPredictor:
         self.index = json.loads(index_file.read_text()) if index_file.exists() else None
 
     def rows(self, vid, video_atoms, boxes, X, n, t, need_pred=True, need_gt=True):
-        """(rows, 2) long [predicted, simulator] CLASSES index of agent n[i] at frame t[i]; -1 where unknown (no
-        box at t, not a vehicle; simulator: also the ego's arm unknown)."""
-        out = torch.full((len(n), 2), -1, dtype=torch.long)
+        """(rows, 4) long [predicted arm, simulator arm, predicted inc, predicted stop] of agent n[i] at frame t[i]:
+        CLASSES index / 0 or 1; -1 where unknown (no box at t, not a vehicle; simulator: also the ego's arm unknown;
+        inc / stop: an arm-only model)."""
+        out = torch.full((len(n), 4), -1, dtype=torch.long)
         vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
         world = arms = angles = None
         if need_gt:
@@ -256,9 +266,10 @@ class ArmPredictor:
                 continue
             if need_pred:
                 with torch.no_grad():
-                    pred = self.model(feat[None].to(self.device),
-                                      torch.zeros((1, len(toks)), dtype=torch.bool, device=self.device))[0].argmax(-1)
-                out[sel[ok], 0] = pred.cpu()[js[ok]]
+                    logits = self.model(feat[None].to(self.device),
+                                        torch.zeros((1, len(toks)), dtype=torch.bool, device=self.device))[0]
+                for col, x in zip((0, 2, 3), split_heads(self.model, logits)):
+                    out[sel[ok], col] = x.argmax(-1).cpu()[js[ok]]
             if need_gt and arms[tt] is not None:
                 lab = frame_labels(vt, toks, world[min(tt - 1, len(world) - 1)], arms[tt], angles)[js[ok]]
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
@@ -305,7 +316,7 @@ def batches(samples, size, shuffle, gen=None):
         n = max(s[0].shape[0] for s in part)
         D = part[0][0].shape[1]
         F = torch.zeros((len(part), n, D))
-        Y = torch.full((len(part), n), IGNORE, dtype=torch.long)
+        Y = torch.full((len(part), n, len(HEADS)), IGNORE, dtype=torch.long)
         pad = torch.ones((len(part), n), dtype=torch.bool)
         for b, (f, y, _tl) in enumerate(part):
             F[b, :len(y)], Y[b, :len(y)], pad[b, :len(y)] = f.float(), y, False
@@ -314,13 +325,16 @@ def batches(samples, size, shuffle, gen=None):
 
 
 class ArmFormer(nn.Module):
-    def __init__(self, dim_in, dim=128, layers=3, heads=4, dropout=0.1):
+    """Logits (B, n, sum(heads_out)): the heads of HEADS one after the other (`split_heads`)."""
+
+    def __init__(self, dim_in, dim=128, layers=3, heads=4, dropout=0.1, heads_out=None):
         super().__init__()
         self.inp = nn.Sequential(nn.Linear(dim_in, dim), nn.GELU(), nn.Linear(dim, dim))
         self.enc = nn.TransformerEncoder(
             nn.TransformerEncoderLayer(dim, heads, 4 * dim, dropout, batch_first=True, norm_first=True),
             layers, enable_nested_tensor=False) if layers else None
-        self.out = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, len(CLASSES)))
+        self.heads_out = list(heads_out or [len(v) for v in HEADS.values()])
+        self.out = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, sum(self.heads_out)))
 
     def forward(self, F, pad):
         h = self.inp(F)
@@ -329,28 +343,40 @@ class ArmFormer(nn.Module):
         return self.out(h)
 
 
+def split_heads(model, logits):
+    """[(B, n, classes)] per head of the model's logits."""
+    return list(torch.split(logits, model.heads_out, dim=-1))
+
+
 def evaluate(model, samples, device, size=256):
-    """{"all" / "tl" / "no_tl": {acc, bal_acc, n, confusion (rows: true, row shares)}}."""
+    """{"all" / "tl" / "no_tl": {acc, bal_acc, n, recall, confusion (rows: true, row shares)}} of the arm head, and
+    under "heads" the same per head of the model ({head: {"all" / "tl" / "no_tl": ...}})."""
     model.eval()
-    conf = {k: torch.zeros((len(CLASSES), len(CLASSES)), dtype=torch.long) for k in ("all", "tl", "no_tl")}
+    names = list(HEADS)[:len(model.heads_out)]
+    conf = {h: {k: torch.zeros((len(HEADS[h]), len(HEADS[h])), dtype=torch.long) for k in ("all", "tl", "no_tl")}
+            for h in names}
     with torch.no_grad():
         for F, Y, pad, tl in batches(samples, size, False):
-            pred = model(F.to(device), pad.to(device)).argmax(-1).cpu()
-            lab = Y != IGNORE
-            tok_tl = tl[:, None].expand_as(Y)
-            for key, m in (("all", lab), ("tl", lab & tok_tl), ("no_tl", lab & ~tok_tl)):
-                conf[key] += torch.bincount(Y[m] * len(CLASSES) + pred[m],
-                                            minlength=len(CLASSES) ** 2).view(len(CLASSES), len(CLASSES))
-    out = {}
-    for key, c in conf.items():
-        n = int(c.sum())
-        rec = c.diag().float() / c.sum(1).clamp(min=1)
-        present = c.sum(1) > 0
-        out[key] = {"n": n, "acc": round(float(c.diag().sum()) / max(n, 1), 3),
-                    "bal_acc": round(float(rec[present].mean()) if present.any() else 0.0, 3),
-                    "recall": {k: round(float(r), 3) for k, r, p in zip(CLASSES, rec, present) if p},
-                    "confusion": [[round(float(x), 3) for x in row / max(int(row.sum()), 1)] for row in c]}
-    return out
+            preds = [x.argmax(-1).cpu() for x in split_heads(model, model(F.to(device), pad.to(device)))]
+            for hi, (h, pred) in enumerate(zip(names, preds)):
+                y = Y[..., hi]
+                lab = y != IGNORE
+                tok_tl = tl[:, None].expand_as(y)
+                k_ = len(HEADS[h])
+                for key, m in (("all", lab), ("tl", lab & tok_tl), ("no_tl", lab & ~tok_tl)):
+                    conf[h][key] += torch.bincount(y[m] * k_ + pred[m], minlength=k_ ** 2).view(k_, k_)
+    heads = {}
+    for h in names:
+        heads[h] = {}
+        for key, c in conf[h].items():
+            n = int(c.sum())
+            rec = c.diag().float() / c.sum(1).clamp(min=1)
+            present = c.sum(1) > 0
+            heads[h][key] = {"n": n, "acc": round(float(c.diag().sum()) / max(n, 1), 3),
+                             "bal_acc": round(float(rec[present].mean()) if present.any() else 0.0, 3),
+                             "recall": {k: round(float(r), 3) for k, r, p in zip(HEADS[h], rec, present) if p},
+                             "confusion": [[round(float(x), 3) for x in row / max(int(row.sum()), 1)] for row in c]}
+    return {**heads["arm"], "heads": heads}
 
 
 def train(samples, val, dim_in, layers, args, device):
@@ -364,17 +390,19 @@ def train(samples, val, dim_in, layers, args, device):
         tot, num = 0.0, 0
         for F, Y, pad, _tl in batches(samples, args.af_batch, True, gen):
             F, Y, pad = F.to(device), Y.to(device), pad.to(device)
-            loss = nn.functional.cross_entropy(model(F, pad).flatten(0, 1), Y.flatten(), ignore_index=IGNORE)
+            loss = sum(nn.functional.cross_entropy(x.flatten(0, 1), Y[..., hi].flatten(), ignore_index=IGNORE)
+                       for hi, x in enumerate(split_heads(model, model(F, pad))))
             opt.zero_grad()
             loss.backward()
             opt.step()
             tot, num = tot + float(loss), num + 1
-        ev = evaluate(model, val, device)["all"]
-        log.append({"epoch": ep + 1, "loss": round(tot / max(num, 1), 4), "val_acc": ev["acc"],
-                    "val_bal_acc": ev["bal_acc"]})
+        evh = evaluate(model, val, device)["heads"]
+        score = sum(e["all"]["bal_acc"] for e in evh.values()) / len(evh)      # mean balanced accuracy of the heads
+        log.append({"epoch": ep + 1, "loss": round(tot / max(num, 1), 4), "val_mean_bal_acc": round(score, 4),
+                    **{f"val_{h}_bal_acc": e["all"]["bal_acc"] for h, e in evh.items()}})
         print(f"[ArmFormer] layers {layers} epoch {ep + 1}: {log[-1]}")
-        if ev["bal_acc"] > best:
-            best, best_state = ev["bal_acc"], {k: v.detach().clone() for k, v in model.state_dict().items()}
+        if score > best:
+            best, best_state = score, {k: v.detach().clone() for k, v in model.state_dict().items()}
     model.load_state_dict(best_state)
     return model, log
 
@@ -392,8 +420,14 @@ def to_md(res):
         for sp, ev in v["eval"].items():
             for key in ("all", "tl", "no_tl"):
                 lines.append(f"| {sp} | {key} | {ev[key]['n']} | {ev[key]['acc']} | {ev[key]['bal_acc']} |")
+        lines += ["", "Heads (balanced accuracy all / TL in view / no TL; recall per class, all):", "",
+                  "| split | head | all | TL | no TL | recall |", "|---|---|---|---|---|---|"]
+        for sp, ev in v["eval"].items():
+            for h, e in ev["heads"].items():
+                lines.append(f"| {sp} | {h} | {e['all']['bal_acc']} | {e['tl']['bal_acc']} | {e['no_tl']['bal_acc']} | "
+                             + ", ".join(f"{k} {r}" for k, r in e["all"]["recall"].items()) + " |")
         ev = v["eval"].get("test", v["eval"]["val"])["no_tl"]
-        lines += ["", "Confusion, no traffic light in view (rows: true, shares):", "",
+        lines += ["", "Arm confusion, no traffic light in view (rows: true, shares):", "",
                   "| true \\ pred | " + " | ".join(CLASSES) + " |", "|---|" + "---|" * len(CLASSES)]
         for k, row in zip(CLASSES, ev["confusion"]):
             lines.append(f"| {k} | " + " | ".join(f"{x:.2f}" for x in row) + " |")
@@ -428,7 +462,7 @@ def main():
             data[sp] = s
     res = {"splits": {}, "variants": {}, "args": {k: v for k, v in vars(args).items() if k.startswith("af_")}}
     for sp, s in data.items():
-        y = torch.cat([x[1] for x in s])
+        y = torch.cat([x[1][:, 0] for x in s])
         y = y[y != IGNORE]
         cnt = torch.bincount(y, minlength=len(CLASSES)).float()
         res["splits"][sp] = {"frames": len(s), "vehicles": int(len(y)),

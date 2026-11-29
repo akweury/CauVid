@@ -51,8 +51,9 @@ of those rows ("nothing new": none switches on).
 
     ./run_roadpp_docker.sh --gpu 3 --hand_rules -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --hr_head Car:Jun
-Writes <output_dir>/rule_lab/hand_<head>.md / .json, and keyframes of --hr_vis val failures and misses of the rules'
-union (`jun_keyframes`) to <output_dir>/keyframes/<head>_hand_<hash>_<date-time>/fail|missed/.
+Every run writes one folder <output_dir>/hand_runs/<head>_<rule set name | rule hash>[_eventual]_<date-time>/:
+hand_<head>.md / .json and keyframes/fail|missed/ (--hr_vis val failures, eventual: unverified/, and misses of the union,
+`jun_keyframes`) with keyframes/cases.json.
 """
 import bisect
 import difflib
@@ -78,6 +79,16 @@ RULE_SETS = {
                  "right_move:= armgt:right & box:to_left unless box:lower_left & box:to_left & box:to_bottom; "
                  "side_wait:= (armgt:left | armgt:right) & stopgt:approach",
         "scope": "(armgt:left | armgt:right)",
+    },
+    # car_jun_all_pred (2026-11-29, the user): car_jun_all_gt with the predicted atoms (arm_former heads) instead of
+    # the simulator's: arm:<class>, inc:lane, stop:approach
+    "car_jun_all_pred": {
+        "rules": "left_move:= arm:left & box:to_right unless box:lower_left & box:to_left & box:to_bottom; "
+                 "right_move:= arm:right & box:to_left unless box:lower_left & box:to_left & box:to_bottom; "
+                 "side_wait:= (arm:left | arm:right) & stop:approach; "
+                 "own_ahead:= arm:own & inc:lane; "
+                 "opp_ahead:= arm:opp & inc:lane",
+        "scope": "",
     },
     # car_jun_all_gt (2026-11-29, the user): car_jun_side_gt plus the own-arm and opposite-arm cars on an incoming
     # lane (incgt:lane: on the single-junction maps such a car will enter); all Car:Jun, no scope
@@ -201,9 +212,13 @@ LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:ap
 TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3}            # columns of `ArmPredictor.truth_rows`
 
 
+# predicted by the arm_former heads (2026-11-29): inc:lane (on an incoming lane), stop:approach (inc:lane and stopped)
+PRED_LITS = ["inc:lane", "!inc:lane", "stop:approach", "!stop:approach"]
+
+
 def arm_literals(spec):
     """The arm literals written in a rules spec."""
-    return [x for x in ARM_LITS + LEAD_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
 
 
 def ext_literals(spec):
@@ -216,8 +231,8 @@ def ext_sources(spec, dataset, rule_lab, device="cpu"):
     jl, al = jun_literals(spec), arm_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None) if jl else None)
-    arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if any(x.lstrip("!").startswith("arm:") for x in al)
-                                   else None, device) if al else None)          # also the leadgt literals
+    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop") for x in al)
+    arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device) if al else None)          # also the leadgt literals
     return jun, arm
 
 
@@ -259,7 +274,8 @@ the arm is unknown)."""
     need_pred = any("pred" in x for x in jun_lits)
     arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
     lead_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in TRUTH_COL]
-    need_arm = any(x.lstrip("!").startswith("arm:") for x in arm_lits)
+    pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop")]
+    need_arm = any(x.lstrip("!").startswith("arm:") for x in arm_lits) or bool(pred_lits)
     need_armgt = any(x.lstrip("!").startswith("armgt:") for x in arm_lits)
     for v, vid in enumerate(tqdm(d["vids"], desc=f"{split}: boxes")):
         rows = torch.nonzero(meta[:, 0] == v).flatten()
@@ -284,13 +300,22 @@ the arm is unknown)."""
             for x in jun_lits:
                 val = fc[:, 0 if "seen" in x else 1]
                 jc[rows, ext_lits.index(x)] = ~val if x.startswith("!") else val
-        if arm_lits:
+        if arm_lits or pred_lits:
             ac = arm.rows(vid, atoms[vid], boxes, X[:, :, :num_label], n, t, need_arm, need_armgt)        # (rows, [pred, sim])
             for x in arm_lits:
                 kind, c = x.lstrip("!").split(":")
                 val = ac[:, 0 if kind == "arm" else 1]
                 ci = arm_former.CLASSES.index(c)
                 jc[rows, ext_lits.index(x)] = ((val >= 0) & (val != ci)) if x.startswith("!") else (val == ci)
+            inc, stp = ac[:, 2], ac[:, 3]                       # predicted (arm_former heads): 1 / 0, -1 unknown
+            if pred_lits and (inc < 0).all() and len(inc):
+                raise ValueError("inc: / stop: literals need an arm_former model with the inc / stop heads (retrain)")
+            for x in pred_lits:
+                if x.lstrip("!") == "inc:lane":
+                    val, kn = inc == 1, inc >= 0
+                else:                                           # stop:approach: on an incoming lane and stopped
+                    val, kn = (inc == 1) & (stp == 1), (inc >= 0) & (stp >= 0)
+                jc[rows, ext_lits.index(x)] = (kn & ~val) if x.startswith("!") else val
         if lead_lits:
             lc = arm.truth_rows(vid, atoms[vid], n, t)              # (rows, [lead, slow, stop]): 1 / 0 / -1 unknown
             for x in lead_lits:
@@ -439,13 +464,21 @@ def main():
 
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
+    # every run in its own folder (statistics and keyframes; 2026-11-29, the user: download one folder):
+    # <output_dir>/hand_runs/<head>_<rule set name or rule hash>_<date-time>/
+    set_name = args.hr_rules[1:] if args.hr_rules.startswith("@") else None
     args.hr_rules, args.hr_scope = resolve(args.hr_rules, "rules"), resolve(args.hr_scope, "scope")
+    run_tag = set_name or hashlib.md5((args.hr_rules + args.hr_scope).encode()).hexdigest()[:6]
+    run_out = args.output_dir / "hand_runs" / (f"{args.hr_head.replace(':', '_')}_{run_tag}"
+                                               + ("_eventual" if args.hr_eventual == "True" else "")
+                                               + time.strftime("_%Y%m%d-%H%M%S"))
+    run_out.mkdir(parents=True, exist_ok=True)
     spec = args.hr_rules + (f"; {args.hr_scope}" if args.hr_scope else "")      # every literal of rules and scope
     tl_lits = tl_literals(spec)
     ext_lits = ext_literals(spec)
     jun, arm = ext_sources(spec, args.dataset_path, args.output_dir / "rule_lab", device)
 
-    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS}}
+    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
     lits = {t for r in rules + ([scope] if scope else []) for t in rule_literals(r)}
@@ -514,6 +547,7 @@ def main():
         known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
     # the onsets in scope: of the hit rows (timed) / of any known row of the agent before them (eventual)
     all_onsets = {sp: onset_set(t, torch.ones_like(t["y"])) for sp, t in data.items()}
+    onset_counts = {sp: {"all": len(o), "unseen_before": 0} for sp, o in all_onsets.items()}
     if eventual:
         # onsets whose agent is not in view right before them (e.g. it appears already in the junction): nothing to
         # predict; out of recall, and the rows toward them out of precision (2026-11-28, the user)
@@ -521,10 +555,15 @@ def main():
             unseen = unseen_onsets(t, box_visible(t, len(used)), all_onsets[sp], args.hr_lead)
             known[sp] = known[sp] & ~rows_toward(t, t["y_eval"], unseen)
             all_onsets[sp] = all_onsets[sp] - unseen
+            onset_counts[sp]["unseen_before"] = len(unseen)
             print(f"[Hand rules] {sp}: {len(unseen)} onsets without the agent in view right before them, not counted")
     scope_onsets = {sp: (eventual_onsets(t, known[sp], all_onsets[sp], args.hr_lead) if eventual
                          else onset_set(t, known[sp]))
                     for sp, t in data.items()}
+    for sp in data:                         # the onsets counted (recall) and why the others are not
+        c = onset_counts[sp]
+        c["counted"] = len(scope_onsets[sp])
+        c["other_excluded"] = c["all"] - c["unseen_before"] - c["counted"]
 
     def stats(sp, t, m):
         """Rows, hit rows, onsets (in scope, predicted), precision and onset recall of the rows m."""
@@ -569,7 +608,11 @@ def main():
               f"(dropped {va['dropped_share']:.2f}) "
               f"onset R {va['onset_recall']:.3f} never {va['fp']['never']['share']:.2f}  {res['rule']}")
 
+    oc = lambda c: (f"{c['counted']} of {c['all']} onsets counted ({c['unseen_before']} without the agent in view "
+                    f"the {args.hr_lead} frames before, {c['other_excluded']} out of scope or without a counted row "
+                    f"before)")
     md = [f"# Hand rules of {args.hr_head}", "",
+          f"Onsets: train {oc(onset_counts['train'])}; val {oc(onset_counts['val'])}.", "",
           f"Train {len(tr_ids)} videos, base P {base['train']['precision']:.4f}, {base['train']['onsets']} onsets; "
           f"val {len(va_ids)} videos, base P {base['val']['precision']:.4f}, {base['val']['onsets']} onsets. "
           f"Negatives by what the agent does (share of the rule's negative rows): early = its onset comes later "
@@ -639,9 +682,9 @@ def main():
         tr, va = r["train"], r["val"]
         md.append(f"| {bt} | {tr['rows']} | {tr['precision']:.3f} | {va['rows']} | {va['precision']:.3f} | "
                   f"{va['eventual']:.3f} | {va['rule_rows']} | {va['rule_precision']:.3f} |")
-    stem = args.output_dir / "rule_lab" / f"hand_{args.hr_head.replace(':', '_')}"
+    stem = run_out / f"hand_{args.hr_head.replace(':', '_')}"
     open(f"{stem}.md", "w").write("\n".join(md) + "\n")
-    utils_data.save_json(_plain({"head": args.hr_head, "scope": args.hr_scope, "eventual": eventual, "base": base, "rules": out, "tl_size": tl_rows}), f"{stem}.json")
+    utils_data.save_json(_plain({"head": args.hr_head, "scope": args.hr_scope, "eventual": eventual, "onset_counts": onset_counts, "base": base, "rules": out, "tl_size": tl_rows}), f"{stem}.json")
     print("\n".join(md))
     print(f"\n[Hand rules] {stem}.md / .json")
 
@@ -658,12 +701,13 @@ def main():
         cases, why_at = jun_keyframes.error_cases(
             t, m & in_scope, in_scope, rules, labels, col, t["leave"], t["next"], sel_names, t["vids"], args.hr_vis,
             H, S, eventual, args.hr_head, random.Random(0), lead=args.hr_lead, visible=box_visible(t, len(used)))
-        tag = hashlib.md5((args.hr_rules + args.hr_scope + str(eventual)).encode()).hexdigest()[:6]
-        out_dir = args.output_dir / "keyframes" / (f"{args.hr_head.replace(':', '_')}_hand_{tag}"
-                                                   + time.strftime("_%Y%m%d-%H%M%S"))
-        done = jun_keyframes.render_cases(cases, t["vids"], cfg, args.dataset_path, out_dir, args.hr_head, why_at)
+        # eventual: a prediction without the head later is not counted (outcome not shown): "unverified", not "fail"
+        out_dir = run_out / "keyframes"
+        done = jun_keyframes.render_cases(cases, t["vids"], cfg, args.dataset_path, out_dir, args.hr_head, why_at,
+                                          fail_dir="unverified" if eventual else "fail")
         utils_data.save_json({"rules": args.hr_rules, "scope": args.hr_scope, "eventual": eventual, "cases": done},
                              out_dir / "cases.json")
+    print(f"[Hand rules] run folder (download it): {run_out}")
 
 
 if __name__ == "__main__":
