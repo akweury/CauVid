@@ -275,6 +275,15 @@ def incoming(world_t, sid):
     return None if v is None else v["road"].endswith("2C")
 
 
+def dist_dm(world_t, sid):
+    """Decimetres from the vehicle's front to the stop line (on an incoming edge "<arm>2C"); None if unknown (not in
+    the world state, not on an incoming edge)."""
+    v = world_t["veh"].get(sid)
+    if v is None or not v["road"].endswith("2C") or "lane_len" not in v:
+        return None
+    return int(round(max(v["lane_len"] - v["lane_pos"], 0.0) * 10))
+
+
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
@@ -321,17 +330,17 @@ class ArmPredictor:
         return out
 
     def truth_rows(self, vid, video_atoms, n, t):
-        """(rows, 4) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`] of agent n[i] at frame t[i]
-        (world state t - 1): 1 / 0, -1 unknown."""
+        """(rows, 5) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`, `dist_dm`] of agent n[i] at
+        frame t[i] (world state t - 1): 1 / 0 (dist: decimetres), -1 unknown."""
         world = load_world(str(self.dataset), vid)
         agent_ids = step05.video_agent_ids(video_atoms)
         sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
-        out = torch.full((len(n), 4), -1, dtype=torch.long)
+        out = torch.full((len(n), 5), -1, dtype=torch.long)
         for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
             if a not in sumo_id or sumo_id[a] is None:
                 continue
             w = world[min(max(tt - 1, 0), len(world) - 1)]
-            for j, fn in enumerate((lead_waiting, slow_approach, stop_approach, incoming)):
+            for j, fn in enumerate((lead_waiting, slow_approach, stop_approach, incoming, dist_dm)):
                 r = fn(w, sumo_id[a])
                 if r is not None:
                     out[i, j] = int(r)

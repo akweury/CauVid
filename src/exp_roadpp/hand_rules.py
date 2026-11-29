@@ -208,7 +208,15 @@ ARM_LITS = [f"{p}{k}:{c}" for k in ("arm", "armgt") for c in arm_former.CLASSES 
 
 LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:approach", "stopgt:approach",
              "!stopgt:approach", "incgt:lane", "!incgt:lane"]
-TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3}            # columns of `ArmPredictor.truth_rows`
+TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3, "distgt": 4}
+# distance to the stop line (2026-11-29, the user: can the truth distance raise the precision?): distgt:<Xm, the car
+# on an incoming lane less than X m before the stop line (any X); "!distgt:<Xm": on an incoming lane, X m or more
+DIST_LIT = re.compile(r"!?distgt:<[0-9.]+m")
+
+
+def dist_literals(spec):
+    """The truth distance literals written in a rules spec."""
+    return sorted(set(DIST_LIT.findall(spec)))            # columns of `ArmPredictor.truth_rows`
 
 
 # predicted by the arm_former heads (2026-11-29): inc:lane (on an incoming lane), stop:approach (inc:lane and stopped)
@@ -221,13 +229,13 @@ def arm_literals(spec):
 
 
 def ext_literals(spec):
-    """The junction and arm literals of a spec, in the column order of `box_columns`' last output."""
-    return jun_literals(spec) + arm_literals(spec)
+    """The junction, arm and distance literals of a spec, in the column order of `box_columns`' last output."""
+    return jun_literals(spec) + arm_literals(spec) + dist_literals(spec)
 
 
 def ext_sources(spec, dataset, rule_lab, device="cpu"):
     """(JunVisibility or None, ArmPredictor or None) the spec's junction / arm literals need."""
-    jl, al = jun_literals(spec), arm_literals(spec)
+    jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None) if jl else None)
     need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop") for x in al)
@@ -319,7 +327,11 @@ the arm is unknown)."""
             lc = arm.truth_rows(vid, atoms[vid], n, t)              # (rows, [lead, slow, stop]): 1 / 0 / -1 unknown
             for x in lead_lits:
                 val = lc[:, TRUTH_COL[x.lstrip("!").split(":")[0]]]
-                jc[rows, ext_lits.index(x)] = (val == 0) if x.startswith("!") else (val == 1)
+                if x.lstrip("!").startswith("distgt:"):              # decimetres; -1 unknown
+                    near = (val >= 0) & (val < float(x.split("<")[1][:-1]) * 10)
+                    jc[rows, ext_lits.index(x)] = ((val >= 0) & ~near) if x.startswith("!") else near
+                else:
+                    jc[rows, ext_lits.index(x)] = (val == 0) if x.startswith("!") else (val == 1)
         tl = [i for i, c in enumerate(classes) if c == "TL"]
         if tl:
             hts = (vb[:, tl, 3] - vb[:, tl, 1]).nan_to_num(nan=-1.0).max(dim=1).values      # (T,)
@@ -475,7 +487,8 @@ def main():
     ext_lits = ext_literals(spec)
     jun, arm = ext_sources(spec, args.dataset_path, args.output_dir / "rule_lab", device)
 
-    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS}}
+    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS
+                                   + dist_literals(spec)}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
     lits = {t for r in rules + ([scope] if scope else []) for t in rule_literals(r)}
