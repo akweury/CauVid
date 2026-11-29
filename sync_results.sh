@@ -5,11 +5,11 @@
 #
 #   ./sync_results.sh                         # once: sumo_maps_v8 from the default host
 #   ./sync_results.sh -w 60                   # keep pulling every 60 s (Ctrl-C to stop)
-#   ./sync_results.sh -e sumo_maps_v8 -h 130.83.185.153
+#   ./sync_results.sh -e sumo_maps_v8 -h <other host>
 #
 set -euo pipefail
 
-HOST="130.83.185.147"                                   # an ssh host of ~/.ssh/config (user ml-jsha)
+HOST="ml-jsha@130.83.66.204"                             # user@host (not in ~/.ssh/config)
 EXP="sumo_maps_v8"
 WATCH=0
 while getopts "h:e:w:" opt; do
