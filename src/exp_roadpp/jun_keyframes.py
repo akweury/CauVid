@@ -46,8 +46,8 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
     """(cases [(video index, agent, reference frame, case name, why, kind)], why_at) of the rules' union m (rows,
     already within the scope in_scope) on the table t: missed onsets (kind "missed"; why_at(row) gives the failing
     conditions per rule) and failures (kind early / later / after / never). eventual: no timing (`hand_rules
-    --hr_eventual`): missed = onsets with no rule row of the agent before them; a failure = the agent leaves the view
-    without the head (still in view at the video's end: unknown)."""
+    --hr_eventual`): missed = onsets with no rule row of the agent before them; a failure = no head later in the video
+    (also when the agent leaves the view or the video ends first)."""
     device = m.device
     cases, why_at = [], None
     meta = t["meta"].cpu().tolist()
@@ -59,7 +59,7 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
         all_on = set(last)
         if eventual:
             y_ev = hand_rules.eventual_targets(t, H, S)
-            known = y_ev                                 # (2026-11-29) no Jun later: not counted
+            known = torch.ones_like(y_ev)                # (2026-11-29) every prediction counts
             # onsets without the agent in view right before them: not counted (as hand_rules)
             unseen = hand_rules.unseen_onsets(t, visible if visible is not None else in_scope, all_on, lead)
             known = known & ~hand_rules.rows_toward(t, y_ev, unseen)
@@ -107,7 +107,7 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
         no = (kind == 2) | (kind == 3)
         lv = leave.to(device)
         need = int(round((seen_s if seen_s is not None else H / 10) * 10))
-        seen = (lv < hand_rules.LEAVE_NEVER) if eventual else (lv >= need)
+        seen = torch.ones_like(lv, dtype=torch.bool) if eventual else (lv >= need)   # eventual: every failure
         print(f"[Keyframes] it does not happen on {int(no.sum())} rows; the outcome is not seen on "
               f"{int((no & ~seen).sum())} of them (dropped)")
         rows = torch.nonzero(no & seen).flatten().tolist()
@@ -134,7 +134,7 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
 def render_cases(cases, vids, cfg, dataset, out_dir, head, why_at=None, groups=True, cam_only=True,
                  on_times=ON_TIMES, fail_times=FAIL_TIMES, fail_dir="fail"):
     """One image per frame of each case (`error_cases`; kind None: an onset) in out_dir[/<fail_dir>|/missed]/<case>/
-    (fail_dir "unverified" in the eventual mode: predictions whose outcome the video does not show, not counted);
+    (fail_dir: the failures' folder name);
     returns [{"case", "why", "kind"}]."""
     dataset = Path(dataset)
     atoms = utils_data.load_json(cfg["val_atom_file"])
@@ -147,7 +147,7 @@ def render_cases(cases, vids, cfg, dataset, out_dir, head, why_at=None, groups=T
         tube = {i: uid for uid, i in step05.video_agent_ids(atoms[vid]).items()}.get(n)
         num_frames = len(residual_clips.sumo_render._video(dataset, vid)[1]["frames"])
         group = "missed" if k == "missed" else "fail" if k else None
-        sub = fail_dir if group == "fail" else group           # eventual: "unverified" (not counted)
+        sub = fail_dir if group == "fail" else group
         case_dir = out_dir / sub / case if groups and group else out_dir / case
         for j, s in enumerate(fail_times if group == "fail" else on_times):
             f = ref + int(round(s * 10))
@@ -271,7 +271,6 @@ def main():
     # every run its own folder (the start time), so runs never mix
     out_dir = args.output_dir / "keyframes" / (args.kf_head.replace(":", "_") + tag + time.strftime("_%Y%m%d-%H%M%S"))
     done = render_cases(cases, d["vids"], cfg, args.dataset_path, out_dir, args.kf_head, why_at,
-                        fail_dir="unverified" if args.kf_eventual == "True" else "fail",
                         groups=args.kf_mode == "errors", cam_only=ruled, on_times=on_times, fail_times=fail_times)
     if ruled:
         utils_data.save_json({"rule": args.kf_rule, "scope": args.kf_scope, "eventual": args.kf_eventual,

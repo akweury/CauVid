@@ -52,7 +52,7 @@ of those rows ("nothing new": none switches on).
     ./run_roadpp_docker.sh --gpu 3 --hand_rules -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --hr_head Car:Jun
 Every run writes one folder <output_dir>/hand_runs/<head>_<rule set name | rule hash>[_eventual]_<date-time>/:
-hand_<head>.md / .json and keyframes/fail|missed/ (--hr_vis val failures, eventual: unverified/, and misses of the union,
+hand_<head>.md / .json and keyframes/fail|missed/ (--hr_vis val failures and misses of the union,
 `jun_keyframes`) with keyframes/cases.json.
 """
 import bisect
@@ -536,10 +536,10 @@ def main():
     for t in data.values():
         t["y_eval"] = eventual_targets(t, H, S) if eventual else t["y"]
     # known outcome: a hit, or no hit seen while the agent stays in view over the hit window; eventual (2026-11-29,
-    # the user): right if it does the head later in the video; not counted if it does not (it leaves the view, or is
-    # still in view at the video's end): every counted prediction is right, so P = 1 by construction and only the
-    # recall and the dropped share (predictions whose outcome the video does not show) say anything
-    known = {sp: t["y_eval"] if eventual else t["y_eval"] | (t["leave"] > w * S) for sp, t in data.items()}
+    # the user): right if it does the head later in the video, wrong otherwise (also when it leaves the view or the
+    # video ends first: the prediction is counted)
+    known = {sp: torch.ones_like(t["y_eval"]) if eventual else t["y_eval"] | (t["leave"] > w * S)
+             for sp, t in data.items()}
     if eventual:                                # only the frames where the agent is in view (has a box)
         known = {sp: k & box_visible(data[sp], len(used)) for sp, k in known.items()}
     mask = lambda t, r: rule_holds(t, r, col)
@@ -621,8 +621,7 @@ def main():
           f"their share of the rule's rows)." + (f" Scope: only the rows where {rule_text(scope)} holds; recall of the "
           f"onsets in scope; F1 of row P and row recall." if scope else "") +
           (f" Eventual (no timing): a row is right if the agent does {args.hr_head} at any later time in the video, "
-           f"otherwise (it leaves the view or the video ends first) the row is dropped, so P = 1 by construction; val "
-           f"dropped = the share of the rule's rows whose outcome the video does not show; onset recall: onsets with a rule row of the "
+           f"wrong otherwise (also if it leaves the view or the video ends first); onset recall: onsets with a rule row of the "
            f"agent in view >= {args.hr_lead} frame(s) before them (after its previous onset; onsets without such a "
            f"frame, e.g. the agent appears in the junction, are not counted, nor the rows toward "
            f"them in precision); only rows with the agent in view; row recall / F1 over the rows of agents that do it later."
@@ -701,10 +700,8 @@ def main():
         cases, why_at = jun_keyframes.error_cases(
             t, m & in_scope, in_scope, rules, labels, col, t["leave"], t["next"], sel_names, t["vids"], args.hr_vis,
             H, S, eventual, args.hr_head, random.Random(0), lead=args.hr_lead, visible=box_visible(t, len(used)))
-        # eventual: a prediction without the head later is not counted (outcome not shown): "unverified", not "fail"
         out_dir = run_out / "keyframes"
-        done = jun_keyframes.render_cases(cases, t["vids"], cfg, args.dataset_path, out_dir, args.hr_head, why_at,
-                                          fail_dir="unverified" if eventual else "fail")
+        done = jun_keyframes.render_cases(cases, t["vids"], cfg, args.dataset_path, out_dir, args.hr_head, why_at)
         utils_data.save_json({"rules": args.hr_rules, "scope": args.hr_scope, "eventual": eventual, "cases": done},
                              out_dir / "cases.json")
     print(f"[Hand rules] run folder (download it): {run_out}")
