@@ -18,7 +18,7 @@ video, agent and frame are in the folder name. `hand_rules` renders the errors o
 
     ./run_roadpp_docker.sh --gpu 3 --jun_keyframes -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --kf_head Car:Jun --kf_mode failures
-Writes <output_dir>/sync/keyframes_<head>[_<mode>_<rule hash>]_<date-time>/<case>/<k>_<time>s.png (+ cases.json with the rule in
+Writes <output_dir>/sync/<date-time>_keyframes_<head>[_<mode>_<rule hash>]/<case>/<k>_<time>s.png (+ cases.json with the rule in
 failures mode).
 """
 import hashlib

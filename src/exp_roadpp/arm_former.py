@@ -16,7 +16,7 @@ tokens). Cross entropy on the labelled vehicles; the epoch with the best val acc
 accuracy and the confusion matrix on val / test, also split by a traffic light in view.
 
     ./run_roadpp_docker.sh --gpu 3 --arm_former -- --exp sumo_maps_v8 --machine dgx-jing --run_id 20261125-v8_lab
-Writes <output_dir>/sync/arm_former_<date-time>/arm_former.md / .json and <output_dir>/rule_lab/arm_former_<variant>.pt
+Writes <output_dir>/sync/<date-time>_arm_former/arm_former.md / .json and <output_dir>/rule_lab/arm_former_<variant>.pt
 (the weights).
 """
 import functools
@@ -284,6 +284,41 @@ def dist_dm(world_t, sid):
     return int(round(max(v["lane_len"] - v["lane_pos"], 0.0) * 10))
 
 
+EGO_TL = {"r": 0, "R": 0, "y": 1, "Y": 1, "u": 1, "g": 2, "G": 2}     # red / amber / green
+
+
+def ego_tl(world_t, _sid=None):
+    """The ego's own signal (its next traffic light, `simulate.ego_signal`): 0 red, 1 amber, 2 green, 3 none (no
+    signal ahead, also inside the junction); None if there is no ego."""
+    if "ego" not in world_t["veh"]:
+        return None
+    tl = world_t.get("tl")
+    return EGO_TL.get(tl["state"][:1], 3) if tl and tl.get("state") else 3
+
+
+def ego_moving(world_t, _sid=None):
+    """Is the ego moving (speed >= STOP_MS)? None if there is no ego."""
+    ego = world_t["veh"].get("ego")
+    return None if ego is None else ego["speed"] >= STOP_MS
+
+
+OPP_MOVING_M = 50.0     # m before the stop line: an opposite-arm vehicle this close counts (`opp_moving`)
+
+
+def opp_moving(world_t, ego_arm, angles):
+    """Is a vehicle on the opposite arm's incoming lanes within OPP_MOVING_M m of the stop line moving (speed >=
+    STOP_MS)? None if the ego's arm is unknown."""
+    if ego_arm is None:
+        return None
+    for sid, v in world_t["veh"].items():
+        if sid == "ego" or not v["road"].endswith("2C"):
+            continue
+        if arm_class(v["road"], ego_arm, angles) == CLASSES.index("opp") and v["speed"] >= STOP_MS \
+                and v.get("lane_len", 0.0) - v.get("lane_pos", 0.0) <= OPP_MOVING_M:
+            return True
+    return False
+
+
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
@@ -330,17 +365,23 @@ class ArmPredictor:
         return out
 
     def truth_rows(self, vid, video_atoms, n, t):
-        """(rows, 5) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`, `dist_dm`] of agent n[i] at
-        frame t[i] (world state t - 1): 1 / 0 (dist: decimetres), -1 unknown."""
+        """(rows, 8) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`, `dist_dm`, `ego_tl`,
+        `ego_moving`, `opp_moving`] of agent n[i] at frame t[i] (world state t - 1): 1 / 0 (dist: decimetres; ego_tl:
+        0 red, 1 amber, 2 green, 3 none), -1 unknown."""
         world = load_world(str(self.dataset), vid)
         agent_ids = step05.video_agent_ids(video_atoms)
         sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
-        out = torch.full((len(n), 5), -1, dtype=torch.long)
+        out = torch.full((len(n), 8), -1, dtype=torch.long)
+        arms = ego_arms(world, len(world) + 1)
+        angles = map_angles(self.dataset, vid, self.index)
         for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
             if a not in sumo_id or sumo_id[a] is None:
                 continue
             w = world[min(max(tt - 1, 0), len(world) - 1)]
-            for j, fn in enumerate((lead_waiting, slow_approach, stop_approach, incoming, dist_dm)):
+            r = opp_moving(w, arms[min(max(tt, 0), len(arms) - 1)], angles)
+            if r is not None:
+                out[i, 7] = int(r)
+            for j, fn in enumerate((lead_waiting, slow_approach, stop_approach, incoming, dist_dm, ego_tl, ego_moving)):
                 r = fn(w, sumo_id[a])
                 if r is not None:
                     out[i, j] = int(r)

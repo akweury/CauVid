@@ -128,9 +128,9 @@ def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None
     highlight: the tube_uid of an agent drawn with a thick red outline in both views (`lane_clips`);
     groups: [(colour, [tube_uids], caption)] drawn in that colour in both views, each with a big box around all its
     members in both views and the captions under the camera view; every other agent grey (`gestalt_fail_clips`);
-    font_scale: every text larger; title: the top view's whole title instead of the video / frame / ego line and
-    note, the camera view without a title (keyframes, `jun_keyframes`); cam_keep: a set of tube_uids, the camera
-    view draws only their boxes and the traffic lights' (TL / OthTL); title_red: one more line under the title, in red
+    font_scale: every text larger; title: the text of a third column on the right instead of the video / frame / ego
+    title and note, the views without titles (keyframes, `jun_keyframes`); cam_keep: a set of tube_uids, the camera
+    view draws only their boxes and the traffic lights' (TL / OthTL); title_red: lines under the title, in red
     (`jun_keyframes` missed: the rule's failing conditions)."""
     fs = float(font_scale)
     hl = highlight.split("-", 1)[1] if highlight and "-" in highlight else highlight
@@ -149,8 +149,14 @@ def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None
     # one geometry), the top view's lines in LEFT_COLOR, the camera view's in RIGHT_COLOR, the groups' in their own.
     line_h = 9 * fs * 1.45 / 72                                     # inches per text line
     text_h = TEXT_LINES * line_h + 0.15 if group_mode else 0.0
-    fig, (top, cam_ax) = plt.subplots(1, 2, figsize=(panel_w, panel_h + text_h),
-                                      gridspec_kw={"width_ratios": [1, 1.5]})
+    if title is not None and not group_mode:
+        # keyframes (2026-11-29, the user): three columns, the text in its own column on the right
+        fig, (top, cam_ax, text_ax) = plt.subplots(1, 3, figsize=(panel_w * 1.45, panel_h),
+                                                   gridspec_kw={"width_ratios": [1, 1.5, 1.0]})
+        text_ax.axis("off")
+    else:
+        fig, (top, cam_ax) = plt.subplots(1, 2, figsize=(panel_w, panel_h + text_h),
+                                          gridspec_kw={"width_ratios": [1, 1.5]})
     lines = []                                                      # [(text, colour)] of the shared text box
     # -------------- top view --------------
     net_file, map_name = network_of(dataset, vid)
@@ -216,12 +222,14 @@ def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None
         for ln in (note or "").split("\n"):
             if ln:
                 lines.append((f"[event] {ln}", "#000000"))
-    elif title is not None:
-        n_red = title_red.count("\n") + 1 if title_red else 0          # red lines under the title
-        top.set_title(title + "\n" * n_red, fontsize=12 * fs, loc="left", pad=12 if title_red else 6)
-        if title_red:                                               # in the title's last (empty) line
-            top.text(0, 1.015, title_red, transform=top.transAxes, ha="left", va="bottom", color="red",
-                     fontsize=12 * fs)
+    elif title is not None:                                         # the right column: title, then the red lines
+        wrap = lambda txt: "\n".join(textwrap.fill(ln, int(42 / fs)) if ln else "" for ln in txt.split("\n"))
+        body = wrap(title)
+        text_ax.text(0.02, 0.98, body, transform=text_ax.transAxes, ha="left", va="top", fontsize=12 * fs)
+        if title_red:
+            n_lines = body.count("\n") + 1
+            text_ax.text(0.02, 0.98 - (n_lines + 0.6) * 12 * fs * 1.35 / 72 / panel_h, wrap(title_red),
+                         transform=text_ax.transAxes, ha="left", va="top", color="red", fontsize=12 * fs)
     else:
         top.set_title(f"{vid} frame {frame} (t={world['t']:.1f} s)  ego: {av}, {ego['speed']:.1f} m/s"
                       + (f"\n{map_name}" if map_name else "") + (f"\n{note}" if note else ""), fontsize=10 * fs)
@@ -283,8 +291,7 @@ def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None
             fig.text(0.01, 1 - (0.08 + i * line_h) / total_h, text, fontsize=9 * fs, color=col, ha="left", va="top")
         fig.subplots_adjust(left=0.01, right=0.99, bottom=0.02, top=1 - text_h / total_h, wspace=0.04)
     elif title is not None:
-        n_red = title_red.count("\n") + 1 if title_red else 0
-        fig.subplots_adjust(left=0.01, right=0.99, bottom=0.02, top=0.90 - 0.06 * n_red, wspace=0.04)
+        fig.subplots_adjust(left=0.01, right=0.99, bottom=0.02, top=0.98, wspace=0.04)
     else:
         cam_ax.set_title(f"camera view: {len(annos)} GT boxes\n" + (textwrap.fill(note, int(110 / fs)) if note else ""),
                          fontsize=9 * fs, loc="left")

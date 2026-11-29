@@ -50,10 +50,11 @@ def synthetic_dataset_path(machine, name):
 
 
 def sync_dir(args, name):
-    """A new folder <output_dir>/sync/<name>_<date-time>/ for the results of one diagnostic run (2026-11-29, the user:
-    only what is read locally goes to sync/, which `sync_results.sh` pulls; models and data stay outside)."""
+    """A new folder <output_dir>/sync/<date-time>_<name>/ for the results of one diagnostic run (2026-11-29, the user:
+    only what is read locally goes to sync/, which `sync_results.sh` pulls; models and data stay outside; the time first,
+    so the folders sort by time)."""
     import time
-    out = args.output_dir / "sync" / f"{name}_{time.strftime('%Y%m%d-%H%M%S')}"
+    out = args.output_dir / "sync" / f"{time.strftime('%Y%m%d-%H%M%S')}_{name}"
     out.mkdir(parents=True, exist_ok=True)
     return out
 

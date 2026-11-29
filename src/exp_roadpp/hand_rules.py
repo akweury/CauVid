@@ -51,7 +51,7 @@ of those rows ("nothing new": none switches on).
 
     ./run_roadpp_docker.sh --gpu 3 --hand_rules -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --hr_head Car:Jun
-Every run writes one folder <output_dir>/sync/hand_<head>_<rule set name | rule hash>[_eventual]_<date-time>/:
+Every run writes one folder <output_dir>/sync/<date-time>_hand_<head>_<rule set name | rule hash>[_eventual]/:
 hand_<head>.md / .json and keyframes/fail|missed/ (--hr_vis val failures and misses of the union,
 `jun_keyframes`) with keyframes/cases.json.
 """
@@ -216,8 +216,17 @@ ARM_LITS = [f"{p}{k}:{c}" for k in ("arm", "armgt") for c in arm_former.CLASSES 
 
 
 LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:approach", "stopgt:approach",
-             "!stopgt:approach", "incgt:lane", "!incgt:lane"]
-TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3, "distgt": 4}
+             "!stopgt:approach", "incgt:lane", "!incgt:lane"] + \
+    [f"{p}egotlgt:{c}" for c in ("green", "amber", "red", "none") for p in ("", "!")] + \
+    [f"{p}{k}:yes" for k in ("egomovgt", "oppmovgt") for p in ("", "!")]
+TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3, "distgt": 4, "egotlgt": 5, "egomovgt": 6,
+             "oppmovgt": 7}
+# the ego's own signal (2026-11-29, the user: with the ego's light green, the left / right cars do not go):
+# egotlgt:green / egotlgt:amber / egotlgt:red / egotlgt:none (no signal ahead: an unsignalised junction, or the ego
+# inside the junction); "!egotlgt:green": not green (none included). Without a signal (2026-11-29, the user):
+# egomovgt:yes, the ego moves (>= 0.3 m/s); oppmovgt:yes, a vehicle on the opposite arm's incoming lanes within 50 m of
+# the stop line moves; each also negated
+EGOTL_VAL = {"red": 0, "amber": 1, "green": 2, "none": 3}
 # distance to the stop line (2026-11-29, the user: can the truth distance raise the precision?): distgt:<Xm, the car
 # on an incoming lane less than X m before the stop line (any X); "!distgt:<Xm": on an incoming lane, X m or more
 DIST_LIT = re.compile(r"!?distgt:<[0-9.]+m")
@@ -351,7 +360,10 @@ the arm is unknown)."""
             lc = arm.truth_rows(vid, atoms[vid], n, t)              # (rows, [lead, slow, stop]): 1 / 0 / -1 unknown
             for x in lead_lits:
                 val = lc[:, TRUTH_COL[x.lstrip("!").split(":")[0]]]
-                if x.lstrip("!").startswith("distgt:"):              # decimetres; -1 unknown
+                if x.lstrip("!").startswith("egotlgt:"):             # 0 red, 1 amber, 2 green, 3 none; -1 unknown
+                    hit = val == EGOTL_VAL[x.split(":")[1]]
+                    jc[rows, ext_lits.index(x)] = ((val >= 0) & ~hit) if x.startswith("!") else hit
+                elif x.lstrip("!").startswith("distgt:"):            # decimetres; -1 unknown
                     near = (val >= 0) & (val < float(x.split("<")[1][:-1]) * 10)
                     jc[rows, ext_lits.index(x)] = ((val >= 0) & ~near) if x.startswith("!") else near
                 else:
@@ -500,7 +512,7 @@ def main():
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
     # every run in its own folder (statistics and keyframes; 2026-11-29, the user: download one folder):
-    # <output_dir>/sync/hand_<head>_<rule set name or rule hash>[_eventual]_<date-time>/ (`config.sync_dir`)
+    # <output_dir>/sync/<date-time>_hand_<head>_<rule set name or rule hash>[_eventual]/ (`config.sync_dir`)
     set_name = args.hr_rules[1:] if args.hr_rules.startswith("@") else None
     args.hr_rules, args.hr_scope = resolve(args.hr_rules, "rules"), resolve(args.hr_scope, "scope")
     run_tag = set_name or hashlib.md5((args.hr_rules + args.hr_scope).encode()).hexdigest()[:6]
