@@ -272,7 +272,7 @@ class ArmPredictor:
                 for col, x in zip((0, 2, 3), split_heads(self.model, logits)):
                     out[sel[ok], col] = x.argmax(-1).cpu()[js[ok]]
             if need_gt and arms[tt] is not None:
-                lab = frame_labels(vt, toks, world[min(tt - 1, len(world) - 1)], arms[tt], angles)[js[ok]]
+                lab = frame_labels(vt, toks, world[min(tt - 1, len(world) - 1)], arms[tt], angles)[js[ok], 0]   # the arm
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
         return out
 
