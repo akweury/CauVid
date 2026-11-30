@@ -220,6 +220,7 @@ READABLE = {
     "inc:lane": "predicted_car_on_incoming_lane",
     "stop:approach": "predicted_car_stopped_before_junction",
     "slow:approach": "predicted_car_stopped_or_braking_before_junction",   # predicted stop | the Brake label
+    "between:car": "predicted_vehicle_between_car_and_stop_line",   # `arm_former.between_symbolic`
     "vjtl:yes": "video_junction_has_traffic_light",                  # a TL box seen up to now
     "vjtl:none": "video_junction_without_traffic_light",
     **{f"vtl:{c}": f"video_ego_traffic_light:{c}" for c in ("green", "amber", "red")},
@@ -280,6 +281,15 @@ _PRED12 = {**{f"car_position:{v}": f"predicted_car_position:{v}" for v in _POSIT
               for r in ("ego_road", "opposite_road", "left_road", "right_road") for c in ("green", "amber", "red")}}
 RULE_SETS["car_jun_near_nohead_pred12"] = {
     "rules": _swap(RULE_SETS["car_jun_near_nohead_gt"]["rules"], _PRED12),
+    "scope": RULE_SETS["car_jun_near_nohead_gt"]["scope"],
+}
+# car_jun_near_nohead_pred123 (2026-11-30, the user: replace vehicle_between_car_and_stop_line by symbolic rules):
+# car_jun_near_nohead_pred12 with predicted_vehicle_between_car_and_stop_line (`arm_former.between_symbolic`: another
+# vehicle of the same predicted road on an incoming lane, closer to the junction in the image, on the same lane by its
+# box; only vehicles with a box)
+RULE_SETS["car_jun_near_nohead_pred123"] = {
+    "rules": _swap(RULE_SETS["car_jun_near_nohead_pred12"]["rules"],
+                   {"vehicle_between_car_and_stop_line": "predicted_vehicle_between_car_and_stop_line"}),
     "scope": RULE_SETS["car_jun_near_nohead_gt"]["scope"],
 }
 
@@ -448,7 +458,7 @@ PRED_LITS = ["inc:lane", "!inc:lane", "stop:approach", "!stop:approach"]
 # ego's signal, the colour label of the "TL" box (the ego's own light, `synth/sumo/labels.py`) at the row's frame,
 # else the last one seen before (unknown if none yet); vtl_arm_<arm>:<c> from it by `tl_arm_bk`; vjtl:yes a TL box
 # seen at any frame up to the row's, vjtl:none none seen yet (causal: the later frames are not used).
-PRED_LITS += ["slow:approach", "!slow:approach"]
+PRED_LITS += ["slow:approach", "!slow:approach", "between:car", "!between:car"]
 VIDEO_LITS = [f"{p}vjtl:{k}" for k in ("yes", "none") for p in ("", "!")] + \
     [f"{p}vtl:{c}" for c in TL_COLORS for p in ("", "!")] + \
     [f"{p}vtl_arm_{a}:{c}" for a in TL_ARMS for c in TL_COLORS for p in ("", "!")]
@@ -476,7 +486,7 @@ def ext_sources(spec, dataset, rule_lab, device="cpu"):
     jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None) if jl else None)
-    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow") for x in al)
+    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow", "between") for x in al)
     arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device) if al else None)          # also the leadgt literals
     return jun, arm
 
@@ -520,7 +530,7 @@ the arm is unknown)."""
     need_pred = any("pred" in x for x in jun_lits)
     arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
     lead_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in TRUTH_COL]
-    pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop", "slow")]
+    pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop", "slow", "between")]
     vid_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0].startswith(("vtl", "vjtl"))]
     brake_atoms = label_atoms(cfg, label="Brake") if pred_lits else []
     tl_colour = {EGOTL_VAL[c.lower()]: label_atoms(cfg, "TL", c) for c in ("Red", "Amber", "Green")} if vid_lits else {}
@@ -567,6 +577,8 @@ the arm is unknown)."""
             for x in pred_lits:
                 if x.lstrip("!") == "inc:lane":
                     val, kn = inc == 1, inc >= 0
+                elif x.lstrip("!") == "between:car":            # the symbolic rule (`arm_former.between_symbolic`)
+                    val, kn = ac[:, 4] == 1, ac[:, 4] >= 0
                 elif x.lstrip("!") == "slow:approach":          # on an incoming lane, stopped or the Brake label
                     brk = X[t, n][:, brake_atoms].any(dim=1) if brake_atoms else torch.zeros_like(inc, dtype=torch.bool)
                     val, kn = (inc == 1) & ((stp == 1) | brk), (inc >= 0) & (stp >= 0)

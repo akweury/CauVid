@@ -345,6 +345,49 @@ def opp_moving(world_t, ego_arm, angles):
     return False
 
 
+VP_Y = 0.45          # image y of the vanishing point of the ego's road (`same_lane_box`)
+
+
+def closer_box(arm, bY, bX):
+    """Is vehicle Y closer to the stop line than vehicle X, both on the arm's incoming road, from their boxes (x1, y1,
+    x2, y2 normalised)? own: Y farther from the camera (bottom higher); opp: Y nearer (bottom lower); left / right: Y
+    nearer the image's middle."""
+    if arm == "own":
+        return bY[3] < bX[3]
+    if arm == "opp":
+        return bY[3] > bX[3]
+    cY, cX = (bY[0] + bY[2]) / 2, (bX[0] + bX[2]) / 2
+    return cY > cX if arm == "left" else cY < cX
+
+
+def same_lane_box(arm, bY, bX):
+    """Are X and Y on the same lane, from their boxes? own: Y's bottom centre on the ray from the vanishing point
+    (0.5, VP_Y) through X's (within half Y's width); opp: the boxes overlap horizontally; left / right: True (the
+    side roads' lanes cannot be told apart in the image, 2026-11-30 prototype: same road)."""
+    if arm == "own":
+        if bX[3] - VP_Y <= 1e-3:
+            return False
+        xr = 0.5 + ((bX[0] + bX[2]) / 2 - 0.5) * (bY[3] - VP_Y) / (bX[3] - VP_Y)
+        return abs((bY[0] + bY[2]) / 2 - xr) <= 0.5 * max(bY[2] - bY[0], 1e-3)
+    if arm == "opp":
+        return min(bX[2], bY[2]) > max(bX[0], bY[0])
+    return True
+
+
+def between_symbolic(j, arm, inc, vb):
+    """Rule (2026-11-30, the user: the symbolic predicted vehicle_between_car_and_stop_line): vehicle j has another
+    vehicle k ahead of it on its lane iff inc[k] & arm[k] == arm[j] & same_lane_box & closer_box, over the vehicles of
+    the frame (arm: CLASSES names, inc: bools, vb: boxes). Only the vehicles with a box: an occluded leader is missed.
+    None if j is not on an incoming road (unknown)."""
+    if not inc[j] or arm[j] == "jun":
+        return None
+    for k in range(len(arm)):
+        if k != j and inc[k] and arm[k] == arm[j] and closer_box(arm[j], vb[k], vb[j]) \
+                and same_lane_box(arm[j], vb[k], vb[j]):
+            return True
+    return False
+
+
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
@@ -356,10 +399,11 @@ class ArmPredictor:
         self.index = json.loads(index_file.read_text()) if index_file.exists() else None
 
     def rows(self, vid, video_atoms, boxes, X, n, t, need_pred=True, need_gt=True):
-        """(rows, 4) long [predicted arm, simulator arm, predicted inc, predicted stop] of agent n[i] at frame t[i]:
-        CLASSES index / 0 or 1; -1 where unknown (no box at t, not a vehicle; simulator: also the ego's arm unknown;
-        inc / stop: an arm-only model)."""
-        out = torch.full((len(n), 4), -1, dtype=torch.long)
+        """(rows, 5) long [predicted arm, simulator arm, predicted inc, predicted stop, predicted between] of agent n[i]
+        at frame t[i]: CLASSES index / 0 or 1; -1 where unknown (no box at t, not a vehicle; simulator: also the ego's
+        arm unknown; inc / stop: an arm-only model). between: `between_symbolic` on the predicted arm / inc of the
+        frame's vehicles."""
+        out = torch.full((len(n), 5), -1, dtype=torch.long)
         vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
         world = arms = angles = None
         if need_gt:
@@ -383,8 +427,21 @@ class ArmPredictor:
                 with torch.no_grad():
                     logits = self.model(feat[None].to(self.device),
                                         torch.zeros((1, len(toks)), dtype=torch.bool, device=self.device))[0]
-                for col, x in zip((0, 2, 3), split_heads(self.model, logits)):
+                heads = split_heads(self.model, logits)
+                for col, x in zip((0, 2, 3), heads):
                     out[sel[ok], col] = x.argmax(-1).cpu()[js[ok]]
+                if len(heads) > 1:                                   # the symbolic between over the frame's vehicles
+                    veh = [j for j, a in enumerate(toks) if a != vt.ego_n and not vt.is_tl[a]]
+                    p_arm, p_inc = heads[0].argmax(-1).cpu(), heads[1].argmax(-1).cpu()
+                    arm_v = [CLASSES[int(p_arm[j])] for j in veh]
+                    inc_v = [bool(p_inc[j] == 1) for j in veh]
+                    vb_v = [vt.vb[tt, toks[j]].tolist() for j in veh]
+                    pos_v = {j: i for i, j in enumerate(veh)}
+                    for r, j in zip(sel[ok].tolist(), js[ok].tolist()):
+                        if j in pos_v:
+                            b = between_symbolic(pos_v[j], arm_v, inc_v, vb_v)
+                            if b is not None:
+                                out[r, 4] = int(b)
             if need_gt and arms[tt] is not None:
                 lab = frame_labels(vt, toks, world, tt, arms[tt], angles)[js[ok], 0]   # the arm
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
