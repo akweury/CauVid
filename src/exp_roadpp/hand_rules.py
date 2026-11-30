@@ -151,6 +151,15 @@ RULE_SETS["car_jun_formal_head_gt"]["rules"] = RULE_SETS["car_jun_formal_gt"]["r
     "junction_has_traffic_light; " \
     "head_free:= car_on_incoming_lane & car_stopped_before_junction & !vehicle_between_car_and_stop_line & " \
     "junction_without_traffic_light"
+# car_jun_near_gt (2026-11-30, the user: predict Car:Jun only when the car is near the junction, otherwise not):
+# every rule of car_jun_formal_head_gt also needs the car within NEAR_M of its stop line. 20 m: the recall needs a rule
+# row >= --hr_lead 10 frames (1 s) before the onset, at most ~10 - 14 m at these maps' speeds.
+NEAR_M = 20
+RULE_SETS["car_jun_near_gt"] = {
+    "rules": "; ".join(f"{r.strip()} & distance_to_stop_line:<{NEAR_M}m"
+                       for r in RULE_SETS["car_jun_formal_head_gt"]["rules"].split(";") if r.strip()),
+    "scope": RULE_SETS["car_jun_formal_head_gt"]["scope"],
+}
 
 
 # Readable literal names (2026-11-30, the user: every predicate name clear and full). Rules may use either name; the
@@ -422,6 +431,7 @@ the arm is unknown)."""
     out = torch.zeros((len(meta), len(BOX_LITS)), dtype=torch.bool)
     tl_h = torch.full((len(meta),), float("nan"))
     leave = torch.full((len(meta),), LEAVE_NEVER, dtype=torch.long)
+    to_end = torch.zeros((len(meta),), dtype=torch.long)    # frames from t to the video's last frame (d["to_end"])
     jc = torch.zeros((len(meta), len(ext_lits)), dtype=torch.bool)
     # the junction / arm models see the label atoms only (the vocabulary's first atoms, `step05.load_vocabulary`)
     num_label = len(utils_data.load_json(cfg["unique_atoms_file"])) if ext_lits else num_atoms
@@ -451,6 +461,7 @@ the arm is unknown)."""
             gone[f] = torch.where(~has[f + 1], torch.tensor(f + 1), gone[f + 1])
         g = gone[t, n]
         leave[rows] = torch.where(g < LEAVE_NEVER, g - t, torch.tensor(LEAVE_NEVER))
+        to_end[rows] = last - t
         for x in ext_lits:
             if x.lstrip("!").startswith("leavegt:"):
                 soon = leave[rows] < float(x.split("<")[1][:-1]) * 10
@@ -516,6 +527,7 @@ the arm is unknown)."""
             known = now if name in NOW_ONLY else ok
             out[rows, j] = f[name] & known
             out[rows, len(BOX_NAMES) + j] = ~f[name] & known
+    d["to_end"] = to_end
     return out, tl_h, leave, jc
 
 
@@ -662,6 +674,12 @@ def main():
                         help="True: no timing (2026-11-28, the user): a row is right if the agent does the head at any "
                              "later time; rows where it does not and leaves the view within the horizon are dropped; "
                              "recall: onsets predicted by some row of the agent before them")
+    parser.add_argument("--hr_tail", type=int, default=50,
+                        help="eventual: no predictions in the video's last this many frames (they only show the "
+                             "outcomes of the earlier rows); 0: predict to the end")
+    parser.add_argument("--hr_sim", type=str, default="False",
+                        help="eventual Jun heads: True: right / wrong by the simulator (visible or not); False: by "
+                             "the video (the onset must be seen; leaving the view or the video's end first: wrong)")
     parser.add_argument("--hr_vis", type=int, default=10,
                         help="keyframes of this many val failures and misses of the rules' union (0: none)")
     parser.add_argument("--hr_lead", type=int, default=10,
@@ -719,10 +737,11 @@ def main():
                                              sel, store)
 
     data = {}
-    # eventual Jun heads (2026-11-30, the user): every prediction checked against the simulator (does the vehicle
-    # enter the junction later, visible or not), not the video's labels
+    # --hr_sim True, eventual Jun heads (2026-11-30): every prediction checked against the simulator (does the vehicle
+    # enter the junction later, visible or not). Default (2026-11-30, the user: back to the video): a prediction is
+    # right only if the onset is seen in the video; the agent leaving the view or the video ending first: wrong
     sim = (arm or arm_former.ArmPredictor(args.dataset_path)) \
-        if args.hr_eventual == "True" and args.hr_head.endswith(":Jun") else None
+        if args.hr_sim == "True" and args.hr_eventual == "True" and args.hr_head.endswith(":Jun") else None
     for sp, ids in (("train", tr_ids), ("val", va_ids)):
         store = []
         d = collect(gen(ids, sp, store), model, cols)
@@ -735,6 +754,7 @@ def main():
             data[sp]["sim_enter"] = sim_enter_rows(d, cfg, sp, sim).to(device)
         data[sp]["tl_h"] = tl_h.to(device)
         data[sp]["leave"] = leave.to(device)
+        data[sp]["to_end"] = d["to_end"].to(device)
         data[sp]["vids"] = d["vids"]
         data[sp]["next"] = torch.cat(store).to(device) if store else torch.zeros((0, len(sel)), device=device)
 
@@ -765,6 +785,10 @@ def main():
              for sp, t in data.items()}
     if eventual:                                # only the frames where the agent is in view (has a box)
         known = {sp: k & box_visible(data[sp], len(used)) for sp, k in known.items()}
+    # the video's last --hr_tail frames (2026-11-30, the user): no predictions there (no rows), only the outcomes of
+    # the earlier rows are seen there (a car predicted near the end would be wrong for the video ending first)
+    if eventual and args.hr_tail > 0:
+        known = {sp: k & (data[sp]["to_end"] >= args.hr_tail) for sp, k in known.items()}
     sim_unknown = {}
     if sim is not None:     # the simulator's outcome not recorded (still before the junction at the last state)
         for sp, t in data.items():
@@ -868,6 +892,8 @@ def main():
            f"same next onset are one prediction, right iff the agent does {args.hr_head} in the end (a car predicted "
            f"while it waits counts once), wrong iff it never does in the video after them; row P: per row as before; "
            f"F1 of P and onset recall; the timing is evaluated separately." +
+           (f" No predictions in the video's last {args.hr_tail} frames ({args.hr_tail / 10:g} s): they only show "
+            f"the outcomes of the earlier rows." if args.hr_tail > 0 else "") +
            (f" Right / wrong by the simulator (2026-11-30): the vehicle enters the junction (an internal junction edge) "
             f"at or after the prediction, visible or not; not recorded: still before the junction at the last "
             f"recorded state (the clip's end + 1 s), excluded from P (their rows counted in dropped)." if sim is not None else "")
@@ -948,6 +974,8 @@ def main():
         in_scope = mask(t, scope) if scope is not None else torch.ones_like(t["y"])
         if eventual:
             in_scope = in_scope & box_visible(t, len(used))
+        if eventual and args.hr_tail > 0:    # no predictions in the video's last frames (as in the table)
+            in_scope = in_scope & (t["to_end"] >= args.hr_tail)
         if sim is not None:     # the simulator's outcome not recorded: neither right nor wrong (as in the table)
             in_scope = in_scope & (t["sim_enter"] != arm_former.ENTER_UNKNOWN)
         m = torch.zeros_like(t["y"])
