@@ -276,6 +276,7 @@ def main():
     parser.add_argument("--xf_vis", type=int, default=10, help="keyframes of this many val failures and misses")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
+    args.run_dir = args.output_dir / "runs" / args.run_id         # as `hand_rules` (get_step_05_input needs it)
     cfg = step05.get_cfg(config.get_step_05_input(args))
     unique_atoms = utils_data.load_json(cfg["unique_atoms_file"])
     num_atoms = len(unique_atoms)
