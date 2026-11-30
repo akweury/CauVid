@@ -160,6 +160,23 @@ RULE_SETS["car_jun_near_gt"] = {
                        for r in RULE_SETS["car_jun_formal_head_gt"]["rules"].split(";") if r.strip()),
     "scope": RULE_SETS["car_jun_formal_head_gt"]["scope"],
 }
+# (2026-11-30, the user: no car_closest_to_junction_on_its_road; head_tl with the light, or without head_tl; the 20 m
+# and --hr_tail kept) car_jun_near_tl_gt: car_jun_near_gt with head_tl split per road, each needing that road's green;
+# car_jun_near_nohead_gt: car_jun_near_gt without head_tl
+_NEAR_RULES = [r.strip() for r in RULE_SETS["car_jun_near_gt"]["rules"].split(";") if r.strip()]
+_HEAD_TL = "car_position:{p} & car_on_incoming_lane & car_stopped_before_junction & " \
+           f"!vehicle_between_car_and_stop_line & traffic_light_{{r}}:green & distance_to_stop_line:<{NEAR_M}m"
+RULE_SETS["car_jun_near_tl_gt"] = {
+    "rules": "; ".join([r for r in _NEAR_RULES if not r.startswith("head_tl:=")] +
+                       [f"head_tl_{a}:= " + _HEAD_TL.format(p=p, r=r)
+                        for a, p, r in (("ego", "same_road_as_ego", "ego_road"), ("opp", "opposite_road", "opposite_road"),
+                                        ("left", "left_road", "left_road"), ("right", "right_road", "right_road"))]),
+    "scope": RULE_SETS["car_jun_near_gt"]["scope"],
+}
+RULE_SETS["car_jun_near_nohead_gt"] = {
+    "rules": "; ".join(r for r in _NEAR_RULES if not r.startswith("head_tl:=")),
+    "scope": RULE_SETS["car_jun_near_gt"]["scope"],
+}
 # car_jun_near_first_gt (2026-11-30, the user: of several cars on one arm only the closest to the junction is
 # predicted to enter, the others not): car_jun_near_gt, every rule also needs car_closest_to_junction_on_its_road
 RULE_SETS["car_jun_near_first_gt"] = {
@@ -797,15 +814,23 @@ def main():
     # the earlier rows are seen there (a car predicted near the end would be wrong for the video ending first)
     if eventual and args.hr_tail > 0:
         known = {sp: k & (data[sp]["to_end"] >= args.hr_tail) for sp, k in known.items()}
-    sim_unknown = {}
-    if sim is not None:     # the simulator's outcome not recorded (still before the junction at the last state)
-        for sp, t in data.items():
-            unk = t["sim_enter"] == arm_former.ENTER_UNKNOWN
-            sim_unknown[sp] = unk & known[sp]
-            known[sp] = known[sp] & ~unk
     mask = lambda t, r: rule_holds(t, r, col)
     if scope is not None:                       # --hr_scope: only its rows count, as if the data were only those
         known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
+    # rows whose outcome cannot be checked: out of every number, counted per rule ("unverifiable"). --hr_sim: the
+    # simulator did not record it (still before the junction at the last state). Video (2026-11-30, the user): no
+    # onset seen later and the agent leaves the view before the video's end (whether it enters is not seen); a row
+    # without an onset later is wrong only if the agent stays in view to the end
+    sim_unknown = {}
+    for sp, t in data.items():
+        if sim is not None:
+            unk = t["sim_enter"] == arm_former.ENTER_UNKNOWN
+        elif eventual:
+            unk = ~t["y_eval"] & (t["leave"] < LEAVE_NEVER)
+        else:
+            continue
+        sim_unknown[sp] = unk & known[sp]
+        known[sp] = known[sp] & ~unk
     # the onsets in scope: of the hit rows (timed) / of any known row of the agent before them (eventual)
     all_onsets = {sp: onset_set(t, torch.ones_like(t["y"])) for sp, t in data.items()}
     onset_counts = {sp: {"all": len(o), "unseen_before": 0} for sp, o in all_onsets.items()}
@@ -902,11 +927,14 @@ def main():
            f"F1 of P and onset recall; the timing is evaluated separately." +
            (f" No predictions in the video's last {args.hr_tail} frames ({args.hr_tail / 10:g} s): they only show "
             f"the outcomes of the earlier rows." if args.hr_tail > 0 else "") +
+           (" Unverifiable: predictions whose outcome the video does not show (no onset seen later and the agent "
+            "leaves the view before the video's end), out of P and R; a prediction is wrong only if the agent stays "
+            "in view to the video's end without the onset." if sim is None else "") +
            (f" Right / wrong by the simulator (2026-11-30): the vehicle enters the junction (an internal junction edge) "
             f"at or after the prediction, visible or not; not recorded: still before the junction at the last "
             f"recorded state (the clip's end + 1 s), excluded from P (their rows counted in dropped)." if sim is not None else "")
            if eventual else ""), "",
-          *(["| train P | train onsets | val P | val predictions (right / all) | val not recorded | val row P | "
+          *(["| train P | train onsets | val P | val predictions (right / all) | val unverifiable | val row P | "
              "val dropped | val onset R | val F1 | rule |", "|---|---|---|---|---|---|---|---|---|---|"] if eventual else
             ["| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
              "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"])]
@@ -986,6 +1014,8 @@ def main():
             in_scope = in_scope & (t["to_end"] >= args.hr_tail)
         if sim is not None:     # the simulator's outcome not recorded: neither right nor wrong (as in the table)
             in_scope = in_scope & (t["sim_enter"] != arm_former.ENTER_UNKNOWN)
+        elif eventual:          # the video does not show the outcome: neither right nor wrong (as in the table)
+            in_scope = in_scope & (t["y_eval"] | (t["leave"] >= LEAVE_NEVER))
         m = torch.zeros_like(t["y"])
         for r in rules:
             m |= mask(t, r)
