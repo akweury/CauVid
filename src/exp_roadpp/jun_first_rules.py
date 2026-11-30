@@ -253,9 +253,10 @@ def render_cases(t, rules, labels, cols, dataset, atom_dir, out_dir, num, lead, 
                 parts += [("unless", "black"), (" & ".join(" | ".join(c) for c in e), "red" if blk else "black")]
             lines.append(parts)
         head = "predicted: X enters before the ego" if kind == "fail" else "missed: X enters before the ego"
+        num_frames = len(sumo_render._video(Path(dataset), vid)[1]["frames"])     # as `jun_keyframes`
         for s in (-1, 0, 1, 2, 4):
             f = ref + int(round(s * 10))
-            if f < 1:
+            if not 1 <= f <= num_frames:
                 continue
             sumo_render.render(Path(dataset), vid, f, out_dir / kind / case / f"{s:+g}s.png", highlight=tube,
                                title=f"{head}, {s:+g} s | truth: {truth}", cam_keep={tube},
