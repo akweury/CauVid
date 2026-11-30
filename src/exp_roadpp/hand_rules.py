@@ -532,7 +532,10 @@ def _plain(o):
 
 def eventual_targets(t, H, S):
     """(rows,) bool: the agent does the head at some later time in the video, whatever the timing (2026-11-30, the
-    user: also beyond the horizon H, e.g. a car waiting long at a red light; before: only onsets within H frames)."""
+    user: also beyond the horizon H, e.g. a car waiting long at a red light; before: only onsets within H frames).
+    With t["sim_enter"]: the simulator's truth, it enters the junction later (visible or not)."""
+    if "sim_enter" in t:
+        return t["sim_enter"].to(t["y"].device) >= 0
     meta = t["meta"].cpu()
     last = {}
     for v, n, tt, f in meta[t["y"].cpu()].tolist():
@@ -597,18 +600,36 @@ def rows_toward(t, rows, onsets):
     return out.to(rows.device)
 
 
+def sim_enter_rows(d, cfg, split, sim):
+    """(rows,) long of the rows of `pair_table.collect` d: the simulator's frame where the row's agent enters the
+    junction at or after the row's frame, or `arm_former.ENTER_NEVER` / `ENTER_UNKNOWN` (`ArmPredictor.enter_rows`)."""
+    atoms = utils_data.load_json(cfg[f"{split}_atom_file"])
+    meta = d["meta"]
+    out = torch.full((len(meta),), arm_former.ENTER_UNKNOWN, dtype=torch.long)
+    for v, vid in enumerate(tqdm(d["vids"], desc=f"{split}: simulator entries")):
+        rows = torch.nonzero(meta[:, 0] == v).flatten()
+        if len(rows):
+            out[rows] = sim.enter_rows(vid, atoms[vid], meta[rows, 1], meta[rows, 2])
+    return out
+
+
 def predictions(t, m):
     """(predictions, right ones) of the rows m (eventual; 2026-11-30, the user): the rows of one agent toward the same
-    next onset (or after its last onset: toward none) are one prediction, right iff that onset exists (the agent
-    enters in the end, however long it waits first: counted once, no wrong), wrong otherwise. The timing is not
-    evaluated here (a separate module)."""
+    entry into the junction are one prediction, right iff the agent enters in the end (however long it waits first:
+    counted once, no wrong), wrong otherwise. The entry: the simulator's (t["sim_enter"], visible or not; rows not
+    recorded must be out of m), else the video's next onset. The timing is not evaluated here (a separate module)."""
     meta = t["meta"].cpu()
+    idx = torch.nonzero(m.cpu()).flatten()
+    if "sim_enter" in t:
+        ent = t["sim_enter"].cpu()[idx].tolist()
+        units = {(v, n, e) for (v, n, _tt, _f), e in zip(meta[idx].tolist(), ent)}
+        return len(units), sum(u[2] >= 0 for u in units)
     by_agent = {}
     for v, n, tt, f in meta[t["y"].cpu()].tolist():
         by_agent.setdefault((v, n), set()).add(tt + f)
     by_agent = {k: sorted(x) for k, x in by_agent.items()}
     units = set()
-    for v, n, tt, _f in meta[m.cpu()].tolist():
+    for v, n, tt, _f in meta[idx].tolist():
         ons = by_agent.get((v, n), [])
         j = bisect.bisect_left(ons, tt)
         units.add((v, n, ons[j] if j < len(ons) else None))
@@ -698,6 +719,10 @@ def main():
                                              sel, store)
 
     data = {}
+    # eventual Jun heads (2026-11-30, the user): every prediction checked against the simulator (does the vehicle
+    # enter the junction later, visible or not), not the video's labels
+    sim = (arm or arm_former.ArmPredictor(args.dataset_path)) \
+        if args.hr_eventual == "True" and args.hr_head.endswith(":Jun") else None
     for sp, ids in (("train", tr_ids), ("val", va_ids)):
         store = []
         d = collect(gen(ids, sp, store), model, cols)
@@ -706,6 +731,8 @@ def main():
                                           jun, arm, ext_lits)
         d["F"] = torch.cat([d["F"], bc] + [tl_column(tl_h, x)[:, None] for x in tl_lits] + [jc], dim=1)
         data[sp] = split_tables(d, torch.arange(d["F"].shape[1]), device)
+        if sim is not None:
+            data[sp]["sim_enter"] = sim_enter_rows(d, cfg, sp, sim).to(device)
         data[sp]["tl_h"] = tl_h.to(device)
         data[sp]["leave"] = leave.to(device)
         data[sp]["vids"] = d["vids"]
@@ -738,6 +765,12 @@ def main():
              for sp, t in data.items()}
     if eventual:                                # only the frames where the agent is in view (has a box)
         known = {sp: k & box_visible(data[sp], len(used)) for sp, k in known.items()}
+    sim_unknown = {}
+    if sim is not None:     # the simulator's outcome not recorded (still before the junction at the last state)
+        for sp, t in data.items():
+            unk = t["sim_enter"] == arm_former.ENTER_UNKNOWN
+            sim_unknown[sp] = unk & known[sp]
+            known[sp] = known[sp] & ~unk
     mask = lambda t, r: rule_holds(t, r, col)
     if scope is not None:                       # --hr_scope: only its rows count, as if the data were only those
         known = {sp: k & mask(data[sp], scope) for sp, k in known.items()}
@@ -798,6 +831,8 @@ def main():
             fp["never_left"] = float((fm["never"] & (t["leave"] < H)).sum()) / neg
             fp["never_next"] = next_actions(t, seen)
             dropped = int((m_all & ~known[sp]).sum())
+            # predictions whose outcome the simulator did not record (excluded from P)
+            unrec = predictions(t, m_all & sim_unknown[sp])[0] if sp in sim_unknown else 0
             # recall of the hit rows in scope (all of them without --hr_scope)
             row_r = s["hit_rows"] / max(base[sp]["hit_rows"], 1)
             res[sp] = {**s, "row_recall": row_r, "fp": fp,
@@ -805,7 +840,8 @@ def main():
                        # eventual: F1 of the per-prediction precision and the onset recall
                        "f1": (2 * s["precision"] * s["onset_recall"] / max(s["precision"] + s["onset_recall"], 1e-9)
                               if eventual else None),
-                       "dropped": dropped, "dropped_share": dropped / max(int(m_all.sum()), 1)}
+                       "dropped": dropped, "dropped_share": dropped / max(int(m_all.sum()), 1),
+                       "not_recorded": unrec}
         out.append(res)
         tr, va = res["train"], res["val"]
         print(f"[Hand rules] train P {tr['precision']:.3f} onsets {tr['onsets']} | val P {va['precision']:.3f} "
@@ -831,17 +867,21 @@ def main():
            f"them in precision); only rows with the agent in view. P per prediction: the rows of one agent toward the "
            f"same next onset are one prediction, right iff the agent does {args.hr_head} in the end (a car predicted "
            f"while it waits counts once), wrong iff it never does in the video after them; row P: per row as before; "
-           f"F1 of P and onset recall; the timing is evaluated separately."
+           f"F1 of P and onset recall; the timing is evaluated separately." +
+           (f" Right / wrong by the simulator (2026-11-30): the vehicle enters the junction (an internal junction edge) "
+            f"at or after the prediction, visible or not; not recorded: still before the junction at the last "
+            f"recorded state (the clip's end + 1 s), excluded from P (their rows counted in dropped)." if sim is not None else "")
            if eventual else ""), "",
-          *(["| train P | train onsets | val P | val predictions (right / all) | val row P | val dropped | "
-             "val onset R | val F1 | rule |", "|---|---|---|---|---|---|---|---|---|"] if eventual else
+          *(["| train P | train onsets | val P | val predictions (right / all) | val not recorded | val row P | "
+             "val dropped | val onset R | val F1 | rule |", "|---|---|---|---|---|---|---|---|---|---|"] if eventual else
             ["| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
              "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"])]
     for x in out:
         tr, va = x["train"], x["val"]
         if eventual:
             md.append(f"| {tr['precision']:.3f} | {tr['onsets']} | {va['precision']:.3f} | "
-                      f"{va['right_predictions']} / {va['predictions']} | {va['row_precision']:.3f} | "
+                      f"{va['right_predictions']} / {va['predictions']} | {va['not_recorded']} | "
+                      f"{va['row_precision']:.3f} | "
                       f"{va['dropped_share']:.2f} | {va['onset_recall']:.3f} | {va['f1']:.3f} | {x['rule']} |")
             continue
         md.append(f"| {tr['precision']:.3f} | {tr['onsets']} | {va['precision']:.3f} | "

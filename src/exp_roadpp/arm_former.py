@@ -230,6 +230,7 @@ def load_model(model_file, device="cpu"):
 
 
 LEAD_M = 20.0    # m: a leader at most this far ahead (free gap) holds the vehicle back (`lead_waiting`)
+ENTER_NEVER, ENTER_UNKNOWN = -1, -2   # `ArmPredictor.enter_rows`: does not enter / not recorded
 
 
 def lead_waiting(world_t, sid, lead_m=LEAD_M):
@@ -384,6 +385,35 @@ class ArmPredictor:
         entry = self.index["maps"].get(self.index.get("videos", {}).get(vid)) or {}
         control = entry.get("spec", entry).get("control")
         return None if control is None else control == "traffic_light"
+
+    def enter_rows(self, vid, video_atoms, n, t):
+        """(rows,) long, the simulator's truth whether agent n[i] enters the junction at or after frame t[i]
+        (2026-11-30, the user: a prediction is checked against the simulator, visible or not): the first frame
+        (1-based, world state frame - 1) at or after t[i] with the vehicle on an internal junction edge (road ":...");
+        ENTER_NEVER: it does not (already past the junction, or it leaves the simulation without); ENTER_UNKNOWN: still
+        before the junction at the last recorded state (the clip and its margin end first), or not a vehicle of the
+        simulation."""
+        world = load_world(str(self.dataset), vid)
+        agent_ids = step05.video_agent_ids(video_atoms)
+        sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
+        first_in, present = {}, {}
+        for k, w in enumerate(world):
+            for sid, v in w["veh"].items():
+                present[sid] = k
+                if v["road"].startswith(":") and sid not in first_in:
+                    first_in[sid] = k
+        last = world[-1]["veh"] if world else {}
+        out = torch.full((len(n),), ENTER_UNKNOWN, dtype=torch.long)
+        for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
+            sid = sumo_id.get(a)
+            if sid is None or sid not in present:
+                continue
+            k = first_in.get(sid)
+            if k is not None and k >= tt - 1:
+                out[i] = k + 1
+            elif k is not None or sid not in last or not last[sid]["road"].endswith("2C"):
+                out[i] = ENTER_NEVER                 # entered before t, or gone / elsewhere without entering
+        return out
 
     def truth_rows(self, vid, video_atoms, n, t):
         """(rows, 11) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`, `dist_dm`, `ego_tl`,
