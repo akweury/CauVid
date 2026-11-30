@@ -177,6 +177,20 @@ RULE_SETS["car_jun_near_nohead_gt"] = {
     "rules": "; ".join(r for r in _NEAR_RULES if not r.startswith("head_tl:=")),
     "scope": RULE_SETS["car_jun_near_gt"]["scope"],
 }
+# Ablations of vehicle_between_car_and_stop_line (2026-11-30, the user; hard to predict from boxes: about half of the
+# true leaders have no box, the lane of the side roads cannot be told): car_jun_near_nohead_noahead_moving_gt drops it
+# from the moving rules (free, green_*; a moving car behind a leader enters eventually too), keeps it in head_free (the
+# queue head); car_jun_near_nohead_noahead_gt drops it from every rule.
+_NOHEAD_RULES = [r.strip() for r in RULE_SETS["car_jun_near_nohead_gt"]["rules"].split(";") if r.strip()]
+_NO_AHEAD = " & !vehicle_between_car_and_stop_line"
+RULE_SETS["car_jun_near_nohead_noahead_moving_gt"] = {
+    "rules": "; ".join(r if r.startswith("head_free:=") else r.replace(_NO_AHEAD, "") for r in _NOHEAD_RULES),
+    "scope": RULE_SETS["car_jun_near_nohead_gt"]["scope"],
+}
+RULE_SETS["car_jun_near_nohead_noahead_gt"] = {
+    "rules": "; ".join(r.replace(_NO_AHEAD, "") for r in _NOHEAD_RULES),
+    "scope": RULE_SETS["car_jun_near_nohead_gt"]["scope"],
+}
 # car_jun_near_first_gt (2026-11-30, the user: of several cars on one arm only the closest to the junction is
 # predicted to enter, the others not): car_jun_near_gt, every rule also needs car_closest_to_junction_on_its_road
 RULE_SETS["car_jun_near_first_gt"] = {
@@ -205,6 +219,13 @@ READABLE = {
     "oppmovgt:yes": "opposite_road_vehicle_moving",
     "inc:lane": "predicted_car_on_incoming_lane",
     "stop:approach": "predicted_car_stopped_before_junction",
+    "slow:approach": "predicted_car_stopped_or_braking_before_junction",   # predicted stop | the Brake label
+    "vjtl:yes": "video_junction_has_traffic_light",                  # a TL box seen up to now
+    "vjtl:none": "video_junction_without_traffic_light",
+    **{f"vtl:{c}": f"video_ego_traffic_light:{c}" for c in ("green", "amber", "red")},
+    **{f"vtl_arm_{a}:{c}": f"video_traffic_light_{r}:{c}" for a, r in (("ego", "ego_road"), ("opp", "opposite_road"),
+                                                                     ("left", "left_road"), ("right", "right_road"))
+       for c in ("green", "amber", "red")},
     **{f"egotlgt:{c}": f"ego_traffic_light:{c}" for c in ("green", "amber", "red", "none")},
     **{f"tl_arm_{a}:{c}": f"traffic_light_{r}:{c}" for a, r in (("ego", "ego_road"), ("opp", "opposite_road"),
                                                                ("left", "left_road"), ("right", "right_road"))
@@ -243,6 +264,24 @@ def resolve(text, key):
         return to_internal(RULE_SETS[name][key])
     return to_internal(text) if text else text
 
+
+
+# car_jun_near_nohead_pred12 (2026-11-30, the user: replace the simulator facts by predictions, steps 1 - 2):
+# car_jun_near_nohead_gt with the car's position / incoming lane / stopped / stopped-or-braking predicted (arm_former
+# heads, the Brake label) and the traffic light facts read from the video's TL labels. Still simulator truth:
+# vehicle_between_car_and_stop_line, distance_to_stop_line, the scope ego_before_junction.
+_PRED12 = {**{f"car_position:{v}": f"predicted_car_position:{v}" for v in _POSITIONS.values()},
+           "car_on_incoming_lane": "predicted_car_on_incoming_lane",
+           "car_stopped_before_junction": "predicted_car_stopped_before_junction",
+           "car_stopped_or_braking_before_junction": "predicted_car_stopped_or_braking_before_junction",
+           "junction_has_traffic_light": "video_junction_has_traffic_light",
+           "junction_without_traffic_light": "video_junction_without_traffic_light",
+           **{f"traffic_light_{r}:{c}": f"video_traffic_light_{r}:{c}"
+              for r in ("ego_road", "opposite_road", "left_road", "right_road") for c in ("green", "amber", "red")}}
+RULE_SETS["car_jun_near_nohead_pred12"] = {
+    "rules": _swap(RULE_SETS["car_jun_near_nohead_gt"]["rules"], _PRED12),
+    "scope": RULE_SETS["car_jun_near_nohead_gt"]["scope"],
+}
 
 CAR_JUN = "; ".join([
     "Car:IncomLane(own)@1 & !Car:Stop(own)@1",                         # approaching on the incoming lane, moving
@@ -404,6 +443,22 @@ def dist_literals(spec):
 
 # predicted by the arm_former heads (2026-11-29): inc:lane (on an incoming lane), stop:approach (inc:lane and stopped)
 PRED_LITS = ["inc:lane", "!inc:lane", "stop:approach", "!stop:approach"]
+# (2026-11-30, the user: replace the simulator facts by predictions, steps 1 - 2) slow:approach: predicted on an
+# incoming lane and (predicted stopped or the agent's Brake label); from the video labels (`VIDEO_LITS`): vtl:<c> the
+# ego's signal, the colour label of the "TL" box (the ego's own light, `synth/sumo/labels.py`) at the row's frame,
+# else the last one seen before (unknown if none yet); vtl_arm_<arm>:<c> from it by `tl_arm_bk`; vjtl:yes a TL box
+# seen at any frame up to the row's, vjtl:none none seen yet (causal: the later frames are not used).
+PRED_LITS += ["slow:approach", "!slow:approach"]
+VIDEO_LITS = [f"{p}vjtl:{k}" for k in ("yes", "none") for p in ("", "!")] + \
+    [f"{p}vtl:{c}" for c in TL_COLORS for p in ("", "!")] + \
+    [f"{p}vtl_arm_{a}:{c}" for a in TL_ARMS for c in TL_COLORS for p in ("", "!")]
+PRED_LITS += VIDEO_LITS
+
+
+def label_atoms(cfg, cls=None, label=None):
+    """Indices of the label atoms (`unique_atoms_file`) of agent class cls (any: None) and label."""
+    names = utils_data.load_json(cfg["unique_atoms_file"])
+    return [i for i, a in enumerate(names) if (cls is None or a[-1] == cls) and a[5] == label]
 
 
 def arm_literals(spec):
@@ -421,7 +476,7 @@ def ext_sources(spec, dataset, rule_lab, device="cpu"):
     jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None) if jl else None)
-    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop") for x in al)
+    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow") for x in al)
     arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device) if al else None)          # also the leadgt literals
     return jun, arm
 
@@ -465,7 +520,10 @@ the arm is unknown)."""
     need_pred = any("pred" in x for x in jun_lits)
     arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
     lead_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in TRUTH_COL]
-    pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop")]
+    pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop", "slow")]
+    vid_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0].startswith(("vtl", "vjtl"))]
+    brake_atoms = label_atoms(cfg, label="Brake") if pred_lits else []
+    tl_colour = {EGOTL_VAL[c.lower()]: label_atoms(cfg, "TL", c) for c in ("Red", "Amber", "Green")} if vid_lits else {}
     need_arm = any(x.lstrip("!").startswith("arm:") for x in arm_lits) or bool(pred_lits)
     need_armgt = any(x.lstrip("!").startswith("armgt:") for x in arm_lits)
     for v, vid in enumerate(tqdm(d["vids"], desc=f"{split}: boxes")):
@@ -509,9 +567,34 @@ the arm is unknown)."""
             for x in pred_lits:
                 if x.lstrip("!") == "inc:lane":
                     val, kn = inc == 1, inc >= 0
+                elif x.lstrip("!") == "slow:approach":          # on an incoming lane, stopped or the Brake label
+                    brk = X[t, n][:, brake_atoms].any(dim=1) if brake_atoms else torch.zeros_like(inc, dtype=torch.bool)
+                    val, kn = (inc == 1) & ((stp == 1) | brk), (inc >= 0) & (stp >= 0)
                 else:                                           # stop:approach: on an incoming lane and stopped
                     val, kn = (inc == 1) & (stp == 1), (inc >= 0) & (stp >= 0)
                 jc[rows, ext_lits.index(x)] = (kn & ~val) if x.startswith("!") else val
+        if vid_lits:
+            tl = [i for i, c in enumerate(classes) if c == "TL"]
+            seen = torch.zeros(T, dtype=torch.bool)             # a TL box at a frame <= t
+            code = torch.full((T,), -1, dtype=torch.long)       # the ego's signal, the last colour seen <= t
+            if tl:
+                seen = has[:, tl].any(dim=1).cummax(dim=0).values
+                for val, idx in tl_colour.items():
+                    if idx:
+                        code = torch.where(X[:, tl][:, :, idx].any(dim=(1, 2)), torch.tensor(val), code)
+                for f in range(1, T):
+                    if code[f] < 0:
+                        code[f] = code[f - 1]
+            s, ego_c = seen[t], code[t]
+            for x in vid_lits:
+                name = x.lstrip("!")
+                if name.startswith("vjtl:"):
+                    val = s if name == "vjtl:yes" else ~s
+                    jc[rows, ext_lits.index(x)] = ~val if x.startswith("!") else val
+                    continue
+                sig = tl_arm_bk(ego_c, name[len("vtl_arm_"):].split(":")[0]) if name.startswith("vtl_arm_") else ego_c
+                hit = sig == EGOTL_VAL[name.split(":")[1]]
+                jc[rows, ext_lits.index(x)] = ((sig >= 0) & ~hit) if x.startswith("!") else hit
         if lead_lits:
             lc = arm.truth_rows(vid, atoms[vid], n, t)              # (rows, [lead, slow, stop]): 1 / 0 / -1 unknown
             for x in lead_lits:
