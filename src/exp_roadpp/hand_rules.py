@@ -948,6 +948,8 @@ def main():
         in_scope = mask(t, scope) if scope is not None else torch.ones_like(t["y"])
         if eventual:
             in_scope = in_scope & box_visible(t, len(used))
+        if sim is not None:     # the simulator's outcome not recorded: neither right nor wrong (as in the table)
+            in_scope = in_scope & (t["sim_enter"] != arm_former.ENTER_UNKNOWN)
         m = torch.zeros_like(t["y"])
         for r in rules:
             m |= mask(t, r)
