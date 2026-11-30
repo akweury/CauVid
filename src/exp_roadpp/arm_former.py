@@ -40,7 +40,11 @@ HEADS = {"arm": CLASSES, "inc": ("no", "yes"), "stop": ("no", "yes"),
          # the stop line (vehicles on an incoming edge); tta: s until the vehicle enters the junction (the simulator's
          # actual entry, waiting included; not entering before the video's end: ">10s" if >= 10 s of video are left,
          # else unknown)
-         "dist": ("<10m", "10-25m", "25-50m", ">50m"), "tta": ("<2s", "2-5s", "5-10s", ">10s")}
+         "dist": ("<10m", "10-25m", "25-50m", ">50m"), "tta": ("<2s", "2-5s", "5-10s", ">10s"),
+         # (2026-11-30, the user: distance_to_stop_line as a two-bin head) near: the vehicle's front within NEAR_M of
+         # the stop line (vehicles on an incoming edge); the hand rules' distance_to_stop_line:<20m
+         "near": (">=20m", "<20m")}
+NEAR_M = 20.0                         # m, `HEADS["near"]` (= hand_rules.NEAR_M)
 DIST_EDGES = (10.0, 25.0, 50.0)       # m
 TTA_EDGES = (2.0, 5.0, 10.0)          # s
 FPS = 10.0
@@ -184,6 +188,7 @@ def frame_labels(vt, toks, world, t, ego_arm, angles, entries=None):
         if v["road"].endswith("2C"):
             if "lane_len" in v:
                 labels[j, 3] = _bin(max(v["lane_len"] - v["lane_pos"], 0.0), DIST_EDGES)
+                labels[j, 5] = int(max(v["lane_len"] - v["lane_pos"], 0.0) < NEAR_M)
             if entries is not None:
                 nxt = [e for e in entries.get(sid, []) if e > wi]
                 if nxt:
@@ -399,11 +404,12 @@ class ArmPredictor:
         self.index = json.loads(index_file.read_text()) if index_file.exists() else None
 
     def rows(self, vid, video_atoms, boxes, X, n, t, need_pred=True, need_gt=True):
-        """(rows, 5) long [predicted arm, simulator arm, predicted inc, predicted stop, predicted between] of agent n[i]
+        """(rows, 6) long [predicted arm, simulator arm, predicted inc, predicted stop, predicted between, predicted
+        near (`HEADS["near"]`: within NEAR_M of the stop line; -1 for a model without the head)] of agent n[i]
         at frame t[i]: CLASSES index / 0 or 1; -1 where unknown (no box at t, not a vehicle; simulator: also the ego's
         arm unknown; inc / stop: an arm-only model). between: `between_symbolic` on the predicted arm / inc of the
         frame's vehicles."""
-        out = torch.full((len(n), 5), -1, dtype=torch.long)
+        out = torch.full((len(n), 6), -1, dtype=torch.long)
         vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
         world = arms = angles = None
         if need_gt:
@@ -430,6 +436,8 @@ class ArmPredictor:
                 heads = split_heads(self.model, logits)
                 for col, x in zip((0, 2, 3), heads):
                     out[sel[ok], col] = x.argmax(-1).cpu()[js[ok]]
+                if len(heads) > list(HEADS).index("near"):
+                    out[sel[ok], 5] = heads[list(HEADS).index("near")].argmax(-1).cpu()[js[ok]]
                 if len(heads) > 1:                                   # the symbolic between over the frame's vehicles
                     veh = [j for j, a in enumerate(toks) if a != vt.ego_n and not vt.is_tl[a]]
                     p_arm, p_inc = heads[0].argmax(-1).cpu(), heads[1].argmax(-1).cpu()
@@ -656,7 +664,7 @@ def to_md(res):
                 lines.append(f"| {sp} | {h} | {e['all']['bal_acc']} | {e['tl']['bal_acc']} | {e['no_tl']['bal_acc']} | "
                              + ", ".join(f"{k} {r}" for k, r in e["all"]["recall"].items()) + " |")
         evh = (v["eval"].get("test") or v["eval"].get("val") or next(iter(v["eval"].values())))["heads"]
-        for h in ("dist", "tta"):
+        for h in ("dist", "tta", "near"):
             if h not in evh:
                 continue
             lines += ["", f"{h} confusion, all (rows: true, shares):", "",

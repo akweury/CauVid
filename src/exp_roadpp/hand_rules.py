@@ -214,6 +214,8 @@ READABLE = {
     "jtlgt:yes": "junction_has_traffic_light",
     "jtlgt:none": "junction_without_traffic_light",
     "egojungt:before": "ego_before_junction",
+    "jun:seen": "junction_in_view",                                  # the simulator: junction surface in the image
+    "jun:pred": "predicted_junction_in_view",                        # the `jun_visible` model
     "firstgt:road": "car_closest_to_junction_on_its_road",        # no vehicle on its incoming road (any lane) closer
     "egomovgt:yes": "ego_moving",
     "oppmovgt:yes": "opposite_road_vehicle_moving",
@@ -221,6 +223,7 @@ READABLE = {
     "stop:approach": "predicted_car_stopped_before_junction",
     "slow:approach": "predicted_car_stopped_or_braking_before_junction",   # predicted stop | the Brake label
     "between:car": "predicted_vehicle_between_car_and_stop_line",   # `arm_former.between_symbolic`
+    "near:yes": f"predicted_distance_to_stop_line:<{NEAR_M}m",       # predicted incoming lane & the near head
     "vjtl:yes": "video_junction_has_traffic_light",                  # a TL box seen up to now
     "vjtl:none": "video_junction_without_traffic_light",
     **{f"vtl:{c}": f"video_ego_traffic_light:{c}" for c in ("green", "amber", "red")},
@@ -292,6 +295,24 @@ RULE_SETS["car_jun_near_nohead_pred123"] = {
                    {"vehicle_between_car_and_stop_line": "predicted_vehicle_between_car_and_stop_line"}),
     "scope": RULE_SETS["car_jun_near_nohead_gt"]["scope"],
 }
+# (2026-11-30, the user: every simulator fact with a predicted substitute replaced; then distance_to_stop_line by the
+# arm_former head "near") car_jun_near_nohead_noahead_pred12: car_jun_near_nohead_noahead_gt with `_PRED12`; still
+# simulator truth: distance_to_stop_line, the scope ego_before_junction. car_jun_near_nohead_noahead_pred: also the
+# distance predicted; only the scope is truth.
+RULE_SETS["car_jun_near_nohead_noahead_pred12"] = {
+    "rules": _swap(RULE_SETS["car_jun_near_nohead_noahead_gt"]["rules"], _PRED12),
+    "scope": RULE_SETS["car_jun_near_nohead_noahead_gt"]["scope"],
+}
+RULE_SETS["car_jun_near_nohead_noahead_pred"] = {
+    "rules": _swap(RULE_SETS["car_jun_near_nohead_noahead_pred12"]["rules"],
+                   {f"distance_to_stop_line:<{NEAR_M}m": f"predicted_distance_to_stop_line:<{NEAR_M}m"}),
+    "scope": RULE_SETS["car_jun_near_nohead_noahead_gt"]["scope"],
+}
+# (2026-11-30, the user: the scope ego_before_junction replaced by the junction in view, the JunVisibility model)
+# *_jv: the same rules, scope predicted_junction_in_view; nothing is simulator truth in car_jun_near_nohead_noahead_pred_jv.
+# Not the same set of frames: the junction can be in view after the ego entered it.
+for _k in ("car_jun_near_nohead_noahead_pred12", "car_jun_near_nohead_noahead_pred"):
+    RULE_SETS[_k + "_jv"] = {"rules": RULE_SETS[_k]["rules"], "scope": "predicted_junction_in_view"}
 
 CAR_JUN = "; ".join([
     "Car:IncomLane(own)@1 & !Car:Stop(own)@1",                         # approaching on the incoming lane, moving
@@ -463,6 +484,9 @@ VIDEO_LITS = [f"{p}vjtl:{k}" for k in ("yes", "none") for p in ("", "!")] + \
     [f"{p}vtl:{c}" for c in TL_COLORS for p in ("", "!")] + \
     [f"{p}vtl_arm_{a}:{c}" for a in TL_ARMS for c in TL_COLORS for p in ("", "!")]
 PRED_LITS += VIDEO_LITS
+# (2026-11-30, the user: distance_to_stop_line predicted, two bins) near:yes: predicted on an incoming lane and the
+# arm_former head "near" (front within NEAR_M m of the stop line); "!near:yes": known and not
+PRED_LITS += ["near:yes", "!near:yes"]
 
 
 def label_atoms(cfg, cls=None, label=None):
@@ -530,7 +554,7 @@ the arm is unknown)."""
     need_pred = any("pred" in x for x in jun_lits)
     arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
     lead_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in TRUTH_COL]
-    pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop", "slow", "between")]
+    pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop", "slow", "between", "near")]
     vid_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0].startswith(("vtl", "vjtl"))]
     brake_atoms = label_atoms(cfg, label="Brake") if pred_lits else []
     tl_colour = {EGOTL_VAL[c.lower()]: label_atoms(cfg, "TL", c) for c in ("Red", "Amber", "Green")} if vid_lits else {}
@@ -577,6 +601,11 @@ the arm is unknown)."""
             for x in pred_lits:
                 if x.lstrip("!") == "inc:lane":
                     val, kn = inc == 1, inc >= 0
+                elif x.lstrip("!") == "near:yes":               # incoming lane and the near head
+                    if (ac[:, 5] < 0).all() and len(inc):
+                        raise ValueError("predicted_distance_to_stop_line needs an arm_former model with the near "
+                                         "head (retrain --arm_former)")
+                    val, kn = (inc == 1) & (ac[:, 5] == 1), (inc >= 0) & (ac[:, 5] >= 0)
                 elif x.lstrip("!") == "between:car":            # the symbolic rule (`arm_former.between_symbolic`)
                     val, kn = ac[:, 4] == 1, ac[:, 4] >= 0
                 elif x.lstrip("!") == "slow:approach":          # on an incoming lane, stopped or the Brake label
