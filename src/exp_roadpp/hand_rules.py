@@ -34,6 +34,11 @@ Leader literal (2026-11-28, the user; simulator truth, a test before a predicted
       (< -1.5 m/s^2), the simulator's instantaneous values (2026-11-28, the user: it will not enter); negated: on the
       incoming edge, neither; unknown as leadgt.
   stopgt:approach  the car is on its incoming edge and stopped (< 0.3 m/s): waiting before the junction.
+  aheadgt:car  any vehicle between the car and the stop line on its own incoming lane (no distance limit).
+  jtlgt:yes / jtlgt:none  the junction is signalised or not (the map's control).
+  egojungt:before  the ego is still before the junction (on its incoming edge).
+  tl_arm_<ego|opp|left|right>:<green|amber|red>  the arm's signal: the ego's (egotlgt) by the background knowledge
+      opp = ego, left = right = the opposite (`tl_arm_bk`); unknown on unsignalised junctions or without the ego's signal.
   incgt:lane  the car is on an incoming edge ("<arm>2C"; on the single-junction maps it will enter the junction, every
       route is <arm>2C C2<arm>); "!incgt:lane": on another edge (outgoing, or inside the junction).
   The table "traffic light size" gives the precision of the at-risk rows (and of the first rule's rows) per decile
@@ -107,6 +112,18 @@ RULE_SETS = {
                  "own_ahead:= armgt:own & incgt:lane; "
                  "opp_ahead:= armgt:opp & incgt:lane",
         "scope": "",
+    },
+    # car_jun_formal_gt (2026-11-30, the user): the formal rules, simulator truth. Common to every arm, the car
+    # approaches freely: on its incoming lane, moving and not braking (!slowgt), no vehicle at all between it and the
+    # stop line (!aheadgt). Then it enters the junction if the junction has no signal (free), or its arm's signal is
+    # green (green_<arm>; tl_arm_* from the ego's signal and the background knowledge `tl_arm_bk`)
+    "car_jun_formal_gt": {
+        "rules": "free:= incgt:lane & !slowgt:approach & !aheadgt:car & jtlgt:none; "
+                 "green_ego:= armgt:own & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_ego:green; "
+                 "green_opp:= armgt:opp & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_opp:green; "
+                 "green_left:= armgt:left & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_left:green; "
+                 "green_right:= armgt:right & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_right:green",
+        "scope": "egojungt:before",     # the ego not in the junction yet: no prediction afterwards
     },
 }
 
@@ -218,9 +235,38 @@ ARM_LITS = [f"{p}{k}:{c}" for k in ("arm", "armgt") for c in arm_former.CLASSES 
 LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:approach", "stopgt:approach",
              "!stopgt:approach", "incgt:lane", "!incgt:lane"] + \
     [f"{p}egotlgt:{c}" for c in ("green", "amber", "red", "none") for p in ("", "!")] + \
-    [f"{p}{k}:yes" for k in ("egomovgt", "oppmovgt") for p in ("", "!")]
+    [f"{p}{k}:yes" for k in ("egomovgt", "oppmovgt") for p in ("", "!")] + \
+    ["aheadgt:car", "!aheadgt:car", "jtlgt:yes", "!jtlgt:yes", "jtlgt:none", "!jtlgt:none",
+     "egojungt:before", "!egojungt:before"]
+TL_ARMS = ("ego", "opp", "left", "right")
+TL_COLORS = ("green", "amber", "red")
+TL_ARM_LITS = [f"{p}tl_arm_{a}:{c}" for a in TL_ARMS for c in TL_COLORS for p in ("", "!")]
+LEAD_LITS += TL_ARM_LITS
 TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3, "distgt": 4, "egotlgt": 5, "egomovgt": 6,
-             "oppmovgt": 7}
+             "oppmovgt": 7, "aheadgt": 8, "jtlgt": 9, "egojungt": 10, **{f"tl_arm_{a}": 5 for a in TL_ARMS}}
+# egojungt:before (2026-11-30, the user: after the ego enters the junction, nothing is predicted): the ego is still on
+# its incoming edge; "!egojungt:before": the ego inside or past the junction. Used as the scope of car_jun_formal_gt.
+# (2026-11-30, the user) aheadgt:car: any vehicle between the car and the stop line on its own incoming lane (no
+# distance limit, unlike leadgt's 20 m); "!aheadgt:car": on an incoming lane, nothing ahead. jtlgt:yes / jtlgt:none:
+# the junction is signalised or not (the map's control, maps.json; a fact of the map, not of the ego's position).
+# tl_arm_<arm>:<colour>: the signal of the junction arm (ego / opp / left / right, as armgt's own / opp / left / right).
+# Only the ego's arm is a simulator fact (egotlgt); the others follow from the background knowledge `tl_arm_bk`.
+# Unknown (both the literal and its negation False): an unsignalised junction, or the ego's signal unknown (none:
+# the ego inside or past the junction).
+
+
+def tl_arm_bk(ego_val, arm):
+    """Background knowledge (2026-11-30, the user): the opposite arm shows the ego's signal; the left and right arms
+    the opposite of it (ego green -> red; ego amber -> red; ego red -> green). ego_val (rows,) long: `EGOTL_VAL`
+    codes (0 red, 1 amber, 2 green; 3 none / -1 unknown kept as unknown). The arm's code, -1 unknown."""
+    if arm in ("ego", "opp"):
+        val = ego_val.clone()
+    else:
+        val = torch.where(ego_val == EGOTL_VAL["green"], torch.tensor(EGOTL_VAL["red"]),
+                          torch.where(ego_val == EGOTL_VAL["red"], torch.tensor(EGOTL_VAL["green"]),
+                                      torch.where(ego_val == EGOTL_VAL["amber"], torch.tensor(EGOTL_VAL["red"]),
+                                                  ego_val)))
+    return torch.where((val >= 0) & (val <= 2), val, torch.tensor(-1))
 # the ego's own signal (2026-11-29, the user: with the ego's light green, the left / right cars do not go):
 # egotlgt:green / egotlgt:amber / egotlgt:red / egotlgt:none (no signal ahead: an unsignalised junction, or the ego
 # inside the junction); "!egotlgt:green": not green (none included). Without a signal (2026-11-29, the user):
@@ -360,7 +406,15 @@ the arm is unknown)."""
             lc = arm.truth_rows(vid, atoms[vid], n, t)              # (rows, [lead, slow, stop]): 1 / 0 / -1 unknown
             for x in lead_lits:
                 val = lc[:, TRUTH_COL[x.lstrip("!").split(":")[0]]]
-                if x.lstrip("!").startswith("egotlgt:"):             # 0 red, 1 amber, 2 green, 3 none; -1 unknown
+                if x.lstrip("!").startswith("tl_arm_"):              # the arm's signal: ego's + background knowledge
+                    a, c = x.lstrip("!")[len("tl_arm_"):].split(":")
+                    sig = torch.where(lc[:, 9] == 1, tl_arm_bk(val, a), torch.tensor(-1))   # signalised only
+                    hit = sig == EGOTL_VAL[c]
+                    jc[rows, ext_lits.index(x)] = ((sig >= 0) & ~hit) if x.startswith("!") else hit
+                elif x.lstrip("!").startswith("jtlgt:"):             # 1 signalised, 0 not; -1 unknown
+                    want = 1 if x.lstrip("!") == "jtlgt:yes" else 0
+                    jc[rows, ext_lits.index(x)] = ((val >= 0) & (val != want)) if x.startswith("!") else (val == want)
+                elif x.lstrip("!").startswith("egotlgt:"):             # 0 red, 1 amber, 2 green, 3 none; -1 unknown
                     hit = val == EGOTL_VAL[x.split(":")[1]]
                     jc[rows, ext_lits.index(x)] = ((val >= 0) & ~hit) if x.startswith("!") else hit
                 elif x.lstrip("!").startswith("distgt:"):            # decimetres; -1 unknown

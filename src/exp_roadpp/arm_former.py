@@ -247,6 +247,12 @@ def lead_waiting(world_t, sid, lead_m=LEAD_M):
     return False
 
 
+def ahead_car(world_t, sid):
+    """Is there any vehicle between the vehicle sid and the stop line, on its own incoming lane (no distance limit,
+    2026-11-30, the user: literally no car between it and the junction)? None if unknown (`lead_waiting`)."""
+    return lead_waiting(world_t, sid, lead_m=float("inf"))
+
+
 STOP_MS, BRAKE_MS2 = 0.3, -1.5   # m/s, m/s^2: as the Stop / Brake labels switch on (`synth/sumo/labels.py`)
 
 
@@ -294,6 +300,13 @@ def ego_tl(world_t, _sid=None):
         return None
     tl = world_t.get("tl")
     return EGO_TL.get(tl["state"][:1], 3) if tl and tl.get("state") else 3
+
+
+def ego_before(world_t, _sid=None):
+    """Is the ego still before the junction, on its incoming edge "<arm>2C" (2026-11-30, the user: once the ego is in
+    the junction, nothing is predicted)? None if there is no ego."""
+    ego = world_t["veh"].get("ego")
+    return None if ego is None else ego["road"].endswith("2C")
 
 
 def ego_moving(world_t, _sid=None):
@@ -364,14 +377,25 @@ class ArmPredictor:
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
         return out
 
+    def junction_tl(self, vid):
+        """Is the video's junction signalised (maps.json "control" == "traffic_light")? None without a map index."""
+        if self.index is None:
+            return None
+        entry = self.index["maps"].get(self.index.get("videos", {}).get(vid)) or {}
+        control = entry.get("spec", entry).get("control")
+        return None if control is None else control == "traffic_light"
+
     def truth_rows(self, vid, video_atoms, n, t):
-        """(rows, 8) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`, `dist_dm`, `ego_tl`,
-        `ego_moving`, `opp_moving`] of agent n[i] at frame t[i] (world state t - 1): 1 / 0 (dist: decimetres; ego_tl:
-        0 red, 1 amber, 2 green, 3 none), -1 unknown."""
+        """(rows, 11) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`, `dist_dm`, `ego_tl`,
+        `ego_moving`, `opp_moving`, `ahead_car`, `junction_tl`, `ego_before`] of agent n[i] at frame t[i] (world state
+        t - 1): 1 / 0 (dist: decimetres; ego_tl: 0 red, 1 amber, 2 green, 3 none), -1 unknown."""
         world = load_world(str(self.dataset), vid)
         agent_ids = step05.video_agent_ids(video_atoms)
         sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
-        out = torch.full((len(n), 8), -1, dtype=torch.long)
+        out = torch.full((len(n), 11), -1, dtype=torch.long)
+        jtl = self.junction_tl(vid)
+        if jtl is not None:
+            out[:, 9] = int(jtl)
         arms = ego_arms(world, len(world) + 1)
         angles = map_angles(self.dataset, vid, self.index)
         for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
@@ -385,6 +409,12 @@ class ArmPredictor:
                 r = fn(w, sumo_id[a])
                 if r is not None:
                     out[i, j] = int(r)
+            r = ahead_car(w, sumo_id[a])
+            if r is not None:
+                out[i, 8] = int(r)
+            r = ego_before(w)
+            if r is not None:
+                out[i, 10] = int(r)
         return out
 
 
