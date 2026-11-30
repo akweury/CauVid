@@ -531,10 +531,14 @@ def _plain(o):
 
 
 def eventual_targets(t, H, S):
-    """(rows,) bool: the agent does the head at some later time (a hit, or an onset after the hit window: early /
-    later of `fp_classes`), whatever the timing."""
-    fa = fp_classes(t, torch.ones_like(t["y"]), H, S, masks=True)["_masks"]
-    return t["y"] | fa["early"] | fa["later"]
+    """(rows,) bool: the agent does the head at some later time in the video, whatever the timing (2026-11-30, the
+    user: also beyond the horizon H, e.g. a car waiting long at a red light; before: only onsets within H frames)."""
+    meta = t["meta"].cpu()
+    last = {}
+    for v, n, tt, f in meta[t["y"].cpu()].tolist():
+        last[(v, n)] = max(last.get((v, n), -1), tt + f)
+    out = torch.tensor([last.get((v, n), -1) >= tt for v, n, tt, _f in meta.tolist()], dtype=torch.bool)
+    return out.to(t["y"].device)
 
 
 def eventual_onsets(t, m, within, lead=1):
@@ -591,6 +595,24 @@ def rows_toward(t, rows, onsets):
         if j < len(ons) and (v, n, ons[j]) in onsets:
             out[i] = True
     return out.to(rows.device)
+
+
+def predictions(t, m):
+    """(predictions, right ones) of the rows m (eventual; 2026-11-30, the user): the rows of one agent toward the same
+    next onset (or after its last onset: toward none) are one prediction, right iff that onset exists (the agent
+    enters in the end, however long it waits first: counted once, no wrong), wrong otherwise. The timing is not
+    evaluated here (a separate module)."""
+    meta = t["meta"].cpu()
+    by_agent = {}
+    for v, n, tt, f in meta[t["y"].cpu()].tolist():
+        by_agent.setdefault((v, n), set()).add(tt + f)
+    by_agent = {k: sorted(x) for k, x in by_agent.items()}
+    units = set()
+    for v, n, tt, _f in meta[m.cpu()].tolist():
+        ons = by_agent.get((v, n), [])
+        j = bisect.bisect_left(ons, tt)
+        units.add((v, n, ons[j] if j < len(ons) else None))
+    return len(units), sum(u[2] is not None for u in units)
 
 
 def box_visible(t, offset):
@@ -745,8 +767,13 @@ def main():
         ons = (eventual_onsets(t, m & known[sp], scope_onsets[sp], args.hr_lead) if eventual
                else onset_set(t, m) & scope_onsets[sp])
         rows, hits = int(m.sum()), int(hit.sum())
-        return {"rows": rows, "hit_rows": hits, "negatives": rows - hits, "onsets": len(ons),
-                "precision": hits / max(rows, 1), "onset_recall": len(ons) / max(len(scope_onsets[sp]), 1)}
+        s = {"rows": rows, "hit_rows": hits, "negatives": rows - hits, "onsets": len(ons),
+             "precision": hits / max(rows, 1), "onset_recall": len(ons) / max(len(scope_onsets[sp]), 1)}
+        if eventual:        # per prediction (`predictions`): the main precision; the row one kept as row_precision
+            npred, right = predictions(t, m)
+            s.update(row_precision=s["precision"], predictions=npred, right_predictions=right,
+                     precision=right / max(npred, 1))
+        return s
 
     base = {sp: stats(sp, t, known[sp]) for sp, t in data.items()}
 
@@ -775,6 +802,9 @@ def main():
             row_r = s["hit_rows"] / max(base[sp]["hit_rows"], 1)
             res[sp] = {**s, "row_recall": row_r, "fp": fp,
                        "f1_rows": 2 * s["precision"] * row_r / max(s["precision"] + row_r, 1e-9),
+                       # eventual: F1 of the per-prediction precision and the onset recall
+                       "f1": (2 * s["precision"] * s["onset_recall"] / max(s["precision"] + s["onset_recall"], 1e-9)
+                              if eventual else None),
                        "dropped": dropped, "dropped_share": dropped / max(int(m_all.sum()), 1)}
         out.append(res)
         tr, va = res["train"], res["val"]
@@ -798,12 +828,22 @@ def main():
            f"wrong otherwise (also if it leaves the view or the video ends first); onset recall: onsets with a rule row of the "
            f"agent in view >= {args.hr_lead} frame(s) before them (after its previous onset; onsets without such a "
            f"frame, e.g. the agent appears in the junction, are not counted, nor the rows toward "
-           f"them in precision); only rows with the agent in view; row recall / F1 over the rows of agents that do it later."
+           f"them in precision); only rows with the agent in view. P per prediction: the rows of one agent toward the "
+           f"same next onset are one prediction, right iff the agent does {args.hr_head} in the end (a car predicted "
+           f"while it waits counts once), wrong iff it never does in the video after them; row P: per row as before; "
+           f"F1 of P and onset recall; the timing is evaluated separately."
            if eventual else ""), "",
-          "| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
-          "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"]
+          *(["| train P | train onsets | val P | val predictions (right / all) | val row P | val dropped | "
+             "val onset R | val F1 | rule |", "|---|---|---|---|---|---|---|---|---|"] if eventual else
+            ["| train P | train onsets | val P | val dropped | val onset R | val row R | val F1 | val early | "
+             "val never | rule |", "|---|---|---|---|---|---|---|---|---|---|"])]
     for x in out:
         tr, va = x["train"], x["val"]
+        if eventual:
+            md.append(f"| {tr['precision']:.3f} | {tr['onsets']} | {va['precision']:.3f} | "
+                      f"{va['right_predictions']} / {va['predictions']} | {va['row_precision']:.3f} | "
+                      f"{va['dropped_share']:.2f} | {va['onset_recall']:.3f} | {va['f1']:.3f} | {x['rule']} |")
+            continue
         md.append(f"| {tr['precision']:.3f} | {tr['onsets']} | {va['precision']:.3f} | "
                   f"{va['dropped_share']:.2f} | {va['onset_recall']:.3f} | "
                   f"{va['row_recall']:.3f} | {va['f1_rows']:.3f} | {va['fp']['early']['share']:.2f} | {va['fp']['never']['share']:.2f} | "

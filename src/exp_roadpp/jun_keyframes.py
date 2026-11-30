@@ -109,6 +109,8 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
         # after / never: it does not happen; unknown (not shown): the agent leaves the view within seen_s (eventual,
         # 2026-11-29: a failure = it leaves the view without the head; still in view at the video's end: unknown)
         no = (kind == 2) | (kind == 3)
+        if eventual:        # (2026-11-30) wrong only if the agent never does the head later in the video (any time)
+            no = no & ~hand_rules.eventual_targets(t, H, S).to(device)
         lv = leave.to(device)
         need = int(round((seen_s if seen_s is not None else H / 10) * 10))
         seen = torch.ones_like(lv, dtype=torch.bool) if eventual else (lv >= need)   # eventual: every failure
