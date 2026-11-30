@@ -17,6 +17,8 @@ Box literals (2026-11-28; no atom says this, read from the agent's GT box at the
 each also negated ("!box:leaving"; false where the agent has no box at t or t - --hr_move).
 Traffic light size (2026-11-28): the height (share of the image height) of the largest "TL" box at the row's frame;
   literals "tl:h>=0.03", "tl:h<0.2" (any number; false without a traffic light in view) and "tl:none" / "tl:any".
+Readable names (2026-11-30): the simulator / arm literals below also have full names (`READABLE`, e.g. incgt:lane =
+car_on_incoming_lane); rules may use either, reports and keyframes print the full ones.
 Junction literals (2026-11-28, the user: without a traffic light, Car:Jun only where a junction is seen):
   jun:pred  the junction-in-view model of `jun_visible` (atoms only, no_jun variant; run --jun_visible first);
   jun:seen  the simulator's truth (>= its min_px of a junction surface in the image; the upper bound);
@@ -118,24 +120,94 @@ RULE_SETS = {
     # stop line (!aheadgt). Then it enters the junction if the junction has no signal (free), or its arm's signal is
     # green (green_<arm>; tl_arm_* from the ego's signal and the background knowledge `tl_arm_bk`)
     "car_jun_formal_gt": {
-        "rules": "free:= incgt:lane & !slowgt:approach & !aheadgt:car & jtlgt:none; "
-                 "green_ego:= armgt:own & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_ego:green; "
-                 "green_opp:= armgt:opp & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_opp:green; "
-                 "green_left:= armgt:left & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_left:green; "
-                 "green_right:= armgt:right & incgt:lane & !slowgt:approach & !aheadgt:car & tl_arm_right:green",
-        "scope": "egojungt:before",     # the ego not in the junction yet: no prediction afterwards
+        "rules": "free:= car_on_incoming_lane & !car_stopped_or_braking_before_junction & "
+                 "!vehicle_between_car_and_stop_line & junction_without_traffic_light; "
+                 "green_ego:= car_position:same_road_as_ego & car_on_incoming_lane & "
+                 "!car_stopped_or_braking_before_junction & !vehicle_between_car_and_stop_line & "
+                 "traffic_light_ego_road:green; "
+                 "green_opp:= car_position:opposite_road & car_on_incoming_lane & "
+                 "!car_stopped_or_braking_before_junction & !vehicle_between_car_and_stop_line & "
+                 "traffic_light_opposite_road:green; "
+                 "green_left:= car_position:left_road & car_on_incoming_lane & "
+                 "!car_stopped_or_braking_before_junction & !vehicle_between_car_and_stop_line & "
+                 "traffic_light_left_road:green; "
+                 "green_right:= car_position:right_road & car_on_incoming_lane & "
+                 "!car_stopped_or_braking_before_junction & !vehicle_between_car_and_stop_line & "
+                 "traffic_light_right_road:green",
+        "scope": "ego_before_junction",     # the ego not in the junction yet: no prediction afterwards
     },
+    # car_jun_formal_head_gt (2026-11-30, the user: a queue-head start rule for the recall): car_jun_formal_gt plus the
+    # car stopped at the head of its queue (stopped on the incoming lane, no vehicle between it and the stop line), on
+    # any signal. Not "and green": the formal_gt misses (val) start 8 frames before entering, the light turns green 8 -
+    # 9 frames before, under the --hr_lead 10 frames a rule has to fire; the queue head waiting will enter eventually.
+    # head_tl / head_free split by junction control to read the precision of each.
+    "car_jun_formal_head_gt": {
+        "rules": None,                  # car_jun_formal_gt's rules plus head_tl / head_free (set below)
+        "scope": "ego_before_junction",
+    },
+}
+RULE_SETS["car_jun_formal_head_gt"]["rules"] = RULE_SETS["car_jun_formal_gt"]["rules"] + "; " \
+    "head_tl:= car_on_incoming_lane & car_stopped_before_junction & !vehicle_between_car_and_stop_line & " \
+    "junction_has_traffic_light; " \
+    "head_free:= car_on_incoming_lane & car_stopped_before_junction & !vehicle_between_car_and_stop_line & " \
+    "junction_without_traffic_light"
+
+
+# Readable literal names (2026-11-30, the user: every predicate name clear and full). Rules may use either name; the
+# code computes on the short internal one (`to_internal`), reports and keyframes print the readable one
+# (`to_readable`). Simulator truth unless "predicted_" (the arm_former heads). "road" = an arm of the junction.
+_POSITIONS = {"own": "same_road_as_ego", "opp": "opposite_road", "left": "left_road", "right": "right_road",
+              "jun": "in_junction"}
+READABLE = {
+    "incgt:lane": "car_on_incoming_lane",                            # on a road into the junction, not in it yet
+    "stopgt:approach": "car_stopped_before_junction",                # on the incoming lane, speed < 0.3 m/s
+    "slowgt:approach": "car_stopped_or_braking_before_junction",     # ... or deceleration > 1.5 m/s^2
+    "aheadgt:car": "vehicle_between_car_and_stop_line",              # any vehicle ahead on its lane, any distance
+    "leadgt:waiting": "vehicle_ahead_within_20m",                    # a vehicle ahead on its lane within 20 m
+    "jtlgt:yes": "junction_has_traffic_light",
+    "jtlgt:none": "junction_without_traffic_light",
+    "egojungt:before": "ego_before_junction",
+    "egomovgt:yes": "ego_moving",
+    "oppmovgt:yes": "opposite_road_vehicle_moving",
+    "inc:lane": "predicted_car_on_incoming_lane",
+    "stop:approach": "predicted_car_stopped_before_junction",
+    **{f"egotlgt:{c}": f"ego_traffic_light:{c}" for c in ("green", "amber", "red", "none")},
+    **{f"tl_arm_{a}:{c}": f"traffic_light_{r}:{c}" for a, r in (("ego", "ego_road"), ("opp", "opposite_road"),
+                                                               ("left", "left_road"), ("right", "right_road"))
+       for c in ("green", "amber", "red")},
+    **{f"armgt:{k}": f"car_position:{v}" for k, v in _POSITIONS.items()},
+    **{f"arm:{k}": f"predicted_car_position:{v}" for k, v in _POSITIONS.items()},
+    "distgt:<": "distance_to_stop_line:<",                           # distance_to_stop_line:<10m
+    "leavegt:<": "leaves_view_within:<",                             # leaves_view_within:<1s
 }
 
 
+def _swap(text, table):
+    """text with every literal name of table (from -> to) replaced, whole names only (longest first)."""
+    for a in sorted(table, key=len, reverse=True):
+        end = "" if a.endswith("<") else r"(?![\w])"
+        text = re.sub(r"(?<![\w:])" + re.escape(a) + end, table[a], text)
+    return text
+
+
+def to_internal(text):
+    """A rules spec with the readable names (`READABLE`) as the internal ones."""
+    return _swap(text, {v: k for k, v in READABLE.items()})
+
+
+def to_readable(text):
+    """A rule text (or spec) with the internal names as the readable ones."""
+    return _swap(text, READABLE)
+
+
 def resolve(text, key):
-    """A saved rule set's rules / scope (key) for "@<name>", else text itself."""
+    """A saved rule set's rules / scope (key) for "@<name>", else text itself; internal literal names."""
     if text and text.startswith("@"):
         name = text[1:]
         if name not in RULE_SETS:
             raise ValueError(f"unknown rule set {name!r}; saved: {sorted(RULE_SETS)}")
-        return RULE_SETS[name][key]
-    return text
+        return to_internal(RULE_SETS[name][key])
+    return to_internal(text) if text else text
 
 
 CAR_JUN = "; ".join([
@@ -169,7 +241,8 @@ def parse_rules(spec, lit_of):
     for r in rules:
         for t in rule_literals(r):
             if t not in lit_of:
-                raise ValueError(f"unknown literal {t!r}; close: {difflib.get_close_matches(t, list(lit_of), 5)}")
+                close = difflib.get_close_matches(to_readable(t), [to_readable(c) for c in lit_of], 5)
+                raise ValueError(f"unknown literal {to_readable(t)!r}; close: {close}")
     return rules, labels
 
 
@@ -178,8 +251,9 @@ def rule_literals(r):
 
 
 def rule_text(r):
+    """The rule as text, readable literal names (`to_readable`)."""
     conj = lambda q: " & ".join(c[0] if len(c) == 1 else "(" + " | ".join(c) + ")" for c in q)
-    return conj(r[0]) + "".join(f" unless {conj(e)}" for e in r[1])
+    return to_readable(conj(r[0]) + "".join(f" unless {conj(e)}" for e in r[1]))
 
 
 def _conj_holds(t, conj, col):
@@ -783,7 +857,7 @@ def main():
                   f"{va['eventual']:.3f} | {va['rule_rows']} | {va['rule_precision']:.3f} |")
     stem = run_out / f"hand_{args.hr_head.replace(':', '_')}"
     open(f"{stem}.md", "w").write("\n".join(md) + "\n")
-    utils_data.save_json(_plain({"head": args.hr_head, "scope": args.hr_scope, "eventual": eventual, "onset_counts": onset_counts, "base": base, "rules": out, "tl_size": tl_rows}), f"{stem}.json")
+    utils_data.save_json(_plain({"head": args.hr_head, "scope": to_readable(args.hr_scope), "eventual": eventual, "onset_counts": onset_counts, "base": base, "rules": out, "tl_size": tl_rows}), f"{stem}.json")
     print("\n".join(md))
     print(f"\n[Hand rules] {stem}.md / .json")
 
@@ -802,7 +876,7 @@ def main():
             H, S, eventual, args.hr_head, random.Random(0), lead=args.hr_lead, visible=box_visible(t, len(used)))
         out_dir = run_out / "keyframes"
         done = jun_keyframes.render_cases(cases, t["vids"], cfg, args.dataset_path, out_dir, args.hr_head, why_at)
-        utils_data.save_json({"rules": args.hr_rules, "scope": args.hr_scope, "eventual": eventual, "cases": done},
+        utils_data.save_json({"rules": to_readable(args.hr_rules), "scope": to_readable(args.hr_scope), "eventual": eventual, "cases": done},
                              out_dir / "cases.json")
     print(f"[Hand rules] run folder (download it): {run_out}")
 

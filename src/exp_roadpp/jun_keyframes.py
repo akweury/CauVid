@@ -73,25 +73,30 @@ def error_cases(t, m, in_scope, rules, rule_labels, col, leave, nxt, sel_names, 
               f"catch {len(caught)} ({len(caught) / max(len(in_on), 1):.3f}), miss {len(miss)}")
         per_rule = []
         for r, lab in zip(rules, rule_labels):
-            conds = [(" | ".join(c), t["F"][:, [col[x] for x in c]].any(dim=1)) for c in r[0]]
-            blocks = [(" & ".join(" | ".join(c) for c in e), hand_rules._conj_holds(t, e, col)) for e in r[1]]
+            conds = [(hand_rules.to_readable(" | ".join(c)), t["F"][:, [col[x] for x in c]].any(dim=1)) for c in r[0]]
+            blocks = [(hand_rules.to_readable(" & ".join(" | ".join(c) for c in e)), hand_rules._conj_holds(t, e, col))
+                      for e in r[1]]
             per_rule.append((lab, conds, blocks))
         row_of = {(v, n, tt): i for i, (v, n, tt, _f) in enumerate(meta)}
 
         def why_at(v, n, f):
-            """Per rule its failing conditions at agent n's row of frame f (no row: not evaluated there)."""
+            """Per rule one line [(text, colour)] at agent n's row of frame f: every condition, the unsatisfied ones
+            red, the others black; an exception ("unless") red where it blocks the rule (2026-11-30, the user).
+            No row: not evaluated there."""
             i = row_of.get((v, n, f))
             if i is None:
-                return "rule not evaluated here (not at risk)"
-            parts = []
+                return [[("rule not evaluated here (not at risk)", "black")]]
+            lines = []
             for lab, conds, blocks in per_rule:
-                off = [txt for txt, cm in conds if not bool(cm[i])]
-                blk = [txt for txt, bm in blocks if bool(bm[i])]
-                txt = "holds" if not off and not blk else \
-                    ("not met: " + ", ".join(off) if off else "") + ("; " if off and blk else "") + \
-                    ("blocked by: " + ", ".join(blk) if blk else "")
-                parts.append((f"{lab}: " if lab and len(per_rule) > 1 else "") + txt)
-            return "\n".join(parts)
+                parts = [(f"{lab}:", "black")] if lab and len(per_rule) > 1 else []
+                for j, (txt, cm) in enumerate(conds):
+                    if j:
+                        parts.append(("&", "black"))
+                    parts.append((f"({txt})" if "|" in txt else txt, "black" if bool(cm[i]) else "red"))
+                for txt, bm in blocks:
+                    parts += [("unless", "black"), (txt, "red" if bool(bm[i]) else "black")]
+                lines.append(parts)
+            return lines
 
         for v, n, f_on in rng.sample(miss, min(num, len(miss))):
             cases.append((v, n, f_on, f"missed_{vids[v]}_a{n}_f{f_on}", "", "missed"))
@@ -160,9 +165,9 @@ def render_cases(cases, vids, cfg, dataset, out_dir, head, why_at=None, groups=T
                 title = f"{head} {when_text(s, 'onset')}, missed\n{car}"
             else:
                 title = f"{head} {when_text(s, 'onset')}\n{car}"
-            red = why_at(v, n, f) if group == "missed" and why_at else None
+            rich = why_at(v, n, f) if group == "missed" and why_at else None
             residual_clips.sumo_render.render(dataset, vid, f, case_dir / f"{j}_{s:+g}s.png", highlight=tube,
-                                              title=title, cam_keep={tube} if cam_only else None, title_red=red)
+                                              title=title, cam_keep={tube} if cam_only else None, title_rich=rich)
         done.append({"case": str(case_dir.relative_to(out_dir)), "why": why, "kind": k})
         print(f"  {case_dir.relative_to(out_dir.parent)}")
     print(f"[Keyframes] {out_dir}")
@@ -272,7 +277,7 @@ def main():
     done = render_cases(cases, d["vids"], cfg, args.dataset_path, out_dir, args.kf_head, why_at,
                         groups=args.kf_mode == "errors", cam_only=ruled, on_times=on_times, fail_times=fail_times)
     if ruled:
-        utils_data.save_json({"rule": args.kf_rule, "scope": args.kf_scope, "eventual": args.kf_eventual,
+        utils_data.save_json({"rule": hand_rules.to_readable(args.kf_rule), "scope": hand_rules.to_readable(args.kf_scope), "eventual": args.kf_eventual,
                               "mode": args.kf_mode, "cases": done}, out_dir / "cases.json")
 
 

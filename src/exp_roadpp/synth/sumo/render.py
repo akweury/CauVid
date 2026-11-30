@@ -122,16 +122,49 @@ TEXT_LINES = 9                          # group mode: lines of the shared text b
 LEFT_COLOR, RIGHT_COLOR = "#0d47a1", "#1b5e20"   # group mode: the top view's lines (blue), the camera view's (green)
 
 
+def _rich_text(fig, ax, x, y, lines, fontsize, max_chars, line_h):
+    """Draw lines (each [(text, colour)]) top-left at (x, y) in ax's axes fraction, word-wrapped at max_chars, each
+    word in its part's colour; line_h: one line's height (axes fraction)."""
+    renderer = fig.canvas.get_renderer()
+    ax_w = ax.get_window_extent(renderer).width
+    def width(s):
+        t = ax.text(0, 0, s, fontsize=fontsize, transform=ax.transAxes)
+        w = t.get_window_extent(renderer).width
+        t.remove()
+        return w
+
+    space = (width("a a") - width("aa")) / ax_w
+    row = 0
+    for parts in lines:
+        words = [(w, c) for txt, c in parts for w in txt.split(" ") if w]
+        rows, cur, n = [], [], 0
+        for w, c in words:
+            if cur and n + 1 + len(w) > max_chars:
+                rows.append(cur)
+                cur, n = [], 2                                      # continuation rows indented
+            cur.append((w, c))
+            n += len(w) + (1 if len(cur) > 1 else 0)
+        rows.append(cur)
+        for i, r in enumerate(rows):
+            xx = x + (2 * space if i else 0)
+            for w, c in r:
+                t = ax.text(xx, y - row * line_h, w, transform=ax.transAxes, ha="left", va="top", color=c,
+                            fontsize=fontsize)
+                xx += t.get_window_extent(renderer).width / ax_w + space
+            row += 1
+    return row
+
+
 def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None, font_scale=1.0, title=None,
-           cam_keep=None, title_red=None):
+           cam_keep=None, title_rich=None):
     """One image of frame (1-based) of video vid; note: an extra line for the title of the top view;
     highlight: the tube_uid of an agent drawn with a thick red outline in both views (`lane_clips`);
     groups: [(colour, [tube_uids], caption)] drawn in that colour in both views, each with a big box around all its
     members in both views and the captions under the camera view; every other agent grey (`gestalt_fail_clips`);
     font_scale: every text larger; title: the text of a third column on the right instead of the video / frame / ego
     title and note, the views without titles (keyframes, `jun_keyframes`); cam_keep: a set of tube_uids, the camera
-    view draws only their boxes and the traffic lights' (TL / OthTL); title_red: lines under the title, in red
-    (`jun_keyframes` missed: the rule's failing conditions)."""
+    view draws only their boxes and the traffic lights' (TL / OthTL); title_rich: lines under the title, each a list
+    of (text, colour) parts (`jun_keyframes` missed: every rule's conditions, the unsatisfied ones red)."""
     fs = float(font_scale)
     hl = highlight.split("-", 1)[1] if highlight and "-" in highlight else highlight
     group_mode = groups is not None
@@ -226,10 +259,10 @@ def render(dataset, vid, frame, out_file, note=None, highlight=None, groups=None
         wrap = lambda txt: "\n".join(textwrap.fill(ln, int(42 / fs)) if ln else "" for ln in txt.split("\n"))
         body = wrap(title)
         text_ax.text(0.02, 0.98, body, transform=text_ax.transAxes, ha="left", va="top", fontsize=12 * fs)
-        if title_red:
+        if title_rich:
             n_lines = body.count("\n") + 1
-            text_ax.text(0.02, 0.98 - (n_lines + 0.6) * 12 * fs * 1.35 / 72 / panel_h, wrap(title_red),
-                         transform=text_ax.transAxes, ha="left", va="top", color="red", fontsize=12 * fs)
+            line_h = 12 * fs * 1.35 / 72 / panel_h
+            _rich_text(fig, text_ax, 0.02, 0.98 - (n_lines + 0.6) * line_h, title_rich, 12 * fs, int(42 / fs), line_h)
     else:
         top.set_title(f"{vid} frame {frame} (t={world['t']:.1f} s)  ego: {av}, {ego['speed']:.1f} m/s"
                       + (f"\n{map_name}" if map_name else "") + (f"\n{note}" if note else ""), fontsize=10 * fs)
