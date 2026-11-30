@@ -254,6 +254,18 @@ def ahead_car(world_t, sid):
     return lead_waiting(world_t, sid, lead_m=float("inf"))
 
 
+def closest_on_road(world_t, sid):
+    """Is the vehicle sid the closest to the stop line of all vehicles on its incoming road (any lane, the ego
+    included; 2026-11-30, the user: of several cars on one arm only the closest will be predicted to enter)? None if
+    unknown (not in the world state, not on an incoming edge)."""
+    v = world_t["veh"].get(sid)
+    if v is None or not v["road"].endswith("2C"):
+        return None
+    d = v["lane_len"] - v["lane_pos"]
+    return not any(uid != sid and u["road"] == v["road"] and u["lane_len"] - u["lane_pos"] < d
+                   for uid, u in world_t["veh"].items())
+
+
 STOP_MS, BRAKE_MS2 = 0.3, -1.5   # m/s, m/s^2: as the Stop / Brake labels switch on (`synth/sumo/labels.py`)
 
 
@@ -417,12 +429,13 @@ class ArmPredictor:
 
     def truth_rows(self, vid, video_atoms, n, t):
         """(rows, 11) long [`lead_waiting`, `slow_approach`, `stop_approach`, `incoming`, `dist_dm`, `ego_tl`,
-        `ego_moving`, `opp_moving`, `ahead_car`, `junction_tl`, `ego_before`] of agent n[i] at frame t[i] (world state
+        `ego_moving`, `opp_moving`, `ahead_car`, `junction_tl`, `ego_before`, `closest_on_road`] of agent n[i] at
+        frame t[i] (world state
         t - 1): 1 / 0 (dist: decimetres; ego_tl: 0 red, 1 amber, 2 green, 3 none), -1 unknown."""
         world = load_world(str(self.dataset), vid)
         agent_ids = step05.video_agent_ids(video_atoms)
         sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
-        out = torch.full((len(n), 11), -1, dtype=torch.long)
+        out = torch.full((len(n), 12), -1, dtype=torch.long)
         jtl = self.junction_tl(vid)
         if jtl is not None:
             out[:, 9] = int(jtl)
@@ -445,6 +458,9 @@ class ArmPredictor:
             r = ego_before(w)
             if r is not None:
                 out[i, 10] = int(r)
+            r = closest_on_road(w, sumo_id[a])
+            if r is not None:
+                out[i, 11] = int(r)
         return out
 
 

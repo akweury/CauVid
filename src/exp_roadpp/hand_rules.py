@@ -160,6 +160,13 @@ RULE_SETS["car_jun_near_gt"] = {
                        for r in RULE_SETS["car_jun_formal_head_gt"]["rules"].split(";") if r.strip()),
     "scope": RULE_SETS["car_jun_formal_head_gt"]["scope"],
 }
+# car_jun_near_first_gt (2026-11-30, the user: of several cars on one arm only the closest to the junction is
+# predicted to enter, the others not): car_jun_near_gt, every rule also needs car_closest_to_junction_on_its_road
+RULE_SETS["car_jun_near_first_gt"] = {
+    "rules": "; ".join(f"{r.strip()} & car_closest_to_junction_on_its_road"
+                       for r in RULE_SETS["car_jun_near_gt"]["rules"].split(";") if r.strip()),
+    "scope": RULE_SETS["car_jun_near_gt"]["scope"],
+}
 
 
 # Readable literal names (2026-11-30, the user: every predicate name clear and full). Rules may use either name; the
@@ -176,6 +183,7 @@ READABLE = {
     "jtlgt:yes": "junction_has_traffic_light",
     "jtlgt:none": "junction_without_traffic_light",
     "egojungt:before": "ego_before_junction",
+    "firstgt:road": "car_closest_to_junction_on_its_road",        # no vehicle on its incoming road (any lane) closer
     "egomovgt:yes": "ego_moving",
     "oppmovgt:yes": "opposite_road_vehicle_moving",
     "inc:lane": "predicted_car_on_incoming_lane",
@@ -320,13 +328,13 @@ LEAD_LITS = ["leadgt:waiting", "!leadgt:waiting", "slowgt:approach", "!slowgt:ap
     [f"{p}egotlgt:{c}" for c in ("green", "amber", "red", "none") for p in ("", "!")] + \
     [f"{p}{k}:yes" for k in ("egomovgt", "oppmovgt") for p in ("", "!")] + \
     ["aheadgt:car", "!aheadgt:car", "jtlgt:yes", "!jtlgt:yes", "jtlgt:none", "!jtlgt:none",
-     "egojungt:before", "!egojungt:before"]
+     "egojungt:before", "!egojungt:before", "firstgt:road", "!firstgt:road"]
 TL_ARMS = ("ego", "opp", "left", "right")
 TL_COLORS = ("green", "amber", "red")
 TL_ARM_LITS = [f"{p}tl_arm_{a}:{c}" for a in TL_ARMS for c in TL_COLORS for p in ("", "!")]
 LEAD_LITS += TL_ARM_LITS
 TRUTH_COL = {"leadgt": 0, "slowgt": 1, "stopgt": 2, "incgt": 3, "distgt": 4, "egotlgt": 5, "egomovgt": 6,
-             "oppmovgt": 7, "aheadgt": 8, "jtlgt": 9, "egojungt": 10, **{f"tl_arm_{a}": 5 for a in TL_ARMS}}
+             "oppmovgt": 7, "aheadgt": 8, "jtlgt": 9, "egojungt": 10, "firstgt": 11, **{f"tl_arm_{a}": 5 for a in TL_ARMS}}
 # egojungt:before (2026-11-30, the user: after the ego enters the junction, nothing is predicted): the ego is still on
 # its incoming edge; "!egojungt:before": the ego inside or past the junction. Used as the scope of car_jun_formal_gt.
 # (2026-11-30, the user) aheadgt:car: any vehicle between the car and the stop line on its own incoming lane (no
