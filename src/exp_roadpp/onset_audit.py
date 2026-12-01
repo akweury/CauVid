@@ -71,7 +71,7 @@ def atom_onsets(atoms, vids, idx, num_atoms, min_off):
         visible = X.any(dim=2)
         stayed = torch.zeros_like(visible)
         stayed[1:] = visible[1:] & visible[:-1]
-        out[vid] = int((step05.atom_onsets(X, min_off)[:, :, idx] & stayed).sum())
+        out[vid] = int((step05.atom_onsets(X, min_off)[:, :, idx].any(dim=2) & stayed).sum())
     return out
 
 
