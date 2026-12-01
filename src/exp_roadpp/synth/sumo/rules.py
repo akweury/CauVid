@@ -53,6 +53,21 @@ R4 = {"p": 1.0, "free_turns": "scenario.TURN_WEIGHTS"}
 R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
       "min_speed": 2.0, "speed_drop": 4.0, "decel": 3.0}
 
+# Shift benchmark (generator SHIFT_VERSION, run.py --shift; 2026-12-01, the user: show where rules beat the neural
+# models: a spurious cue whose effect differs between the training environments and flips in a test environment,
+# as Colored MNIST). R3 keeps its form; the vehicle ahead shows a cue at its brake onset (its left indicator,
+# IncatLft, for cue_s; drawn with cue_p per brake onset, before anything else); the follower's firing probability
+# depends on the cue by the environment of the video: (p if cue, p if no cue). In every environment
+# P(fire | lead brakes) = cue_p * p_cue + (1 - cue_p) * p_nocue = 0.7: the rule "lead brakes -> brake" holds the
+# same everywhere (invariant), "lead brakes & IncatLft -> brake" holds at 0.95 / 0.85 in A / B and at 0.45 in flip.
+# Spontaneous lead brakes (vehicles ahead of the ego in its lane slow down for a moment) give the ego enough R3
+# instances; the same in every environment.
+R3_SHIFT = {"cue_p": 0.5, "cue_signal": SIG_LEFT, "cue_s": 2.0,
+            "envs": {"A": (0.95, 0.45), "B": (0.85, 0.55), "flip": (0.45, 0.95)},
+            "lead_brake_rate_per_s": 0.08, "lead_brake_max_m": 40.0, "lead_brake_min_speed": 4.0,
+            "lead_brake_drop": 4.0, "lead_brake_decel": 3.0, "lead_brake_refractory_s": 8.0}
+SHIFT_ENVS = tuple(R3_SHIFT["envs"])
+
 GT_RULES = [
     {"id": "R1", "exact": True, "form": "other -> self",
      "head": {"agent": "self", "label": "Brake", "av_label": "AV-Brake"},
@@ -104,6 +119,23 @@ GT_RULES_GRID = [
               f"{R5['min_speed']:g} m/s (drop {R5['speed_drop']:g} m/s at {R5['decel']:g} m/s^2)"},
 ]
 
+GT_RULES_SHIFT = [
+    {"id": "R3c", "exact": True, "form": "other -> self, with a spurious cue (shift benchmark)",
+     "head": {"agent": "self", "label": "Brake", "av_label": "AV-Brake"},
+     "body": [{"agent": "self", "label": "Mov", "av_label": "AV-Mov"},
+              {"agent": "other", "class": "vehicle", "label": "Brake", "location": "VehLane",
+               "where": "ahead in the driver's lane, visible in its front camera"}],
+     "invariant_p": 0.7,
+     "spurious_cue": {"agent": "other (the braking vehicle ahead)", "label": "IncatLft",
+                      "p_cue_at_brake_onset": R3_SHIFT["cue_p"], "shown_s": R3_SHIFT["cue_s"],
+                      "p_fire_by_env (cue, no cue)": {e: list(v) for e, v in R3_SHIFT["envs"].items()}},
+     "lag_s": list(R3["lag_s"]), "classes": list(MOTOR),
+     "notes": "replaces R3's p = 1; train / val / test_iid videos come from A and B, test_flip from flip "
+              "(meta/envs.json, meta/shift_split_iid.json, meta/shift_split_flip.json); spontaneous lead brakes "
+              f"at {R3_SHIFT['lead_brake_rate_per_s']:g}/s on vehicles <= {R3_SHIFT['lead_brake_max_m']:g} m ahead "
+              "of the ego in its lane"},
+]
+
 NATURAL_RULES = [
     {"id": "N1", "exact": False, "form": "other -> self",
      "text": "<vehicle>:MovAway in VehLane (the vehicle ahead starts) while AV-Stop -> AV-Mov (queue discharge)"},
@@ -146,11 +178,19 @@ def is_mov(v):
 
 
 class RuleEngine:
-    def __init__(self, traci, rng, extra_rules=()):
-        """extra_rules: rules beyond R1-R3, e.g. ("R5",) on grids (R4 lives in the routes)."""
+    def __init__(self, traci, rng, extra_rules=(), env=None):
+        """extra_rules: rules beyond R1-R3, e.g. ("R5",) on grids (R4 lives in the routes). env: the shift
+        benchmark's environment of the video (R3_SHIFT["envs"]), None otherwise."""
         self.traci = traci
         self.rng = rng
         self.extra = set(extra_rules)
+        if env is not None and env not in R3_SHIFT["envs"]:
+            raise ValueError(f"shift environment {env!r}, known: {SHIFT_ENVS}")
+        self.env = env
+        self.cue = {}                   # (vehicle, brake episode) -> its cue was shown (shift)
+        self.cue_until = {}             # vehicle -> time its cue goes off (shift)
+        self.lead_brake_last = {}       # vehicle -> time of its last spontaneous brake (shift)
+        self.lead_brakes = 0            # spontaneous lead brakes started (shift)
         self.r5_mem = {}                # pedestrian -> what the ego saw of it at its next junction
         self.log = []                   # every trigger
         self.pending = []               # log entries of fired, not yet executed triggers (R1, R3)
@@ -166,9 +206,13 @@ class RuleEngine:
     def step(self, t, world):
         crossing_new = self._crossings(world)
         brake_new = self._brake_onsets(world)
+        if self.env is not None:
+            self._cues(t, world, brake_new)
         self._triggers(t, world, crossing_new, brake_new)
         self._execute(t, world)
         ego = world["veh"].get("ego")
+        if self.env is not None and ego:
+            self._lead_brakes(t, world, ego)
         seen = observe.visible(observe.Camera(ego), observe.scene_agents(world, "ego")) if ego else {}
         ahead = {vid for vid in seen if vid in world["veh"]
                  and abs((world["veh"][vid]["angle"] - ego["angle"] + 180.0) % 360.0 - 180.0) < 45.0}
@@ -237,7 +281,12 @@ class RuleEngine:
                 rule = key[0]
                 spec = R1 if rule == "R1" else R3
                 entry = {"rule": rule, "agent": vid, "body_agent": body, "t_body": t, "fired": False}
-                if self.rng.random() < spec["p"]:
+                p = spec["p"]
+                if rule == "R3" and self.env is not None:       # shift: the firing depends on the lead's cue
+                    cue = self.cue.get((body, key[3]), False)
+                    p = R3_SHIFT["envs"][self.env][0 if cue else 1]
+                    entry.update(cue=cue, env=self.env, p=p)
+                if self.rng.random() < p:
                     lag = self.rng.uniform(*spec["lag_s"])
                     entry.update(fired=True, lag=round(lag, 2), t_fire=round(t + lag, 1))
                     self.pending.append(entry)
@@ -253,6 +302,43 @@ class RuleEngine:
             if entry["executed"]:
                 target = max(v["speed"] - spec["speed_drop"], 0.0)
                 self.traci.vehicle.slowDown(entry["agent"], target, max(0.5, (v["speed"] - target) / spec["decel"]))
+
+    # -------------- shift benchmark: the cue of R3 and spontaneous lead brakes --------------
+    def _cues(self, t, world, brake_new):
+        """At a brake onset the vehicle shows the cue (IncatLft) with cue_p, for cue_s; not the ego (its own
+        indicator would come with its own head) nor a vehicle whose signals R2 holds (hazard lights)."""
+        tv = self.traci.vehicle
+        for vid in sorted(brake_new):
+            if vid == "ego" or vid in self.events_r2:
+                continue
+            cue = self.rng.random() < R3_SHIFT["cue_p"]
+            self.cue[(vid, self.brake_episode[vid])] = cue
+            if cue:
+                tv.setSignals(vid, R3_SHIFT["cue_signal"])
+                self.cue_until[vid] = t + R3_SHIFT["cue_s"]
+        for vid, until in list(self.cue_until.items()):
+            if vid not in world["veh"]:
+                del self.cue_until[vid]
+            elif t + 1e-6 >= until:
+                if vid not in self.events_r2:
+                    tv.setSignals(vid, -1)                  # back to SUMO's own indicators
+                del self.cue_until[vid]
+
+    def _lead_brakes(self, t, world, ego):
+        """Vehicles ahead of the ego in its lane (<= lead_brake_max_m) brake for a moment at a rate: the bodies
+        of R3 for the ego (its cue is drawn at the brake onset, `_cues`)."""
+        s = R3_SHIFT
+        for vid, v in world["veh"].items():
+            if (vid == "ego" or vid in self.events_r2 or v["cls"] not in MOTOR or v["lane"] != ego["lane"]
+                    or not 0 < v["lane_pos"] - ego["lane_pos"] <= s["lead_brake_max_m"]
+                    or v["speed"] < s["lead_brake_min_speed"]
+                    or t - self.lead_brake_last.get(vid, -1e9) < s["lead_brake_refractory_s"]):
+                continue
+            if self.rng.random() < s["lead_brake_rate_per_s"] * world["dt"]:
+                self.lead_brake_last[vid] = t
+                target = max(v["speed"] - s["lead_brake_drop"], 0.0)
+                self.traci.vehicle.slowDown(vid, target, max(0.5, (v["speed"] - target) / s["lead_brake_decel"]))
+                self.lead_brakes += 1           # not in the rule log: a body source, not a rule
 
     # -------------- R5': a pedestrian the ego saw at the junction ahead --------------
     def _r5(self, t, world, ego, seen):

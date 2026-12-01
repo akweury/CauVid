@@ -152,7 +152,12 @@ def _r5(lf, mov, brake, stats):
             stats["R5"]["control_hits"] += f in onset
 
 
-def check_video(lf, first, stats):
+CUE_WINDOW = (-2, 10)       # frames around a lead's Brake onset in which its IncatLft counts as the shift cue
+                            # (the engine's brake onset lags the centred label onset; the cue starts a step later)
+
+
+def check_video(lf, first, stats, cue_stats=None):
+    """cue_stats (the shift benchmark): R3's events split by the lead's cue, keys "R3+cue" / "R3-cue"."""
     win = {r: TESTS[r][1] for r in TESTS}
     ego = lf["ego"]
     mov, stop = set(ego.get("AV-Mov", [])), set(ego.get("AV-Stop", []))
@@ -194,9 +199,14 @@ def check_video(lf, first, stats):
             _event(stats, "R2", _hit(brake, e, win["R2"]))
         _control(stats, "R2", sorted(set(per.get("MovAway", [])) | set(per.get("MovTow", []))), brake)
         # R3: the vehicle ahead in VehLane starts braking while the ego is AV-Mov
+        incat = set(per.get("IncatLft", []))
         for t in brake:
             if t in vehlane and t in mov:
-                _event(stats, "R3", _hit(av["AV-Brake"], t, win["R3"]))
+                hit = _hit(av["AV-Brake"], t, win["R3"])
+                _event(stats, "R3", hit)
+                if cue_stats is not None:
+                    cue = any(f in incat for f in range(t + CUE_WINDOW[0], t + CUE_WINDOW[1] + 1))
+                    _event(cue_stats, "R3+cue" if cue else "R3-cue", hit)
         # N1: the vehicle ahead in VehLane starts while the ego stands
         for t in onsets(per.get("MovAway", []), first[uid]):
             if t in vehlane and t in stop:
@@ -223,15 +233,23 @@ def check(dataset):
     log = defaultdict(Counter)
     lags = defaultdict(list)                    # s from the body's onset to the head
     hidden = defaultdict(list)                  # R5': s the pedestrian was out of view at the brake
+    env_file = dataset / "meta" / "envs.json"
+    env_of = json.loads(env_file.read_text()) if env_file.exists() else {}     # shift benchmark
+    cue_stats = defaultdict(lambda: defaultdict(Counter))                       # env -> "R3+cue"/"R3-cue"
+    log_cue = defaultdict(Counter)                                              # env/cue -> fired triggers (log)
     for gt in sorted((dataset / "gt").glob("*_gt.json")):
         vid = gt.name[:-len("_gt.json")]
         lf, first = label_frames(json.loads(gt.read_text())["data"], labels)
-        check_video(lf, first, stats)
+        check_video(lf, first, stats, cue_stats[env_of[vid]] if vid in env_of else None)
         av_brake = onsets(lf["ego"].get("AV-Brake", []), 1)
         # the rule log: where instances of the injected rules are lost
         for e in json.loads((dataset / "meta" / "firings" / f"{vid}.json").read_text()):
             c = log[e["rule"] + (":ego" if e["agent_is_ego"] else ":other")]
             c["triggers"] += 1
+            if "cue" in e:
+                k = log_cue[f"{e['env']}:{'cue' if e['cue'] else 'nocue'}"]
+                k["triggers"] += 1
+                k["fired"] += bool(e["fired"])
             c["fired"] += bool(e["fired"])
             c["executed"] += bool(e.get("executed"))
             if e.get("executed") and e["body_visible"] and e["agent_visible"]:
@@ -262,6 +280,23 @@ def check(dataset):
                               f"share_hidden_over_{MEMORY_S:g}s": round(sum(x >= MEMORY_S for x in v) / len(v), 2),
                               "p90": round(sorted(v)[min(len(v) - 1, int(0.9 * len(v)))], 1)}
                           for r, v in sorted(hidden.items()) if v}
+    if env_of:
+        # shift benchmark: per environment, P(AV-Brake in R3's window | lead brakes) with and without the cue
+        # (labels) and the firing share of the rule log (all drivers); the invariant rule's p is the same in
+        # every environment, the cue's effect flips in "flip"
+        control = report["R3"]["p_head_control"] or None
+        report["shift"] = {}
+        for env, cs in sorted(cue_stats.items()):
+            row = {}
+            for k in ("R3+cue", "R3-cue"):
+                p = cs[k]["hits"] / max(1, cs[k]["events"])
+                row[k] = {"events": cs[k]["events"], "p": round(p, 3), "lift": round(p / control, 2) if control else None}
+            n = cs["R3+cue"]["events"] + cs["R3-cue"]["events"]
+            row["R3"] = {"events": n, "p": round((cs["R3+cue"]["hits"] + cs["R3-cue"]["hits"]) / max(1, n), 3)}
+            row["cue_share"] = round(cs["R3+cue"]["events"] / max(1, n), 3)
+            row["log_fired_share"] = {c: round(log_cue[f"{env}:{c}"]["fired"] / max(1, log_cue[f"{env}:{c}"]["triggers"]), 3)
+                                      for c in ("cue", "nocue")}
+            report["shift"][env] = row
     (dataset / "meta" / "rule_check.json").write_text(json.dumps(report, indent=1))
     return report
 
@@ -282,6 +317,14 @@ def print_report(report):
     for r, x in report.get("hidden_s", {}).items():
         print(f"  hidden {r}: pedestrian out of view at the brake {x['share_hidden']:.0%}, for >= {MEMORY_S:g} s "
               f"{x[f'share_hidden_over_{MEMORY_S:g}s']:.0%} (memory needed), p90 {x['p90']} s (n {x['n']})")
+    if report.get("shift"):
+        print("[Shift] R3 per environment, labels: P(AV-Brake | lead brakes) with / without its IncatLft cue "
+              "(should: R3 the same everywhere, the cue gap flips in flip); log: fired share of the triggers")
+        for env, x in report["shift"].items():
+            print(f"  {env:5s} R3 p {x['R3']['p']:.2f} ({x['R3']['events']})  +cue p {x['R3+cue']['p']:.2f} "
+                  f"({x['R3+cue']['events']})  -cue p {x['R3-cue']['p']:.2f} ({x['R3-cue']['events']})  cue share "
+                  f"{x['cue_share']:.2f}  log fired cue {x['log_fired_share']['cue']:.2f} / no cue "
+                  f"{x['log_fired_share']['nocue']:.2f}")
 
 
 def main():

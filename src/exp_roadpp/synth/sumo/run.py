@@ -37,6 +37,14 @@ exactly), labelled from the same world states, each in its long video's split: t
     ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_long_v3 --layout grid --maps 40 --workers 16
     ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_long_v3_20s --cut_from sumo_long_v3 --workers 16
 
+Shift benchmark (--shift, generator SHIFT_VERSION; `rules.R3_SHIFT`): R3 with a spurious cue (the lead's IncatLft)
+whose effect differs between the environments A and B and flips in "flip"; every video draws its environment
+(`shift_env`, independent of its map); meta/envs.json, meta/shift_split_iid.json (train / val / test from A and B)
+and meta/shift_split_flip.json (the same train / val, test = the flip videos) for the exps sumo_shift_v1 and
+sumo_shift_v1_flip:
+
+    ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_shift_v1 --shift --maps 40 --num 8000 --workers 16
+
 Server: ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_maps_v7 --maps 40 --workers 16
 Then the pipeline, if the rule check at the end says ok: ./run_roadpp_docker.sh --gpu N -- --exp sumo_maps_v7
 (stratified split over all maps) and --exp sumo_maps_v7_unseen (test on unseen maps)."""
@@ -66,6 +74,20 @@ VERSION = "sumo_v8"             # v2: R1 on the driver's camera view; v3: p = 1,
                                 #     so it holds the wait at a red light and the change to green
                                 # v8: clip modes mixed per video (depart, junction, random); videos are sampled
                                 #     until every target event has enough instances (--targets)
+SHIFT_VERSION = "sumo_shift_v1"     # --shift: sumo_v8 + R3 with a spurious cue by environment (`rules.R3_SHIFT`)
+SHIFT_SHARES = {"flip": 0.1, "A": 0.45, "B": 0.45}  # environments of the videos (flip: only the flip test)
+SHIFT_FRACTIONS = (0.7, 0.15, 0.15)  # train / val / test of the A and B videos, per environment (val >= flip test)
+DEFAULT_SHIFT_TARGETS = "R3:A=1500,R3:B=1500,R3:flip=400"
+
+
+def shift_env(seed, i):
+    """The environment of video i (shift benchmark): drawn per video, so it does not follow the map (i % maps)."""
+    r, acc = random.Random(seed * 104_729 + i * 31 + 7).random(), 0.0
+    for env, share in SHIFT_SHARES.items():
+        acc += share
+        if r < acc:
+            return env
+    return env
 
 
 def _clip_firings(log, frames, num_frames, visible):
@@ -98,7 +120,7 @@ def _onsets(video, labels_json):
 
 
 def generate_one(job):
-    i, out, net_file, spec, map_id, labels_json, seed, clip_mode, clip_frames = job
+    i, out, net_file, spec, map_id, labels_json, seed, clip_mode, clip_frames, env = job
     vid = f"sumo_{i:05d}"
     gt_file = out / "gt" / f"{vid}_gt.json"
     result_file = out / "meta" / "results" / f"{vid}.json"
@@ -113,15 +135,18 @@ def generate_one(job):
     except RuntimeError as e:                               # grids: no ego route inside the grid
         return {"vid": vid, "status": "no_route", "error": str(e)}
     extra = ("R5",) if scenario.is_grid(spec) else ()
-    sim = simulate.simulate(net_file, route_file, seed, rng, info["ego_depart"], clip_mode, clip_frames, extra)
+    sim = simulate.simulate(net_file, route_file, seed, rng, info["ego_depart"], clip_mode, clip_frames, extra,
+                            env=env)
     frames = sim["frames"]
     num_frames = min(clip_frames, len(frames))
     long_clip = clip_frames > simulate.CLIP_FRAMES
     if num_frames < (clip_frames if long_clip else MIN_FRAMES):    # long clips: the full length or dropped
-        return {"vid": vid, "status": "short", "frames": num_frames, "clip": sim["clip"]}
-    return _write_video(out, vid, frames, num_frames, sim["firings"], labels_json,
-                        {"seed": seed, "map": map_id, "ego_route": info["ego_route"],
-                         "ego_turns": info.get("ego_turns"), "clip": sim["clip"]})
+        return {"vid": vid, "status": "short", "frames": num_frames, "clip": sim["clip"], "env": env}
+    meta = {"seed": seed, "map": map_id, "ego_route": info["ego_route"], "ego_turns": info.get("ego_turns"),
+            "clip": sim["clip"]}
+    if env is not None:
+        meta.update(env=env, lead_brakes=sim["lead_brakes"])
+    return _write_video(out, vid, frames, num_frames, sim["firings"], labels_json, meta)
 
 
 def _write_video(out, vid, frames, num_frames, log, labels_json, extra):
@@ -140,6 +165,8 @@ def _write_video(out, vid, frames, num_frames, log, labels_json, extra):
     r5 = [f for f in firings if f["rule"] == "R5" and f.get("executed") and f["body_visible"] and f["agent_visible"]]
     events["R5:executed"] = len(r5)
     events["R5:hidden3s"] = sum(1 for f in r5 if f.get("hidden_s", 0.0) >= MEMORY_S)
+    if extra.get("env"):                        # shift: R3 instances per environment, for --targets "R3:flip"
+        events[f"R3:{extra['env']}"] = events["R3"]
     result = {"vid": vid, "status": "ok", **extra, "frames": num_frames, "agents_per_frame": round(agents_per_frame, 2),
               "events": events,
               "onsets": dict(_onsets(video, labels_json)),
@@ -262,6 +289,8 @@ def _write_generation(gen_file, args, targets, results, stop, version=VERSION):
                                         "block_m": scenario.BLOCK_M, "fringe_m": scenario.FRINGE_M,
                                         "controls": scenario.GRID_CONTROLS, "turn_weights": scenario.TURN_WEIGHTS,
                                         "traffic": traffic.GRID_DEFAULTS} if args.layout == "grid" else None,
+                        "shift": {"R3_SHIFT": rules.R3_SHIFT, "shares": SHIFT_SHARES, "fractions": SHIFT_FRACTIONS}
+                        if getattr(args, "shift", False) else None,
                         "clip_modes": simulate.CLIP_MODES, "post_junction_s": simulate.POST_JUNCTION_S,
                         "sampling": {"batch": args.batch, "min_share": MIN_SHARE, "min_rate_videos": MIN_RATE_VIDEOS}},
            "summary": report, "videos": sorted(results, key=lambda r: r["vid"])}
@@ -305,6 +334,33 @@ def _write_video_split(out, vids, seed, fractions=(0.7, 0.15, 0.15)):
     (out / "meta" / "video_split.json").write_text(json.dumps({"splits": splits}, indent=1))
     print("[SUMO] video split: " + ", ".join(f"{sp} {len(v)}" for sp, v in splits.items()))
     return splits
+
+
+def _write_shift_splits(out, env_of, seed):
+    """Shift benchmark: meta/envs.json {vid: env} and two split files with the same train / val (the A and B
+    videos, SHIFT_FRACTIONS per environment): meta/shift_split_iid.json (test: held-out A and B videos) and
+    meta/shift_split_flip.json (test: the flip videos). The exps sumo_shift_v1 / sumo_shift_v1_flip read them
+    ("split_from"); a model trained on one is trained on the same videos as on the other."""
+    env_of = {v: e for v, e in sorted(env_of.items()) if (out / "gt" / f"{v}_gt.json").exists()}
+    (out / "meta" / "envs.json").write_text(json.dumps(env_of, indent=1))
+    splits = {"train": [], "val": [], "test": []}
+    for env in ("A", "B"):
+        vids = [v for v, e in env_of.items() if e == env]
+        random.Random(seed * 7_919 + (1 if env == "A" else 2)).shuffle(vids)
+        n_val = n_test = round(len(vids) * SHIFT_FRACTIONS[1])
+        splits["val"] += vids[:n_val]
+        splits["test"] += vids[n_val:n_val + n_test]
+        splits["train"] += vids[n_val + n_test:]
+    splits = {sp: sorted(vs) for sp, vs in splits.items()}
+    flip = sorted(v for v, e in env_of.items() if e == "flip")
+    for name, test in (("iid", splits["test"]), ("flip", flip)):
+        (out / "meta" / f"shift_split_{name}.json").write_text(json.dumps(
+            {"splits": {"train": splits["train"], "val": splits["val"], "test": test},
+             "envs": {sp: dict(Counter(env_of[v] for v in vs)) for sp, vs in
+                      (("train", splits["train"]), ("val", splits["val"]), ("test", test))}}, indent=1))
+    print(f"[SUMO] shift split: train {len(splits['train'])}, val {len(splits['val'])}, test iid "
+          f"{len(splits['test'])}, test flip {len(flip)}" + ("" if len(splits["val"]) >= len(flip) else
+                                                           " (val < flip test: step07 wants val >= test)"))
 
 
 # --- the paired short dataset: every long video cut into overlapping short clips ---
@@ -398,6 +454,9 @@ def main():
                         help="also a target of this many onsets for every head seen so far (2026-11-25: every head "
                              "needs >= 100 evaluation onsets; the eval videos are ~22%% of all); stops at --num at "
                              "the latest, as heads that hardly ever happen never reach it")
+    parser.add_argument("--shift", action="store_true",
+                        help=f"shift benchmark ({SHIFT_VERSION}): R3 with a spurious cue by environment "
+                             f"(rules.R3_SHIFT); default targets {DEFAULT_SHIFT_TARGETS}")
     parser.add_argument("--batch", type=int, default=BATCH, help="simulations per sampling round")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=8)
@@ -415,9 +474,11 @@ def main():
     grid = args.layout == "grid"
     if grid and not args.maps:
         raise SystemExit("--layout grid needs --maps K (random grids)")
+    if args.shift and grid:
+        raise SystemExit("--shift is for the junction layout (20 s clips)")
     if args.targets is None:
-        args.targets = DEFAULT_GRID_TARGETS if grid else DEFAULT_TARGETS
-    version = GRID_VERSION if grid else VERSION
+        args.targets = DEFAULT_GRID_TARGETS if grid else DEFAULT_SHIFT_TARGETS if args.shift else DEFAULT_TARGETS
+    version = GRID_VERSION if grid else SHIFT_VERSION if args.shift else VERSION
     clip_frames = _clip_frames(args)
     modes = ("depart",) if grid else simulate.CLIP_MODES          # long clips start at the departure
     if args.split_only:
@@ -433,7 +494,8 @@ def main():
         shutil.copy(label_src, out / "gt" / "label.json")
     labels_json = json.loads((out / "gt" / "label.json").read_text())
     (out / "meta" / "gt_rules.json").write_text(json.dumps(
-        {"version": version, "rules": rules.GT_RULES + (rules.GT_RULES_GRID if grid else []),
+        {"version": version, "rules": rules.GT_RULES + (rules.GT_RULES_GRID if grid else [])
+                                      + (rules.GT_RULES_SHIFT if args.shift else []),
          "natural_rules": rules.NATURAL_RULES}, indent=2))
     targets = parse_targets(args.targets)
     for key in ("person_rate", "vehicle_rate"):
@@ -456,10 +518,12 @@ def main():
 
     def job(i, mode):
         seed = args.seed * 1_000_003 + i
+        env = shift_env(args.seed, i) if args.shift else None
         if args.maps:
             m = f"map_{i % args.maps:03d}"
-            return (i, out, out / "sumo" / maps[m]["net"], maps[m]["spec"], m, labels_json, seed, mode, clip_frames)
-        return (i, out, net_file, None, None, labels_json, seed, mode, clip_frames)
+            return (i, out, out / "sumo" / maps[m]["net"], maps[m]["spec"], m, labels_json, seed, mode, clip_frames,
+                    env)
+        return (i, out, net_file, None, None, labels_json, seed, mode, clip_frames, env)
 
     gen_file = out / "meta" / "generation.json"
     earlier = _earlier_results(out)
@@ -512,6 +576,8 @@ def main():
         _write_map_split(out, maps, assign)
     if grid:
         _write_video_split(out, [r["vid"] for r in results if r["status"] == "ok"], args.seed)
+    if args.shift:
+        _write_shift_splits(out, {f"sumo_{k:05d}": shift_env(args.seed, k) for k in range(i)}, args.seed)
     print(json.dumps(report, indent=1, default=list))
     print(f"[SUMO] done: {gen_file}")
     check_rules.print_report(check_rules.check(out))
