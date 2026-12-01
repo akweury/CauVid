@@ -13,7 +13,9 @@ Inputs, causal (only the frame t and the second before it, so the model can serv
            ImageNet) embedding, reduced by PCA (fitted on the training folds)
   box      the box's centre x / bottom y / log height change over the last second (per s), its centre x, bottom y
   labels   the agent's labels at t (`arm_label.LABELS`), the run kind (pre / post: has it been in the junction)
-Feature sets compared: box + labels / pixels / all. Logistic regression (balanced classes). Scored by 5-fold
+  neighbours the other vehicles at t (`neighbour_inputs`): label shares near it and in its column (about its
+           lane), the largest column neighbour's labels (2026-12-01, the user: neighbours / the same direction help)
+Feature sets compared: box + labels / pixels / box + labels + neighbours / all / all + neighbours. Logistic regression (balanced classes). Scored by 5-fold
 cross-validation grouped by video, on the human-labelled runs only (the pseudo labels train only): per frame, per run
 (the mean probability of its frames), and the arm from the direction (own / opp, as the human arm), beside the SUMO
 labeler on the same runs. The model of all the data is saved (rule_lab/dir_model.pkl) for a predicate later.
@@ -55,6 +57,43 @@ def frame_inputs(t, i):
     box = [mot[0], mot[1], mot[2], cx[i], b[i, 3], mot[3]]
     labs = [float(x in t["labs"][i]) for x in al.LABELS]
     return box, labs
+
+
+# (2026-12-01, the user: the neighbours, the vehicles with the same direction help) the other vehicles of the frame
+NB_LABELS = ("MovAway", "MovTow", "VehLane", "OutgoLane", "IncomLane", "XingFmLft", "XingFmRht", "Stop")
+NB_SCALE = 0.1                # image units: the weight of a neighbour exp(-distance / NB_SCALE)
+
+
+def neighbour_inputs(tracks, uid, k):
+    """Features of the other vehicles at GT frame k (only that frame): the label shares of the neighbours weighted by
+    their distance in the image, of the "column" ones (the box overlapping the target's horizontally: about the same
+    lane), the labels of the largest column one, the number of vehicles."""
+    me = tracks[uid]
+    i = int(np.searchsorted(me["frames"], k))
+    bt = me["box"][i]
+    ct, yt = (bt[0] + bt[2]) / 2, bt[3]
+    w_sum, near, col, n_col, big, big_h, n = 0.0, np.zeros(len(NB_LABELS)), np.zeros(len(NB_LABELS)), 0, None, 0.0, 0
+    for u, t in tracks.items():
+        if u == uid:
+            continue
+        j = int(np.searchsorted(t["frames"], k))
+        if j >= len(t["frames"]) or t["frames"][j] != k:
+            continue
+        b, labs = t["box"][j], t["labs"][j]
+        v = np.array([float(x in labs) for x in NB_LABELS])
+        n += 1
+        w = np.exp(-(abs((b[0] + b[2]) / 2 - ct) + abs(b[3] - yt)) / NB_SCALE)
+        w_sum += w
+        near += w * v
+        if min(b[2], bt[2]) > max(b[0], bt[0]):               # horizontal overlap: the same column
+            n_col += 1
+            col += v
+            if b[3] - b[1] > big_h:
+                big, big_h = v, b[3] - b[1]
+    near = near / w_sum if w_sum > 0 else near
+    col = col / n_col if n_col else col
+    big = big if big is not None else np.zeros(len(NB_LABELS))
+    return list(near) + list(col) + list(big) + [float(n_col > 0), float(big_h > bt[3] - bt[1]), min(n, 30) / 30]
 
 
 def crops(video, wanted, margin, size=224):
@@ -117,6 +156,7 @@ def load_runs(dataset, human_file, n_videos, labeler, pseudo_p):
     for vid in tqdm(videos, desc="runs"):
         data = json.loads((dataset / "gt" / f"{vid}_gt.json").read_text())["data"]
         runs = al.video_runs(data, labels, ("pre", "post"))
+        everyone = al.tracks(data, labels)[0]                  # every vehicle of the video (neighbours)
         feats = np.array([r[4] for r in runs]) if runs else np.zeros((0, len(al.FEATURES)))
         P = labeler.predict_proba(feats) if len(runs) else np.zeros((0, 4))
         for (uid, kind, idx, t, _f), p in zip(runs, P):
@@ -125,10 +165,10 @@ def load_runs(dataset, human_file, n_videos, labeler, pseudo_p):
             h = next((r for r in by_vid.get(vid, []) if r["tube_uid"] == uid and r["frames"] == fr), None)
             if h is not None:
                 if h["direction"] in DIRS:
-                    out.append({"video": vid, "uid": uid, "kind": kind, "idx": idx, "t": t, "dir": h["direction"],
+                    out.append({"video": vid, "uid": uid, "kind": kind, "idx": idx, "t": t, "all": everyone, "dir": h["direction"],
                                 "human": True, "arm": h["arm"], "pred": pred, "prob": float(p.max())})
             elif (vid, uid, fr) not in hkey and p.max() >= pseudo_p and pred in ("own", "opp"):
-                out.append({"video": vid, "uid": uid, "kind": kind, "idx": idx, "t": t,
+                out.append({"video": vid, "uid": uid, "kind": kind, "idx": idx, "t": t, "all": everyone,
                             "dir": TO_DIR[(kind, pred)], "human": False, "arm": pred, "pred": pred,
                             "prob": float(p.max())})
     return out
@@ -166,7 +206,9 @@ def main():
             i = int(r["idx"][p])
             box, labs = frame_inputs(r["t"], i)
             labs += [float(r["kind"] == "pre"), float(r["kind"] == "post")]
-            samples.append((ri, int(r["t"]["frames"][i]), tuple(float(x) for x in r["t"]["box"][i]), box, labs))
+            k = int(r["t"]["frames"][i])
+            samples.append((ri, k, tuple(float(x) for x in r["t"]["box"][i]), box, labs,
+                            neighbour_inputs(r["all"], r["uid"], k)))
     embed = embedder(getattr(args, "device", None) or ("cuda" if torch.cuda.is_available() else "cpu"))
     by_vid = defaultdict(list)
     for s in samples:
@@ -179,6 +221,7 @@ def main():
     E = embed([crop[(runs[s[0]]["video"], s[1], s[2])] for s in tqdm(keep, desc="embed")])
     B = np.array([s[3] for s in keep])
     L = np.array([s[4] for s in keep])
+    N = np.array([s[5] for s in keep])
     y = np.array([DIRS.index(runs[s[0]]["dir"]) for s in keep])
     run_of = np.array([s[0] for s in keep])
     is_h = np.array([runs[s[0]]["human"] for s in keep])
@@ -191,7 +234,8 @@ def main():
         return make_pipeline(*steps, LogisticRegression(max_iter=3000, class_weight="balanced", C=0.5))
 
     sets = {"box + labels": lambda m: np.hstack([B[m], L[m]]), "pixels": lambda m: E[m],
-            "all": lambda m: np.hstack([B[m], L[m], E[m]])}
+            "box + labels + neighbours": lambda m: np.hstack([B[m], L[m], N[m]]),
+            "all": None, "all + neighbours": None}           # all: box, labels (, neighbours), pixels by PCA
     res = {"runs": {"human": int(sum(r["human"] for r in runs)), "pseudo": int(sum(not r["human"] for r in runs))},
            "frames": len(keep), "sets": {}}
     hv = np.unique(groups[is_h])
@@ -201,10 +245,11 @@ def main():
         for tr_v, te_v in folds:
             te = is_h & np.isin(groups, hv[te_v])
             tr = ~np.isin(groups, hv[te_v])                      # human of the other folds + every pseudo label
-            if name == "all":                                     # PCA on the pixels inside the pipeline: per block
+            if name.startswith("all"):                            # the pixels by PCA (fitted on the training part)
                 pca = PCA(n_components=args.dm_pca, random_state=0).fit(E[tr])
-                Xtr = np.hstack([B[tr], L[tr], pca.transform(E[tr])])
-                Xte = np.hstack([B[te], L[te], pca.transform(E[te])])
+                nb = name.endswith("neighbours")
+                Xtr = np.hstack([B[tr], L[tr]] + ([N[tr]] if nb else []) + [pca.transform(E[tr])])
+                Xte = np.hstack([B[te], L[te]] + ([N[te]] if nb else []) + [pca.transform(E[te])])
                 clf = make("box").fit(Xtr, y[tr])
                 prob[te] = clf.predict_proba(Xte)
             else:
@@ -234,10 +279,11 @@ def main():
 
     # the model of all the data (the "all" set), for a predicate later
     pca = PCA(n_components=args.dm_pca, random_state=0).fit(E)
-    final = make("box").fit(np.hstack([B, L, pca.transform(E)]), y)
+    final = make("box").fit(np.hstack([B, L, N, pca.transform(E)]), y)          # "all + neighbours"
     out = args.output_dir / "rule_lab"
     with open(out / "dir_model.pkl", "wb") as fh:
         pickle.dump({"pca": pca, "clf": final, "dirs": DIRS, "box_feats": BOX_FEATS, "labels": list(al.LABELS),
+                     "inputs": "box, labels + kind, neighbours (neighbour_inputs), pixels (PCA)",
                      "margin": args.dm_margin, "past": PAST}, fh)
 
     md = ["# Direction of a vehicle from its current and past frames (roadpp, human labels)", "",
