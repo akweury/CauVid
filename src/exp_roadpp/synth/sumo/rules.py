@@ -224,6 +224,8 @@ class RuleEngine:
         ego = world["veh"].get("ego")
         if self.env is not None and ego:
             self._lead_brakes(t, world, ego)
+        if self.env is not None and not R3_SHIFT["natural_indicators"]:
+            self._record_signals(world)
         seen = observe.visible(observe.Camera(ego), observe.scene_agents(world, "ego")) if ego else {}
         ahead = {vid for vid in seen if vid in world["veh"]
                  and abs((world["veh"][vid]["angle"] - ego["angle"] + 180.0) % 360.0 - 180.0) < 45.0}
@@ -330,6 +332,14 @@ class RuleEngine:
                     if vid not in self.events_r2 and vid not in self.cue_until:
                         tv.setSignals(vid, 0)
 
+    def _record_signals(self, world):
+        """v3: the recorded signals of the other vehicles (what the labels read) are the engine's own state:
+        hazard lights while R2 holds them, the cue while it is shown, else none. (v2: setSignals(0) did not keep
+        SUMO's own indicators out of the recorded state, the label cue disagreed with the log in ~25%.)"""
+        for vid, v in world["veh"].items():
+            if vid != "ego":
+                v["signals"] = (SIG_EMERGENCY if vid in self.events_r2 else
+                                R3_SHIFT["cue_signal"] if vid in self.cue_until else 0)
 
     def _cues(self, t, world, brake_new):
         """At a brake onset the vehicle shows the cue (IncatLft) with cue_p, for cue_s; not the ego (its own
@@ -343,6 +353,9 @@ class RuleEngine:
             if cue:
                 tv.setSignals(vid, R3_SHIFT["cue_signal"])
                 self.cue_until[vid] = t + R3_SHIFT["cue_s"]
+            elif vid in self.cue_until:                     # v3: a new onset without a cue ends the earlier one
+                tv.setSignals(vid, self._signals_off)
+                del self.cue_until[vid]
         for vid, until in list(self.cue_until.items()):
             if vid not in world["veh"]:
                 del self.cue_until[vid]
