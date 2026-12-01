@@ -168,6 +168,7 @@ class VideoTokens:
         self.T = X.shape[0]
         agent_ids = step05.video_agent_ids(video_atoms)
         self.vb, classes, self.has = step05._agent_boxes(boxes, vid, video_atoms, X)
+        self.classes = classes
         self.X = align_atoms(X, atom_idx)                                    # (T, N, model atoms)
         self.ego_n = agent_ids.get(None)
         self.sumo_id = {n: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, n in agent_ids.items()}
@@ -326,12 +327,54 @@ def frame_labels(vt, toks, world, t, ego_arm, angles, entries=None, lanes=None):
     return labels
 
 
-def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step, lanes=None):
+# (2026-12-01, the user: a neural baseline of Car:Jun to compare the rules with, trained on SUMO, run on roadpp) the
+# task "jun" (--af_task jun): one head, jun_ev, will the vehicle enter the junction later in the video, as
+# hand_rules --hr_eventual True --hr_sim False counts it: 1 a Jun label onset after t, 0 in view to the video's end
+# without one, unknown if it leaves the view first or t is in the last END_SKIP frames (hand_rules: no predictions
+# there) or it is in the junction at t. From the label atoms only: the same target on roadpp.
+HEADS_JUN = {"jun_ev": ("no", "yes")}
+JUN_MODEL = "arm_former_jun_{}.pt"          # in rule_lab, the variant (token / scene)
+END_SKIP = 50
+
+
+def jun_targets(vt, jun_idx):
+    """(T, N) long `HEADS_JUN` targets of the vehicles of vt (jun_idx: the Jun label atoms, in vt.X's order)."""
+    T, N = vt.X.shape[:2]
+    J = vt.X[:, :, jun_idx].any(dim=2) if jun_idx else torch.zeros((T, N), dtype=torch.bool)
+    onset = J.clone()
+    onset[1:] &= ~J[:-1]
+    onset[0] = False
+    later = torch.cat([onset.flip(0).cumsum(0).flip(0)[1:], torch.zeros((1, N), dtype=torch.long)]) > 0   # f > t
+    any_box = torch.nonzero(vt.has.any(dim=1)).flatten()
+    last = int(any_box[-1]) if len(any_box) else T - 1
+    to_end = vt.has[last]                                                # in view at the video's last frame
+    y = torch.full((T, N), IGNORE, dtype=torch.long)
+    y = torch.where(later, torch.tensor(1), torch.where(to_end[None, :], torch.tensor(0), y))
+    y[J] = IGNORE
+    y[max(last - END_SKIP + 1, 0):] = IGNORE
+    veh = torch.tensor([c not in ("Ped", "TL", "OthTL", None) for c in vt.classes], dtype=torch.bool)
+    y[:, ~veh] = IGNORE
+    if vt.ego_n is not None:
+        y[:, vt.ego_n] = IGNORE
+    return y
+
+
+def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step, lanes=None, jun_idx=None):
     """[(features (n, D) half, labels (n, len(HEADS)) long, traffic light in view)] of the frames every step of one
-    video."""
+    video; jun_idx given: the task "jun" (labels (n, 1), `jun_targets`, every frame with a target, no world needed)."""
     vt = VideoTokens(vid, video_atoms, boxes, num_atoms)
     if vt.T < 2:
         return []
+    if jun_idx is not None:
+        Y, out = jun_targets(vt, jun_idx), []
+        for t in range(step, vt.T, step):
+            if not vt.has[t].any():
+                continue
+            toks, feat = vt.frame(t)
+            labels = Y[t, torch.tensor(toks)][:, None]
+            if (labels != IGNORE).any():
+                out.append((feat.half(), labels, bool(vt.is_tl[torch.tensor(toks)].any())))
+        return out
     arms = ego_arms(world, vt.T)
     entries = entry_frames(world)
     out = []
@@ -345,14 +388,15 @@ def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step, lanes
     return out
 
 
-def load_model(model_file, device="cpu"):
-    """An ArmFormer from its saved weights (`arm_former_<variant>.pt`; the sizes read from the weights)."""
+def load_model(model_file, device="cpu", heads=None):
+    """An ArmFormer from its saved weights (`arm_former_<variant>.pt`; the sizes read from the weights; heads: the
+    head dict, default HEADS, e.g. HEADS_JUN)."""
     state = torch.load(model_file, map_location="cpu")
     dim, dim_in = state["inp.0.weight"].shape
     layers = len({k.split(".")[2] for k in state if k.startswith("enc.layers.")})
     n_out = state["out.1.weight"].shape[0]                        # older models: the first heads of HEADS only
     sizes, total = [], 0
-    for v in HEADS.values():
+    for v in (heads or HEADS).values():
         if total + len(v) > n_out:
             break
         sizes.append(len(v))
@@ -524,8 +568,10 @@ def between_symbolic(j, arm, inc, vb):
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
-    def __init__(self, dataset, model_file=None, device="cpu", atom_idx=None):
-        """atom_idx: `atom_alignment` for a model trained on another dataset (sim2real), None: the same one."""
+    def __init__(self, dataset, model_file=None, device="cpu", atom_idx=None, jun_model_file=None):
+        """atom_idx: `atom_alignment` for a model trained on another dataset (sim2real), None: the same one;
+        jun_model_file: the neural Car:Jun baseline (`JUN_MODEL`, `jun_prob_rows`)."""
+        self.jun_model = load_model(jun_model_file, device, HEADS_JUN) if jun_model_file else None
         self.dataset = Path(dataset)
         self.device = device
         self.atom_idx = atom_idx
@@ -622,6 +668,27 @@ class ArmPredictor:
                     out[h][sel[ok]] = pred[h][js[ok]]
         return out
 
+    def jun_prob_rows(self, vid, video_atoms, boxes, X, n, t):
+        """(rows,) float the jun_ev probability (`HEADS_JUN`, the model self.jun_model) of agent n[i] at frame t[i];
+        NaN unknown (no box at t)."""
+        out = torch.full((len(n),), float("nan"))
+        vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X, self.atom_idx)
+        for tt in torch.unique(t).tolist():
+            sel = torch.nonzero(t == tt).flatten()
+            if not vt.has[tt].any():
+                continue
+            toks, feat = vt.frame(tt, cap=None)
+            pos = {a: j for j, a in enumerate(toks)}
+            js = torch.tensor([pos.get(int(a), -1) for a in n[sel]])
+            ok = js >= 0
+            if not ok.any():
+                continue
+            with torch.no_grad():
+                p = self.jun_model(feat[None].to(self.device),
+                                   torch.zeros((1, len(toks)), dtype=torch.bool, device=self.device))[0]
+            out[sel[ok]] = p.softmax(-1)[:, 1].cpu()[js[ok]]
+        return out
+
     def head_truth_rows(self, vid, video_atoms, n, t, heads):
         """{head: (rows,) long} the simulator's class of each general / ego head of heads (`general_labels`,
         `ego_labels`) for agent n[i] at frame t[i] (world state t - 1); -1 where not defined."""
@@ -715,7 +782,7 @@ class ArmPredictor:
 
 
 
-def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index):
+def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index, jun_idx=None):
     af, bf = atom_dir / f"{split}_atoms_compressed.json", atom_dir / f"{split}_boxes.pt"
     if not af.exists() or not bf.exists():
         print(f"[ArmFormer] no {split} split ({af})")
@@ -727,7 +794,7 @@ def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index):
         with gzip.open(dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
             world = json.load(fh)
         samples += video_samples(vid, atoms[vid], boxes, world, map_angles(dataset, vid, index), num_atoms, step,
-                                 map_lanes(dataset, vid, index))
+                                 map_lanes(dataset, vid, index), jun_idx)
     return samples
 
 
@@ -738,7 +805,7 @@ def batches(samples, size, shuffle, gen=None):
         n = max(s[0].shape[0] for s in part)
         D = part[0][0].shape[1]
         F = torch.zeros((len(part), n, D))
-        Y = torch.full((len(part), n, len(HEADS)), IGNORE, dtype=torch.long)
+        Y = torch.full((len(part), n, part[0][1].shape[1]), IGNORE, dtype=torch.long)
         pad = torch.ones((len(part), n), dtype=torch.bool)
         for b, (f, y, _tl) in enumerate(part):
             F[b, :len(y)], Y[b, :len(y)], pad[b, :len(y)] = f.float(), y, False
@@ -770,12 +837,13 @@ def split_heads(model, logits):
     return list(torch.split(logits, model.heads_out, dim=-1))
 
 
-def evaluate(model, samples, device, size=256):
+def evaluate(model, samples, device, size=256, heads=None):
     """{"all" / "tl" / "no_tl": {acc, bal_acc, n, recall, confusion (rows: true, row shares)}} of the arm head, and
     under "heads" the same per head of the model ({head: {"all" / "tl" / "no_tl": ...}})."""
     model.eval()
-    names = list(HEADS)[:len(model.heads_out)]
-    conf = {h: {k: torch.zeros((len(HEADS[h]), len(HEADS[h])), dtype=torch.long) for k in ("all", "tl", "no_tl")}
+    HD = heads or HEADS
+    names = list(HD)[:len(model.heads_out)]
+    conf = {h: {k: torch.zeros((len(HD[h]), len(HD[h])), dtype=torch.long) for k in ("all", "tl", "no_tl")}
             for h in names}
     with torch.no_grad():
         for F, Y, pad, tl in batches(samples, size, False):
@@ -784,7 +852,7 @@ def evaluate(model, samples, device, size=256):
                 y = Y[..., hi]
                 lab = y != IGNORE
                 tok_tl = tl[:, None].expand_as(y)
-                k_ = len(HEADS[h])
+                k_ = len(HD[h])
                 for key, m in (("all", lab), ("tl", lab & tok_tl), ("no_tl", lab & ~tok_tl)):
                     conf[h][key] += torch.bincount(y[m] * k_ + pred[m], minlength=k_ ** 2).view(k_, k_)
     heads = {}
@@ -796,15 +864,15 @@ def evaluate(model, samples, device, size=256):
             present = c.sum(1) > 0
             heads[h][key] = {"n": n, "acc": round(float(c.diag().sum()) / max(n, 1), 3),
                              "bal_acc": round(float(rec[present].mean()) if present.any() else 0.0, 3),
-                             "recall": {k: round(float(r), 3) for k, r, p in zip(HEADS[h], rec, present) if p},
+                             "recall": {k: round(float(r), 3) for k, r, p in zip(HD[h], rec, present) if p},
                              "confusion": [[round(float(x), 3) for x in row / max(int(row.sum()), 1)] for row in c]}
-    return {**heads["arm"], "heads": heads}
+    return {**heads.get("arm", heads[names[0]]), "heads": heads}
 
 
-def train(samples, val, dim_in, layers, args, device):
+def train(samples, val, dim_in, layers, args, device, heads=None):
     torch.manual_seed(args.af_seed)
     gen = torch.Generator().manual_seed(args.af_seed)
-    model = ArmFormer(dim_in, args.af_dim, layers).to(device)
+    model = ArmFormer(dim_in, args.af_dim, layers, heads_out=[len(v) for v in (heads or HEADS).values()]).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.af_lr, weight_decay=0.01)
     best, best_state, log = -1.0, None, []
     for ep in range(args.af_epochs):
@@ -819,7 +887,7 @@ def train(samples, val, dim_in, layers, args, device):
             loss.backward()
             opt.step()
             tot, num = tot + float(loss), num + 1
-        evh = evaluate(model, val, device)["heads"]
+        evh = evaluate(model, val, device, heads=heads)["heads"]
         score = sum(e["all"]["bal_acc"] for e in evh.values()) / len(evh)      # mean balanced accuracy of the heads
         log.append({"epoch": ep + 1, "loss": round(tot / max(num, 1), 4), "val_mean_bal_acc": round(score, 4),
                     **{f"val_{h}_bal_acc": e["all"]["bal_acc"] for h, e in evh.items()}})
@@ -876,6 +944,9 @@ def main():
     parser.add_argument("--af_lr", type=float, default=3e-4)
     parser.add_argument("--af_batch", type=int, default=128, help="frames per batch")
     parser.add_argument("--af_seed", type=int, default=0)
+    parser.add_argument("--af_task", type=str, default="predicates", choices=("predicates", "jun"),
+                        help="predicates: the HEADS (arm_former_<variant>.pt); jun: the neural Car:Jun baseline, the "
+                             "head HEADS_JUN (arm_former_jun_<variant>.pt, the predicate model untouched)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     args.run_dir = args.output_dir / "runs" / args.run_id
@@ -886,11 +957,16 @@ def main():
     index_file = dataset / "meta" / "maps.json"
     index = json.loads(index_file.read_text()) if index_file.exists() else None
     atom_dir = args.output_dir / "step_dataset_output" / "atoms"
+    jun_idx = None
+    if args.af_task == "jun":
+        jun_idx = [i for i, a in enumerate(utils_data.load_json(cfg["unique_atoms_file"])) if a[5] == "Jun"]
     data = {}
     for sp, cap in (("train", args.af_train_videos), ("val", args.af_eval_videos), ("test", args.af_eval_videos)):
-        s = load_split(sp, atom_dir, dataset, num_atoms, cap, args.af_step, index)
+        s = load_split(sp, atom_dir, dataset, num_atoms, cap, args.af_step, index, jun_idx)
         if s:
             data[sp] = s
+    if args.af_task == "jun":
+        return main_jun(args, data, device)
     res = {"splits": {}, "variants": {}, "args": {k: v for k, v in vars(args).items() if k.startswith("af_")}}
     for sp, s in data.items():
         y = torch.cat([x[1][:, 0] for x in s])
@@ -912,6 +988,63 @@ def main():
     (rep / "arm_former.json").write_text(json.dumps(res, indent=1))
     (rep / "arm_former.md").write_text(to_md(res))
     print(f"[ArmFormer] wrote {rep / 'arm_former.md'} (weights: {out})")
+
+
+def prob_curve(model, samples, device, size=256):
+    """[(threshold, precision, recall, predicted share)] of the jun_ev head's probability on the labelled tokens
+    (per token; hand_rules counts per prediction and onset, `nn_jun` literals)."""
+    model.eval()
+    ps, ys = [], []
+    with torch.no_grad():
+        for F, Y, pad, _tl in batches(samples, size, False):
+            p = model(F.to(device), pad.to(device)).softmax(-1)[..., 1].cpu()
+            m = Y[..., 0] != IGNORE
+            ps.append(p[m])
+            ys.append(Y[..., 0][m] == 1)
+    p, y = torch.cat(ps), torch.cat(ys)
+    out = []
+    for th in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9):
+        pr = p >= th
+        out.append((th, float((pr & y).sum()) / max(int(pr.sum()), 1), float((pr & y).sum()) / max(int(y.sum()), 1),
+                    float(pr.float().mean())))
+    return out
+
+
+def main_jun(args, data, device):
+    """--af_task jun: train the token / scene variants on HEADS_JUN, save JUN_MODEL, report."""
+    res = {"task": "jun", "splits": {}, "variants": {}, "args": {k: v for k, v in vars(args).items()
+                                                                if k.startswith("af_")}}
+    for sp, s in data.items():
+        y = torch.cat([x[1][:, 0] for x in s])
+        y = y[y != IGNORE]
+        res["splits"][sp] = {"frames": len(s), "tokens": int(len(y)), "positive": float(y.float().mean())}
+    print(f"[ArmFormer jun] {res['splits']}")
+    dim_in = data["train"][0][0].shape[1]
+    out = args.output_dir / "rule_lab"
+    out.mkdir(parents=True, exist_ok=True)
+    for var, layers in (("token", 0), ("scene", args.af_layers)):
+        model, log = train(data["train"], data["val"], dim_in, layers, args, device, heads=HEADS_JUN)
+        res["variants"][var] = {"layers": layers, "log": log,
+                                "eval": {sp: evaluate(model, data[sp], device, heads=HEADS_JUN)["heads"]["jun_ev"]
+                                         for sp in data if sp != "train"},
+                                "curve": {sp: prob_curve(model, data[sp], device) for sp in data if sp != "train"}}
+        torch.save(model.state_dict(), out / JUN_MODEL.format(var))
+    md = ["# Neural Car:Jun baseline (arm_former, head jun_ev: enters the junction later in the video)", "",
+          "| split | frames | labelled tokens | positive share |", "|---|---|---|---|"]
+    md += [f"| {sp} | {s['frames']} | {s['tokens']} | {s['positive']:.3f} |" for sp, s in res["splits"].items()]
+    for var, v in res["variants"].items():
+        md += ["", f"## {var} ({v['layers']} attention layers)", "",
+               "| split | balanced acc | recall no / yes |", "|---|---|---|"]
+        md += [f"| {sp} | {e['all']['bal_acc']} | {e['all']['recall']} |" for sp, e in v["eval"].items()]
+        for sp, c in v["curve"].items():
+            md += ["", f"{sp}, per token (probability >= threshold):", "",
+                   "| threshold | precision | recall | predicted share |", "|---|---|---|---|"]
+            md += [f"| {th} | {p:.3f} | {r:.3f} | {sh:.3f} |" for th, p, r, sh in c]
+    rep_dir = config.sync_dir(args, "arm_former_jun")
+    (rep_dir / "arm_former_jun.json").write_text(json.dumps(res, indent=1))
+    (rep_dir / "arm_former_jun.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+    print(f"[ArmFormer jun] wrote {rep_dir / 'arm_former_jun.md'} (weights: {out / JUN_MODEL.format('<variant>')})")
 
 
 if __name__ == "__main__":

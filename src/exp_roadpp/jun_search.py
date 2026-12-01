@@ -52,6 +52,8 @@ PRED_CANDS = (["inc:lane", "stop:approach", "slow:approach", "between:car", "nea
 _AF = [f"{h}:{c}" for h in hr.AF_HEADS for c in arm_former.HEADS[h]
        if not (arm_former.HEADS[h] == ("no", "yes") and c == "no")]
 PRED_CANDS += [f"af_{x}" for x in _AF]
+# (2026-12-01) the geometric predicates (`geo3d`, no model): a two-class one as its "yes", geo_dist every class
+PRED_CANDS += [f"{k}:{c}" for k, cs in hr.geo3d.LITS.items() for c in cs if not (cs == ("no", "yes") and c == "no")]
 # the simulator's (the upper bound); no future literal (leavegt)
 GT_CANDS = (["incgt:lane", "stopgt:approach", "slowgt:approach", "aheadgt:car", "leadgt:waiting", "firstgt:road",
              "jtlgt:none", "egomovgt:yes", "oppmovgt:yes", "distgt:<10m", f"distgt:<{hr.NEAR_M}m", "distgt:<50m"]

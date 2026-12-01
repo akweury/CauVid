@@ -72,7 +72,7 @@ import types
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import arm_former, config, jun_visible, step05, step05_mine, utils_data, utils_pipe
+from src.exp_roadpp import arm_former, config, geo3d, jun_visible, step05, step05_mine, utils_data, utils_pipe
 from src.exp_roadpp.pair_table import collect, fp_classes, split_tables
 
 # Car:Jun (the car enters the junction within the hit window): hypotheses from the length-1 table
@@ -217,6 +217,7 @@ READABLE = {
     "egojungt:before": "ego_before_junction",
     "jun:seen": "junction_in_view",                                  # the simulator: junction surface in the image
     "jun:pred": "predicted_junction_in_view",                        # the `jun_visible` model
+    "nn_jun": "neural_car_jun_probability",                          # the arm_former jun baseline (nn_jun:>=p)
     "jun:lab": "junction_in_view_by_labels",                         # another agent has the Jun label now
     "jun:lab2s": "junction_in_view_by_labels_2s",                    # ... at some frame of the last 2 s
     "firstgt:road": "car_closest_to_junction_on_its_road",        # no vehicle on its incoming road (any lane) closer
@@ -256,6 +257,13 @@ AF_HEADS = {"out": "car_on_outgoing_lane", "speed": "car_speed", "accel": "car_a
 AF_LITS = [f"{p}{k}_{h}:{c}" for k in ("af", "afgt") for h in AF_HEADS for c in arm_former.HEADS[h] for p in ("", "!")]
 READABLE.update({**{f"af_{h}": f"predicted_{v}" for h, v in AF_HEADS.items()},
                  **{f"afgt_{h}": v for h, v in AF_HEADS.items()}})
+
+
+# (2026-12-01, the user: method 1, ground-plane geometry) geo_<k>:<class>: `geo3d` from the boxes and the labels, no
+# model; the same code on SUMO and roadpp
+GEO_LITS = [f"{p}{k}:{c}" for k, cs in geo3d.LITS.items() for c in cs for p in ("", "!")]
+READABLE.update({"geo_dist": "camera_distance_band", "geo_ahead": "geometric_vehicle_ahead_on_lane",
+                 "geo_lead20": "geometric_vehicle_ahead_within_20m", "geo_lead_stop": "geometric_vehicle_ahead_stopped"})
 
 
 def af_head(x):
@@ -499,6 +507,17 @@ DIST_LIT = re.compile(r"!?distgt:<[0-9.]+m")
 LEAVE_LIT = re.compile(r"!?leavegt:<[0-9.]+s")
 
 
+# (2026-12-01, the user: the neural Car:Jun baseline on the same rows and numbers) nn_jun:>=<p>: the probability of the
+# arm_former jun model (`arm_former.HEADS_JUN`, trained with --af_task jun) at least p; "!nn_jun:>=<p>": known and
+# below p
+NN_LIT = re.compile(r"!?nn_jun:>=[0-9.]+")
+
+
+def nn_literals(spec):
+    """The neural baseline literals written in a rules spec."""
+    return sorted(set(NN_LIT.findall(spec)))
+
+
 def leave_literals(spec):
     """The leaving-the-view literals written in a rules spec."""
     return sorted(set(LEAVE_LIT.findall(spec)))
@@ -534,12 +553,12 @@ def label_atoms(cfg, cls=None, label=None):
 
 def arm_literals(spec):
     """The arm literals written in a rules spec."""
-    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
 
 
 def ext_literals(spec):
     """The junction, arm and distance literals of a spec, in the column order of `box_columns`' last output."""
-    return jun_literals(spec) + arm_literals(spec) + dist_literals(spec) + leave_literals(spec)
+    return jun_literals(spec) + arm_literals(spec) + dist_literals(spec) + leave_literals(spec) + nn_literals(spec)
 
 
 def model_source(args, cfg):
@@ -560,12 +579,13 @@ def model_source(args, cfg):
 def ext_sources(spec, dataset, rule_lab, device="cpu", atom_idx=None):
     """(JunVisibility or None, ArmPredictor or None) the spec's junction / arm literals need (atom_idx:
     `model_source`)."""
-    jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec)
+    jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec) + nn_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None, atom_idx) if jl else None)
     need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow", "between", "near")
                      or (af_head(x) or ("",))[0] == "af" for x in al)
-    arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device, atom_idx)
+    jun_file = rule_lab / arm_former.JUN_MODEL.format("scene") if nn_literals(spec) else None
+    arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device, atom_idx, jun_file)
            if al else None)          # also the leadgt literals
     return jun, arm
 
@@ -614,6 +634,9 @@ the arm is unknown)."""
     pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop", "slow", "between", "near")]
     vid_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0].startswith(("vtl", "vjtl"))]
     af_lits = [x for x in ext_lits if af_head(x)]
+    geo_lits = [x for x in ext_lits if x.lstrip("!").startswith("geo_")]
+    nn_lits = [x for x in ext_lits if x.lstrip("!").startswith("nn_jun:")]
+    geo_lab = geo3d.label_index(utils_data.load_json(cfg["unique_atoms_file"])) if geo_lits else None
     af_pred = sorted({af_head(x)[1] for x in af_lits if af_head(x)[0] == "af"})
     af_gt = sorted({af_head(x)[1] for x in af_lits if af_head(x)[0] == "afgt"})
     brake_atoms = label_atoms(cfg, label="Brake") if pred_lits else []
@@ -683,6 +706,15 @@ the arm is unknown)."""
                 else:                                           # stop:approach: on an incoming lane and stopped
                     val, kn = (inc == 1) & (stp == 1), (inc >= 0) & (stp >= 0)
                 jc[rows, ext_lits.index(x)] = (kn & ~val) if x.startswith("!") else val
+        if nn_lits:                                             # the neural baseline's probability, NaN unknown
+            p = arm.jun_prob_rows(vid, atoms[vid], boxes, X[:, :, :num_label], n, t)
+            for x in nn_lits:
+                th = float(x.split(">=")[1])
+                jc[rows, ext_lits.index(x)] = (~torch.isnan(p) & (p < th)) if x.startswith("!") else (p >= th)
+        if geo_lits:                                            # `geo3d`: ground-plane geometry of the boxes
+            gv = geo3d.GeoVideo(X, vb, has, classes, geo_lab).rows(n, t)
+            for x in geo_lits:
+                jc[rows, ext_lits.index(x)] = geo3d.literal_column(gv, x)
         if af_lits:                                             # the general heads: class index, -1 unknown
             vals = {**({("af", h): v for h, v in arm.head_rows(vid, atoms[vid], boxes, X[:, :, :num_label], n, t,
                                                                 af_pred).items()} if af_pred else {}),
@@ -776,16 +808,26 @@ def columns_cache_file(args, d, split, rule_lab, atom_idx):
     return args.output_dir / "data_cache" / "hr_cols" / f"{split}_{h.hexdigest()[:12]}.pt"
 
 
-def cached_box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, ext_lits, cache_file):
+def nn_stamp(rule_lab):
+    """The jun baseline model file (size, mtime) of rule_lab: its nn_jun columns are kept only while it is the same
+    (not in the cache file's hash: a new model would drop every cached column)."""
+    fp = rule_lab / arm_former.JUN_MODEL.format("scene")
+    return f"{fp.stat().st_size}:{fp.stat().st_mtime}" if fp.exists() else "-"
+
+
+def cached_box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, ext_lits, cache_file, stamp="-"):
     """`box_columns` with its columns kept in cache_file (`columns_cache_file`; None: no cache): only the literals of
     ext_lits not cached yet are computed (and added to it); with all of them cached, nothing is loaded (the atom files
-    neither). The rows do not depend on the rules or the scope, only on the head and the videos."""
+    neither). The rows do not depend on the rules or the scope, only on the head and the videos. stamp (`nn_stamp`):
+    the cached nn_jun columns of another jun model are dropped."""
     cache = torch.load(cache_file) if cache_file is not None and cache_file.exists() else None
+    if cache is not None and cache.get("nn_stamp", "-") != stamp:
+        cache["ext"] = {x: v for x, v in cache["ext"].items() if not x.lstrip("!").startswith("nn_jun:")}
     missing = [x for x in ext_lits if cache is None or x not in cache["ext"]]
     if cache is None or missing:
         out, tl_h, leave, jc = box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, missing)
         ext = {**(cache["ext"] if cache else {}), **{x: jc[:, i].clone() for i, x in enumerate(missing)}}
-        cache = {"box": out, "tl_h": tl_h, "leave": leave, "to_end": d["to_end"], "ext": ext}
+        cache = {"box": out, "tl_h": tl_h, "leave": leave, "to_end": d["to_end"], "ext": ext, "nn_stamp": stamp}
         if cache_file is not None:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             torch.save(cache, cache_file)
@@ -982,8 +1024,8 @@ def prepare(args, cfg):
     rule_lab, atom_idx = model_source(args, cfg)
     jun, arm = ext_sources(spec, args.dataset_path, rule_lab, device, atom_idx)
 
-    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS
-                                   + dist_literals(spec) + leave_literals(spec)}}
+    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS
+                                   + dist_literals(spec) + nn_literals(spec) + leave_literals(spec)}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
     lits = {t for r in rules + ([scope] if scope else []) for t in rule_literals(r)}
@@ -1018,7 +1060,8 @@ def prepare(args, cfg):
         d["F"] = d["F"][:, :len(used)]
         bc, tl_h, leave, jc = cached_box_columns(d, cfg, sp, training_data["num_atoms"], args.hr_edge, args.hr_move,
                                                  jun, arm, ext_lits,
-                                                 columns_cache_file(args, d, sp, rule_lab, atom_idx))
+                                                 columns_cache_file(args, d, sp, rule_lab, atom_idx),
+                                                 nn_stamp(rule_lab))
         d["F"] = torch.cat([d["F"], bc] + [tl_column(tl_h, x)[:, None] for x in tl_lits] + [jc], dim=1)
         data[sp] = split_tables(d, torch.arange(d["F"].shape[1]), device)
         if sim is not None:
