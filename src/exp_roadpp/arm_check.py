@@ -33,8 +33,8 @@ Each image shows one vehicle (green box; a yellow circle around a small one) at 
 and the last frame of one run of its track; the fourth panel enlarges the middle frame around the vehicle. The run is either the part BEFORE the vehicle enters the junction ("pre": which road it comes from) or
 the part AFTER it leaves the junction ("post": which road it drives away on). The kind is in annotations.csv.
 
-Write in the column "arm" which road of the junction the vehicle is on during the run, relative to the ego (the
-camera car), which approaches the junction on its own road:
+Write in the column "arm" which ROAD of the junction the vehicle is on during the run (not which way it drives),
+relative to the ego (the camera car), which approaches the junction on its own road:
 
   own     the ego's road (e.g. a car ahead of the ego going the same way, before the junction; or a car leaving
           the junction toward the ego on the ego's road)
@@ -69,10 +69,13 @@ button.on{background:#2a7;border-color:#2a7}
 <button onclick="go(-1)">&larr; prev</button><button onclick="go(1)">next &rarr;</button>
 <button onclick="nextOpen()">next unlabelled</button><button onclick="download()">Download CSV</button>
 </div>
-<p class="def"><b>pre</b>: the road the vehicle comes from (before the junction); <b>post</b>: the road it drives
-away on (after the junction). Relative to the ego (camera car): <b>own</b> the ego's road, <b>opp</b> straight across
-the junction, <b>left</b> / <b>right</b> the side roads, <b>none</b> not at a junction (e.g. parked, driveway),
-<b>unclear</b> cannot tell. Keys 1 - 6 = the buttons, arrows = prev / next.</p>
+<p class="def">Label the ROAD the vehicle is on, not the way it drives. <b>pre</b>: the road it comes from (before
+the junction); <b>post</b>: the road it drives away on (after the junction). Relative to the ego (camera car):
+<b>own</b> the ego's road (this side of the junction), <b>opp</b> the road straight across the junction (beyond it),
+<b>left</b> / <b>right</b> the side roads, <b>none</b> not at a junction (e.g. parked, driveway), <b>unclear</b> cannot
+tell. Examples: a car ahead of the ego going the same way is <b>own</b> before the junction (pre) and <b>opp</b> after
+it went straight through (post); an oncoming car is <b>opp</b> before the junction (pre) and <b>own</b> once it passed
+the junction toward the ego (post). Keys 1 - 6 = the buttons, arrows = prev / next.</p>
 <script>
 const rows = __ROWS__;
 const ARMS = ["own", "opp", "left", "right", "none", "unclear"];
@@ -171,18 +174,22 @@ def make(args):
     model = lab[args.ac_model]
     dataset = Path(args.dataset_path)
     labels = al.load_labels(dataset)
-    runs = []                                               # (video, uid, kind, idx, track, features)
+    runs, small = [], 0                                     # (video, uid, kind, idx, track, features)
     for f in tqdm(sorted((dataset / "gt").glob("*_gt.json"))[:args.ac_videos], desc="roadpp runs"):
         vid = f.name[:-len("_gt.json")]
         data = json.loads(f.read_text())["data"]
         for uid, kind, idx, t, feat in al.video_runs(data, labels, ("pre", "post")):
+            # (2026-12-01, the user: too small to label) the run's largest box height in pixels (1280 high)
+            if (t["box"][idx, 3] - t["box"][idx, 1]).max() * 1280 < args.ac_min_box_px:
+                small += 1
+                continue
             runs.append((vid, uid, kind, idx, t, feat))
     P = model.predict_proba(np.array([r[5] for r in runs]))
     pred, conf = P.argmax(1), P.max(1)
     rng = random.Random(args.ac_seed)
     picked = []
     for c in range(len(al.ARMS)):
-        cand = [i for i in range(len(runs)) if pred[i] == c and conf[i] >= args.ac_min_p]
+        cand = [i for i in range(len(runs)) if pred[i] == c and args.ac_min_p <= conf[i] < args.ac_max_p]
         picked += rng.sample(cand, min(args.ac_per_class, len(cand)))
     rng.shuffle(picked)                                     # the arms mixed: no order to guess from
     out = config.sync_dir(args, "arm_check")
@@ -202,14 +209,17 @@ def make(args):
         w.writeheader()
         w.writerows(rows)
     (out / "key.json").write_text(json.dumps({"labeler": str(labeler_file), "model": args.ac_model,
-                                             "min_p": args.ac_min_p, "runs": len(runs),
-                                             "labelled": {al.ARMS[c]: int(((pred == c) & (conf >= args.ac_min_p)).sum())
+                                             "min_p": args.ac_min_p, "max_p": args.ac_max_p, "runs": len(runs),
+                                             "min_box_px": args.ac_min_box_px, "small_runs_left_out": small,
+                                             "labelled": {al.ARMS[c]: int(((pred == c) & (conf >= args.ac_min_p)
+                                                                           & (conf < args.ac_max_p)).sum())
                                                           for c in range(len(al.ARMS))},
                                              "samples": key}, indent=1))
     (out / "README.md").write_text(README)
     (out / "index.html").write_text(HTML.replace("__ROWS__", json.dumps(
         [{k: r[k] for k in ("id", "image", "video", "tube_uid", "kind", "frames")} for r in rows])))
-    print(f"[arm_check] {len(rows)} samples of {len(runs)} runs (labelled with p >= {args.ac_min_p}: "
+    print(f"[arm_check] {small} runs with a box below {args.ac_min_box_px} px left out; {len(rows)} samples of "
+          f"{len(runs)} runs (labelled with p >= {args.ac_min_p}: "
           f"{json.loads((out / 'key.json').read_text())['labelled']}) in {out}")
 
 
@@ -245,6 +255,11 @@ def main():
     parser.add_argument("--ac_labeler_exp", type=str, default="sumo_maps_v8", help="the exp with rule_lab/arm_labeler.pkl")
     parser.add_argument("--ac_model", type=str, default="forest", choices=("forest", "tree"))
     parser.add_argument("--ac_min_p", type=float, default=0.9, help="only runs labelled with this probability")
+    parser.add_argument("--ac_max_p", type=float, default=1.01,
+                        help="only runs labelled below this probability (e.g. 0.9 after a check of >= 0.9)")
+    parser.add_argument("--ac_min_box_px", type=float, default=30.0,
+                        help="leave out runs whose largest box is lower than this (pixels of the 1280 high frame; "
+                             "2026-12-01 check: 2 of the 5 'unclear' below 30 px, 7 of the 95 labelled)")
     parser.add_argument("--ac_per_class", type=int, default=50)
     parser.add_argument("--ac_seed", type=int, default=0)
     parser.add_argument("--ac_score", type=str, default="", help="score a filled annotations.csv instead")
