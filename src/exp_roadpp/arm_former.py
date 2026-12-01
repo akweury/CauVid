@@ -61,6 +61,11 @@ HEADS = {"arm": CLASSES, "inc": ("no", "yes"), "stop": ("no", "yes"),
          "ego_before": ("no", "yes"),                            # the ego token: the ego still before the junction
          "ego_dist": ("<10m", "10-25m", "25-50m", ">50m")}       # the ego token: the ego's distance to its stop line
 EGO_HEADS = ("ego_before", "ego_dist")    # labelled on the ego token only (every other head: the other vehicles)
+# where a head is defined (`head_rows`: a prediction counts only there, else unknown, as its label): inc, the vehicle
+# predicted on an incoming lane; moving, predicted not stopped; road, predicted not in the junction
+HEAD_DOMAIN = {**{h: "inc" for h in ("dist", "tta", "near", "ahead", "lead20", "lead_stop", "first", "conflict",
+                                     "ped_front")},
+               "speed": "moving", "lane": "road"}
 NEAR_M = 20.0                         # m, `HEADS["near"]` (= hand_rules.NEAR_M)
 SPEED_EDGES = (3.0, 8.0)              # m/s, `HEADS["speed"]`
 ACC_MS2 = 1.0                         # m/s^2, `HEADS["accel"]` (the instantaneous SUMO acceleration)
@@ -229,6 +234,8 @@ def general_labels(world_t, sid, lanes):
         out["lane"] = 0 if k == 1 else 1 if li == 1 else 3 if li == k else 2
     if not inc:
         return out
+    if "lane_len" in v:
+        out["dist"] = _bin(max(v["lane_len"] - v["lane_pos"], 0.0), DIST_EDGES)
     lead = _leader(world_t, v)
     out["ahead"] = int(lead is not None)
     out["lead20"] = int(lead is not None and lead["lane_pos"] - lead["length"] - v["lane_pos"] <= LEAD_M)
@@ -555,7 +562,10 @@ class ArmPredictor:
     def head_rows(self, vid, video_atoms, boxes, X, n, t, heads):
         """{head: (rows,) long} the model's class of each head of heads (`HEADS` names) for agent n[i] at frame t[i];
         an ego head (`EGO_HEADS`): the ego token's class at t[i]; -1 where unknown (no box at t, not a vehicle, the
-        model without the head)."""
+        model without the head, outside the head's domain `HEAD_DOMAIN` by the model's own inc / stop / arm)."""
+        missing = [h for h in heads if h not in list(HEADS)[:len(self.model.heads_out)]]
+        if missing:
+            raise ValueError(f"the arm_former model has no head {missing} (retrain --arm_former)")
         names = list(HEADS)[:len(self.model.heads_out)]
         out = {h: torch.full((len(n),), -1, dtype=torch.long) for h in heads}
         vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
@@ -571,6 +581,11 @@ class ArmPredictor:
                 logits = self.model(feat[None].to(self.device),
                                     torch.zeros((1, len(toks)), dtype=torch.bool, device=self.device))[0]
             pred = {h: x.argmax(-1).cpu() for h, x in zip(names, split_heads(self.model, logits))}
+            dom = {"inc": pred["inc"] == 1, "moving": pred["stop"] == 0,
+                   "road": pred["arm"] != CLASSES.index("jun")} if "stop" in pred else {}
+            for h in list(pred):
+                if h in HEAD_DOMAIN and HEAD_DOMAIN[h] in dom:
+                    pred[h] = torch.where(dom[HEAD_DOMAIN[h]], pred[h], torch.tensor(-1))
             for h in heads:
                 if h not in pred:
                     continue

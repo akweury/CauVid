@@ -242,6 +242,27 @@ READABLE = {
 }
 
 
+# (2026-12-01, the user) the general arm_former heads (`arm_former.HEADS`, current state only, none a ROAD++ label)
+# as literals: af_<head>:<class> predicted (`ArmPredictor.head_rows`; unknown outside the head's domain),
+# afgt_<head>:<class> the simulator's (`ArmPredictor.head_truth_rows`); "!..." known and another class. lane and
+# conflict left out (2026-12-01 arm_former: balanced accuracy 0.54 / 0.57).
+AF_HEADS = {"out": "car_on_outgoing_lane", "speed": "car_speed", "accel": "car_accelerating",
+            "ahead": "vehicle_ahead_on_lane", "lead20": "vehicle_ahead_on_lane_within_20m",
+            "lead_stop": "vehicle_ahead_on_lane_stopped", "first": "car_first_on_its_road",
+            "ped_front": "pedestrian_on_crossing_ahead", "dist": "distance_band_to_stop_line",
+            "ego_before": "ego_approaching_junction", "ego_dist": "ego_distance_band"}
+AF_LITS = [f"{p}{k}_{h}:{c}" for k in ("af", "afgt") for h in AF_HEADS for c in arm_former.HEADS[h] for p in ("", "!")]
+READABLE.update({**{f"af_{h}": f"predicted_{v}" for h, v in AF_HEADS.items()},
+                 **{f"afgt_{h}": v for h, v in AF_HEADS.items()}})
+
+
+def af_head(x):
+    """("af" / "afgt", head) of an AF_LITS literal, None for another literal."""
+    kind = x.lstrip("!").split(":")[0]
+    k, _, h = kind.partition("_")
+    return (k, h) if k in ("af", "afgt") and h in AF_HEADS else None
+
+
 def _swap(text, table):
     """text with every literal name of table (from -> to) replaced, whole names only (longest first)."""
     for a in sorted(table, key=len, reverse=True):
@@ -505,7 +526,7 @@ def label_atoms(cfg, cls=None, label=None):
 
 def arm_literals(spec):
     """The arm literals written in a rules spec."""
-    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
 
 
 def ext_literals(spec):
@@ -518,7 +539,8 @@ def ext_sources(spec, dataset, rule_lab, device="cpu"):
     jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None) if jl else None)
-    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow", "between", "near") for x in al)
+    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow", "between", "near")
+                     or (af_head(x) or ("",))[0] == "af" for x in al)
     arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device) if al else None)          # also the leadgt literals
     return jun, arm
 
@@ -564,6 +586,9 @@ the arm is unknown)."""
     lead_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in TRUTH_COL]
     pred_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0] in ("inc", "stop", "slow", "between", "near")]
     vid_lits = [x for x in ext_lits if x.lstrip("!").split(":")[0].startswith(("vtl", "vjtl"))]
+    af_lits = [x for x in ext_lits if af_head(x)]
+    af_pred = sorted({af_head(x)[1] for x in af_lits if af_head(x)[0] == "af"})
+    af_gt = sorted({af_head(x)[1] for x in af_lits if af_head(x)[0] == "afgt"})
     brake_atoms = label_atoms(cfg, label="Brake") if pred_lits else []
     tl_colour = {EGOTL_VAL[c.lower()]: label_atoms(cfg, "TL", c) for c in ("Red", "Amber", "Green")} if vid_lits else {}
     need_arm = any(x.lstrip("!").startswith("arm:") for x in arm_lits) or bool(pred_lits)
@@ -622,6 +647,14 @@ the arm is unknown)."""
                 else:                                           # stop:approach: on an incoming lane and stopped
                     val, kn = (inc == 1) & (stp == 1), (inc >= 0) & (stp >= 0)
                 jc[rows, ext_lits.index(x)] = (kn & ~val) if x.startswith("!") else val
+        if af_lits:                                             # the general heads: class index, -1 unknown
+            vals = {**({("af", h): v for h, v in arm.head_rows(vid, atoms[vid], boxes, X[:, :, :num_label], n, t,
+                                                                af_pred).items()} if af_pred else {}),
+                    **({("afgt", h): v for h, v in arm.head_truth_rows(vid, atoms[vid], n, t, af_gt).items()}
+                       if af_gt else {})}
+            for x in af_lits:
+                val, ci = vals[af_head(x)], arm_former.HEADS[af_head(x)[1]].index(x.split(":", 1)[1])
+                jc[rows, ext_lits.index(x)] = ((val >= 0) & (val != ci)) if x.startswith("!") else (val == ci)
         if vid_lits:
             tl = [i for i, c in enumerate(classes) if c == "TL"]
             seen = torch.zeros(T, dtype=torch.bool)             # a TL box at a frame <= t
@@ -866,7 +899,7 @@ def prepare(args, cfg):
     ext_lits = ext_literals(spec)
     jun, arm = ext_sources(spec, args.dataset_path, args.output_dir / "rule_lab", device)
 
-    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS
+    known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS
                                    + dist_literals(spec) + leave_literals(spec)}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None

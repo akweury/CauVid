@@ -47,12 +47,17 @@ PRED_CANDS = (["inc:lane", "stop:approach", "slow:approach", "between:car", "nea
               + [f"vtl_arm_{a}:{c}" for a in hr.TL_ARMS for c in hr.TL_COLORS]
               + [f"arm:{k}" for k in _ARMS]
               + [x for x in hr.BOX_LITS if not x.startswith("!")])
+# (2026-12-01, the user) the general arm_former heads (`hand_rules.AF_HEADS`): a two-class head as its "yes", a
+# multi-class head every class; af_ predicted, afgt_ the simulator's
+_AF = [f"{h}:{c}" for h in hr.AF_HEADS for c in arm_former.HEADS[h]
+       if not (arm_former.HEADS[h] == ("no", "yes") and c == "no")]
+PRED_CANDS += [f"af_{x}" for x in _AF]
 # the simulator's (the upper bound); no future literal (leavegt)
 GT_CANDS = (["incgt:lane", "stopgt:approach", "slowgt:approach", "aheadgt:car", "leadgt:waiting", "firstgt:road",
              "jtlgt:none", "egomovgt:yes", "oppmovgt:yes", "distgt:<10m", f"distgt:<{hr.NEAR_M}m", "distgt:<50m"]
             + [f"egotlgt:{c}" for c in ("green", "amber", "red", "none")]
             + [f"tl_arm_{a}:{c}" for a in hr.TL_ARMS for c in hr.TL_COLORS]
-            + [f"armgt:{k}" for k in _ARMS])
+            + [f"armgt:{k}" for k in _ARMS] + [f"afgt_{x}" for x in _AF])
 
 
 def candidates(kind):
