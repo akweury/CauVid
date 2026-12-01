@@ -12,8 +12,10 @@ the two levels directly:
      fall below --js_min_recall x the scope's).
   2. inner (the block): on the rows of the conditions, terms = single literals and pairs of literals (a pair only if
      its precision beats both of its literals'); a term qualifies if its rows' precision beats the conditions' by
-     --js_gain on train and the conditions' on val, with >= --js_min_onsets train onsets. Greedy cover: add the term
-     with the largest (new train onsets caught) x (its precision - the conditions'), until the block catches
+     --js_gain on train and the conditions' on val, with >= --js_min_onsets train onsets. Greedy cover, scored by what
+     a term adds (its new predictions, not yet the block's): the new predictions' precision >= --js_term_p ('rule':
+     the block's current precision) on train and val; add the one with the largest (new train onsets caught) x (the
+     new predictions' train precision), until the block catches
      >= --js_cover of the conditions' onsets or no term adds >= --js_min_onsets. The block is kept if the rule's
      precision rises by >= --js_gain on train and on val.
   3. predicate invention: the block becomes a new literal "invented_1" (its terms listed), the rule
@@ -178,27 +180,40 @@ def inner(rows, lits, core, used, args, trace):
     print(f"[jun_search] block: {len(terms)} qualifying terms on the conditions' rows (train P {base['train']['P']:.3f})")
     term_mask = lambda r, cols: r.F[:, list(cols)].all(dim=1)
     cov = {sp: torch.zeros_like(core[sp]) for sp in rows}
-    cur = {sp: {"P": 0.0, "R": 0.0, "onsets": 0.0} for sp in rows}
+    cur = {sp: {"P": 0.0, "R": 0.0, "onsets": 0.0, "pred": 0.0, "right": 0.0} for sp in rows}
     chosen = []
     while terms and len(chosen) < args.js_max_terms and cur["train"]["onsets"] < args.js_cover * base["train"]["onsets"]:
         M = {sp: torch.stack([core[sp] & (cov[sp] | term_mask(r, c)) for c, _ in terms], 1) for sp, r in rows.items()}
         met = {sp: rows[sp].metrics(M[sp]) for sp in rows}
+        # (2026-12-01, the user) scored by what the term adds: its new predictions (not covered by the block yet)
+        # and their precision, not the term's own precision (its rows overlap the block's)
+        d_pred = {sp: met[sp]["pred"].float() - cur[sp]["pred"] for sp in rows}
+        d_right = {sp: met[sp]["right"].float() - cur[sp]["right"] for sp in rows}
+        mp = {sp: torch.where(d_pred[sp] > 0, d_right[sp] / d_pred[sp].clamp(min=1), torch.ones_like(d_pred[sp]))
+              for sp in rows}
+        thr = {sp: max(cur[sp]["P"] if args.js_term_p == "rule" else float(args.js_term_p),
+                       base[sp]["P"] + (args.js_gain if sp == "train" else 0.0)) for sp in rows}
         new = met["train"]["onsets"] - cur["train"]["onsets"]
-        lift = torch.tensor([p for _, p in terms]) - base["train"]["P"]
-        score = torch.where(new >= args.js_min_onsets, new * lift, torch.full_like(lift, -1.0))
+        ok = (new >= args.js_min_onsets) & (d_pred["train"] > 0) & (mp["train"] >= thr["train"]) & \
+            (mp["val"] >= thr["val"])
+        score = torch.where(ok, new * mp["train"], torch.full_like(new, -1.0))
         j = int(torch.argmax(score))
         if score[j] <= 0:
             break
         cols, pt = terms.pop(j)
         for sp, r in rows.items():
             cov[sp] = cov[sp] | term_mask(r, cols)
-        cur = {sp: {k: float(v[j]) for k, v in met[sp].items()} for sp in rows}
         name = " & ".join(hr.to_readable(lits[c]) for c in cols)
+        step = {"term": name, "term_train_P": pt, "new_train_onsets": float(new[j]),
+                **{f"new_{sp}_pred": float(d_pred[sp][j]) for sp in rows},
+                **{f"new_{sp}_P": float(mp[sp][j]) for sp in rows}}
+        cur = {sp: {k: float(v[j]) for k, v in met[sp].items()} for sp in rows}
         chosen.append(cols)
-        trace.append({"term": name, "term_train_P": pt, "new_train_onsets": float(new[j]),
-                      "train": cur["train"], "val": cur["val"]})
-        print(f"[jun_search] block + ({name}): new onsets {int(new[j])}, term P {pt:.3f} -> train P "
-              f"{cur['train']['P']:.3f} R {cur['train']['R']:.3f} | val P {cur['val']['P']:.3f} R {cur['val']['R']:.3f}")
+        trace.append({**step, "train": cur["train"], "val": cur["val"]})
+        print(f"[jun_search] block + ({name}): new onsets {int(new[j])}, new predictions train "
+              f"{int(step['new_train_pred'])} (P {step['new_train_P']:.3f}) val {int(step['new_val_pred'])} "
+              f"(P {step['new_val_P']:.3f}) -> train P {cur['train']['P']:.3f} R {cur['train']['R']:.3f} | "
+              f"val P {cur['val']['P']:.3f} R {cur['val']['R']:.3f}")
     keep = bool(chosen) and all(cur[sp]["P"] >= base[sp]["P"] + args.js_gain for sp in rows)
     return (chosen if keep else []), cov, base, cur
 
@@ -213,6 +228,9 @@ def main():
     parser.add_argument("--js_min_onsets", type=int, default=2, help="train onsets of a literal / of a term's gain")
     parser.add_argument("--js_cover", type=float, default=0.95, help="inner: stop at this share of the conditions' onsets")
     parser.add_argument("--js_max_terms", type=int, default=8)
+    parser.add_argument("--js_term_p", type=str, default="rule",
+                        help="inner: a term's new predictions need this precision on train and val ('rule': the "
+                             "block's current precision, so it never falls; or a number); always > the conditions'")
     parser.add_argument("--js_pairs", type=str, default="True", help="inner: terms of two literals too")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
@@ -307,10 +325,12 @@ def main():
         md.append(f"| {s['literal']} | {s['train']['P']:.3f} | {s['train']['R']:.3f} | {s['val']['P']:.3f} | "
                   f"{s['val']['R']:.3f} | {'; '.join(s['alternatives'][:2])} |")
     md += ["", "Inner (the block, greedy cover; cumulative):", "",
-           "| + term | new train onsets | term train P | train P | train R | val P | val R |",
-           "|---|---|---|---|---|---|---|"]
+           "| + term | new train onsets | term train P | new pred train (P) | new pred val (P) | train P | train R | "
+           "val P | val R |", "|---|---|---|---|---|---|---|---|---|"]
     for s in tr_inner:
-        md.append(f"| {s['term']} | {s['new_train_onsets']:.0f} | {s['term_train_P']:.3f} | {s['train']['P']:.3f} | "
+        md.append(f"| {s['term']} | {s['new_train_onsets']:.0f} | {s['term_train_P']:.3f} | "
+                  f"{s['new_train_pred']:.0f} ({s['new_train_P']:.3f}) | {s['new_val_pred']:.0f} ({s['new_val_P']:.3f}) | "
+                  f"{s['train']['P']:.3f} | "
                   f"{s['train']['R']:.3f} | {s['val']['P']:.3f} | {s['val']['R']:.3f} |")
     if not terms:
         md += ["", "No block kept (no term qualified, or the block did not raise the precision on train and val)."]
