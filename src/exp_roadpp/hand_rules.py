@@ -534,14 +534,31 @@ def ext_literals(spec):
     return jun_literals(spec) + arm_literals(spec) + dist_literals(spec) + leave_literals(spec)
 
 
-def ext_sources(spec, dataset, rule_lab, device="cpu"):
-    """(JunVisibility or None, ArmPredictor or None) the spec's junction / arm literals need."""
+def model_source(args, cfg):
+    """(rule_lab, atom_idx): the folder of the arm_former / jun_visible models and the alignment of this experiment's
+    label atoms to theirs (`arm_former.atom_alignment`; None: this experiment's own models). --hr_model_exp (2026-12-01,
+    the user: sim2real) the models of <output_dir>/../<exp>, e.g. sumo_maps_v8 for roadpp."""
+    if not getattr(args, "hr_model_exp", ""):
+        return args.output_dir / "rule_lab", None
+    src = args.output_dir.parent / args.hr_model_exp
+    model_atoms = utils_data.load_json(src / "step_dataset_output" / "atoms" / "unique_atoms.json")
+    idx = arm_former.atom_alignment(model_atoms, utils_data.load_json(cfg["unique_atoms_file"]))
+    miss = [arm_former.atom_key(a) for a, i in zip(model_atoms, idx.tolist()) if i < 0]
+    print(f"[hand_rules] models of {args.hr_model_exp}: {len(model_atoms) - len(miss)} / {len(model_atoms)} label "
+          f"atoms aligned; missing here (always False): {miss}")
+    return src / "rule_lab", idx
+
+
+def ext_sources(spec, dataset, rule_lab, device="cpu", atom_idx=None):
+    """(JunVisibility or None, ArmPredictor or None) the spec's junction / arm literals need (atom_idx:
+    `model_source`)."""
     jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
-                                     else None) if jl else None)
+                                     else None, atom_idx) if jl else None)
     need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow", "between", "near")
                      or (af_head(x) or ("",))[0] == "af" for x in al)
-    arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device) if al else None)          # also the leadgt literals
+    arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device, atom_idx)
+           if al else None)          # also the leadgt literals
     return jun, arm
 
 
@@ -867,6 +884,9 @@ def add_args(parser):
     parser.add_argument("--hr_tail", type=int, default=50,
                         help="eventual: no predictions in the video's last this many frames (they only show the "
                              "outcomes of the earlier rows); 0: predict to the end")
+    parser.add_argument("--hr_model_exp", type=str, default="",
+                        help="use the arm_former / jun_visible models of this experiment (e.g. sumo_maps_v8; sim2real: "
+                             "their label atoms aligned to this one's by name); default: this experiment's")
     parser.add_argument("--hr_sim", type=str, default="False",
                         help="eventual Jun heads: True: right / wrong by the simulator (visible or not); False: by "
                              "the video (the onset must be seen; leaving the view or the video's end first: wrong)")
@@ -897,7 +917,8 @@ def prepare(args, cfg):
     spec = args.hr_rules + (f"; {args.hr_scope}" if args.hr_scope else "")      # every literal of rules and scope
     tl_lits = tl_literals(spec)
     ext_lits = ext_literals(spec)
-    jun, arm = ext_sources(spec, args.dataset_path, args.output_dir / "rule_lab", device)
+    rule_lab, atom_idx = model_source(args, cfg)
+    jun, arm = ext_sources(spec, args.dataset_path, rule_lab, device, atom_idx)
 
     known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS
                                    + dist_literals(spec) + leave_literals(spec)}}

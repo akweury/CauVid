@@ -137,14 +137,38 @@ def map_lanes(dataset, vid, index):
     return {a: int(v["lanes"]) for a, v in map_spec(dataset, vid, index).get("arms", {}).items() if "lanes" in v}
 
 
+def atom_key(a):
+    """The identity of a label atom across datasets (`unique_atoms.json` entry): (kind, label, agent class); the ids
+    and the order of the vocabulary differ between datasets (2026-12-01: sumo_maps_v8 118 atoms, roadpp full 190)."""
+    return a[1], a[5], a[-1]
+
+
+def atom_alignment(model_atoms, data_atoms):
+    """(len(model_atoms),) long: the column of each of the model's label atoms in the data's vocabulary (`atom_key`),
+    -1 where the data has none (2026-12-01, the user: sim2real, models trained on SUMO run on roadpp)."""
+    pos = {atom_key(a): i for i, a in enumerate(data_atoms)}
+    return torch.tensor([pos.get(atom_key(a), -1) for a in model_atoms], dtype=torch.long)
+
+
+def align_atoms(X, idx):
+    """X (..., data atoms) bool in the model's atom order (`atom_alignment`; False where the data has none); X itself
+    for idx None."""
+    if idx is None:
+        return X
+    return X[..., idx.clamp(min=0)] & (idx >= 0)
+
+
 class VideoTokens:
     """The per-video arrays the tokens of any frame are built from (`frame`)."""
 
-    def __init__(self, vid, video_atoms, boxes, num_atoms, X=None):
-        self.X = step05.build_video_tensor(video_atoms, num_atoms) if X is None else X     # (T, N, A)
-        self.T = self.X.shape[0]
+    def __init__(self, vid, video_atoms, boxes, num_atoms, X=None, atom_idx=None):
+        """atom_idx: `atom_alignment` (the data's label atoms in the model's order), None: the same vocabulary. The
+        boxes (has) from the data's own atoms, the features from the aligned ones."""
+        X = step05.build_video_tensor(video_atoms, num_atoms) if X is None else X
+        self.T = X.shape[0]
         agent_ids = step05.video_agent_ids(video_atoms)
-        self.vb, classes, self.has = step05._agent_boxes(boxes, vid, video_atoms, self.X)
+        self.vb, classes, self.has = step05._agent_boxes(boxes, vid, video_atoms, X)
+        self.X = align_atoms(X, atom_idx)                                    # (T, N, model atoms)
         self.ego_n = agent_ids.get(None)
         self.sumo_id = {n: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, n in agent_ids.items()}
         self.is_tl = torch.tensor([c in ("TL", "OthTL") for c in classes], dtype=torch.bool)
@@ -500,9 +524,11 @@ def between_symbolic(j, arm, inc, vb):
 class ArmPredictor:
     """Per-row arm classes for `hand_rules` (the literals arm:<class> predicted, armgt:<class> the simulator's)."""
 
-    def __init__(self, dataset, model_file=None, device="cpu"):
+    def __init__(self, dataset, model_file=None, device="cpu", atom_idx=None):
+        """atom_idx: `atom_alignment` for a model trained on another dataset (sim2real), None: the same one."""
         self.dataset = Path(dataset)
         self.device = device
+        self.atom_idx = atom_idx
         self.model = load_model(model_file, device) if model_file else None
         index_file = self.dataset / "meta" / "maps.json"
         self.index = json.loads(index_file.read_text()) if index_file.exists() else None
@@ -514,7 +540,7 @@ class ArmPredictor:
         arm unknown; inc / stop: an arm-only model). between: `between_symbolic` on the predicted arm / inc of the
         frame's vehicles."""
         out = torch.full((len(n), 6), -1, dtype=torch.long)
-        vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
+        vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X, self.atom_idx)
         world = arms = angles = None
         if need_gt:
             world = load_world(str(self.dataset), vid)
@@ -568,7 +594,7 @@ class ArmPredictor:
             raise ValueError(f"the arm_former model has no head {missing} (retrain --arm_former)")
         names = list(HEADS)[:len(self.model.heads_out)]
         out = {h: torch.full((len(n),), -1, dtype=torch.long) for h in heads}
-        vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
+        vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X, self.atom_idx)
         for tt in torch.unique(t).tolist():
             sel = torch.nonzero(t == tt).flatten()
             if not vt.has[tt].any():

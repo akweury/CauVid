@@ -163,8 +163,10 @@ class JunVisibility:
     """Per-frame junction literals of a video for `hand_rules`: "seen" (the simulator: >= min_px of a junction in
     the image) and "pred" (the logistic model this script saved, `MODEL_FILE`: probability >= its threshold)."""
 
-    def __init__(self, dataset, model_file=None):
+    def __init__(self, dataset, model_file=None, atom_idx=None):
+        """atom_idx: `arm_former.atom_alignment` for a model trained on another dataset (sim2real), None: the same."""
         self.dataset = Path(dataset)
+        self.atom_idx = atom_idx
         self.nets = {}
         self.model = torch.load(model_file, map_location="cpu") if model_file else None
 
@@ -184,6 +186,9 @@ class JunVisibility:
             if self.model is None:
                 raise FileNotFoundError("jun:pred needs the model of jun_visible.py (run --jun_visible first)")
             m = self.model
+            if self.atom_idx is not None:
+                from src.exp_roadpp.arm_former import align_atoms
+                X = align_atoms(X, self.atom_idx)
             if "num_atoms" in m and X.shape[2] != m["num_atoms"]:
                 raise ValueError(f"jun model expects {m['num_atoms']} label atoms, got {X.shape[2]}")
             F = video_features(X, video_tl_h(vb, classes))[:, m["cols"]].float()
