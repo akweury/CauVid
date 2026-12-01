@@ -41,6 +41,9 @@ VEHICLES = {"Car", "MedVeh", "LarVeh", "Bus", "SmalVeh", "EmVeh", "Mobike", "Cyc
 KINDS = ("pre", "post", "none")
 FPS = 10.0
 MIN_RUN = 5                 # frames
+PARKING = {"parking", "LftParking", "rightParking"}
+STATIC = 0.95               # a track with the Stop label in this share of its frames: parked (`video_runs`)
+EXCLUDED = Counter()        # tracks left out (parked), per reason, over the calls of `video_runs`
 MAJORITY = 0.8
 FEATURES = (["n_frames", "dcx", "dby", "dcx_s", "dby_s", "dlogh_s", "cx_mean", "by_mean", "cx_first", "cx_last",
              "by_first", "by_last"] + [f"lab_{x}" for x in LABELS] + [f"kind_{k}" for k in KINDS]
@@ -120,14 +123,31 @@ def run_features(t, idx, kind, av, post_idx):
     return [f[k] for k in FEATURES]
 
 
-def video_runs(data, labels):
-    """[(tube_uid, kind, indices, features)] of one video."""
+def parked(t):
+    """Why the track is a parked vehicle (2026-12-01, the user: parked cars get no arm): a parking location label,
+    or the Stop label in >= STATIC of its frames; None if not."""
+    if any(s & PARKING for s in t["labs"]):
+        return "parking label"
+    if sum("Stop" in s for s in t["labs"]) >= STATIC * len(t["labs"]):
+        return "stopped the whole track"
+    return None
+
+
+def video_runs(data, labels, kinds=KINDS):
+    """[(tube_uid, kind, indices, track, features)] of one video, the runs of the kinds given; parked vehicles
+    (`parked`) left out (counted in EXCLUDED)."""
     tr, av = tracks(data, labels)
     out = []
     for uid, t in tr.items():
+        why = parked(t)
+        if why:
+            EXCLUDED[why] += 1
+            continue
         rs = runs(t)
         post = next((i for k, i in rs if k == "post"), None)
         for kind, idx in rs:
+            if kind not in kinds:
+                continue
             out.append((uid, kind, idx, t, run_features(t, idx, kind, av, post if kind == "pre" else None)))
     return out
 
@@ -151,7 +171,7 @@ def sumo_truth(world, arms, angles, uid, t, idx):
     return a if n >= MAJORITY * sum(c.values()) else None
 
 
-def sumo_set(dataset, vids, labels, index):
+def sumo_set(dataset, vids, labels, index, keep=KINDS):
     X, y, kinds = [], [], []
     for vid in tqdm(vids, desc="SUMO runs"):
         f = dataset / "gt" / f"{vid}_gt.json"
@@ -162,7 +182,7 @@ def sumo_set(dataset, vids, labels, index):
             world = json.load(fh)
         arms = af.ego_arms(world, len(world) + 2)
         angles = af.map_angles(dataset, vid, index)
-        for uid, kind, idx, t, feat in video_runs(data, labels):
+        for uid, kind, idx, t, feat in video_runs(data, labels, keep):
             a = sumo_truth(world, arms, angles, uid, t, idx)
             if a is not None:
                 X.append(feat)
@@ -171,14 +191,14 @@ def sumo_set(dataset, vids, labels, index):
     return np.array(X), np.array(y), np.array(kinds)
 
 
-def roadpp_set(target, n_videos):
+def roadpp_set(target, n_videos, keep=KINDS):
     labels = load_labels(target)
     db_file = target / "road_waymo_trainval_v1.0.json"
     X, kinds = [], []
     files = sorted((target / "gt").glob("*_gt.json"))[:n_videos]
     for f in tqdm(files, desc="roadpp runs"):
         data = json.loads(f.read_text())["data"]
-        for _uid, kind, _idx, _t, feat in video_runs(data, labels):
+        for _uid, kind, _idx, _t, feat in video_runs(data, labels, keep):
             X.append(feat)
             kinds.append(kind)
     return np.array(X), np.array(kinds), (db_file.exists(), len(files))
@@ -209,6 +229,9 @@ def main():
     parser.add_argument("--al_min_leaf", type=int, default=30)
     parser.add_argument("--al_target", type=str, default="", help="the roadpp dataset (default: ../../roadpp)")
     parser.add_argument("--al_target_videos", type=int, default=300)
+    parser.add_argument("--al_kinds", type=str, default="pre,post",
+                        help="the run kinds labelled (2026-12-01, the user: only the runs entering or leaving the "
+                             "junction; 'none', a track without Jun, is mostly not at a junction on roadpp)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     from sklearn.ensemble import RandomForestClassifier
@@ -219,8 +242,11 @@ def main():
     index_file = dataset / "meta" / "maps.json"
     index = json.loads(index_file.read_text()) if index_file.exists() else None
     split = json.loads((dataset / "meta" / "map_split.json").read_text())["splits"]
-    Xtr, ytr, ktr = sumo_set(dataset, split["train"][:args.al_train_videos], labels, index)
-    Xte, yte, kte = sumo_set(dataset, split["test"][:args.al_test_videos], labels, index)
+    kinds = tuple(k.strip() for k in args.al_kinds.split(",") if k.strip())
+    Xtr, ytr, ktr = sumo_set(dataset, split["train"][:args.al_train_videos], labels, index, kinds)
+    Xte, yte, kte = sumo_set(dataset, split["test"][:args.al_test_videos], labels, index, kinds)
+    excluded_sumo = dict(EXCLUDED)
+    EXCLUDED.clear()
     tree = DecisionTreeClassifier(max_depth=args.al_depth, min_samples_leaf=args.al_min_leaf, class_weight="balanced",
                                   random_state=0).fit(Xtr, ytr)
     forest = RandomForestClassifier(n_estimators=200, min_samples_leaf=5, class_weight="balanced", n_jobs=-1,
@@ -236,9 +262,9 @@ def main():
     with open(out / "arm_labeler.pkl", "wb") as fh:
         pickle.dump({"tree": tree, "forest": forest, "features": FEATURES, "arms": ARMS}, fh)
 
-    md = ["# Hindsight arm labeler (SUMO, scored on unseen test maps)", "",
+    md = [f"# Hindsight arm labeler (SUMO, scored on unseen test maps; runs {', '.join(kinds)})", "",
           f"Runs with a clear simulator arm: train {len(ytr)} {res['train_classes']}, test {len(yte)} "
-          f"{res['test_classes']}.", ""]
+          f"{res['test_classes']}. Parked tracks left out (SUMO train + test): {excluded_sumo}.", ""]
     for name in ("tree", "forest"):
         md += [f"## {name}" + (f" (depth {args.al_depth})" if name == "tree" else " (200 trees, upper bound)"), "",
                "| min probability | coverage | precision | " + " | ".join(f"{a} P / R" for a in ARMS) + " |",
@@ -255,14 +281,16 @@ def main():
 
     # roadpp: the same features, their distribution beside SUMO's, and the tree's labels
     if (target / "gt").exists():
-        Xr, kr, _info = roadpp_set(target, args.al_target_videos)
+        Xr, kr, _info = roadpp_set(target, args.al_target_videos, kinds)
         if len(Xr):
             P = tree.predict_proba(Xr)
             pred, conf = P.argmax(1), P.max(1)
             res["roadpp"] = {"runs": len(Xr), "kinds": {k: int((kr == k).sum()) for k in KINDS},
                              "labelled": {str(th): {ARMS[c]: int(((conf >= th) & (pred == c)).sum())
                                                      for c in range(len(ARMS))} for th in (0.0, 0.9)}}
+            res["roadpp"]["parked_excluded"] = dict(EXCLUDED)
             md += ["", f"## roadpp ({args.al_target_videos} videos, {len(Xr)} runs; no truth)", "",
+                   f"Parked tracks left out: {dict(EXCLUDED)}.", "",
                    f"Run kinds: roadpp {res['roadpp']['kinds']}, SUMO test {dict(Counter(kte.tolist()))}.", "",
                    "Labels of the tree: all " + str(res["roadpp"]["labelled"]["0.0"]) + "; probability >= 0.9 "
                    + str(res["roadpp"]["labelled"]["0.9"]), "",
