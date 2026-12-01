@@ -74,7 +74,8 @@ LABEL_CANDS = ([f"lab:{x}" for x in hr.LAB_NAMES] + ["jun:lab", "jun:lab2s", "vj
                + [f"vtl:{c}" for c in hr.TL_COLORS]
                + [f"vtl_arm_{a}:{c}" for a in hr.TL_ARMS for c in hr.TL_COLORS]
                + [x for x in hr.BOX_LITS if not x.startswith("!")]
-               + [f"{k}:{c}" for k, cs in hr.geo3d.LITS.items() for c in cs if not (cs == ("no", "yes") and c == "no")])
+               + [f"{k}:{c}" for k, cs in hr.geo3d.LITS.items() for c in cs if not (cs == ("no", "yes") and c == "no")]
+               + [f"dir:{d}" for d in hr.DIR_CLASSES])          # the direction model (`dir_model`), if trained
 
 
 def candidates(kind):

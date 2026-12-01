@@ -174,6 +174,40 @@ def load_runs(dataset, human_file, n_videos, labeler, pseudo_p):
     return out
 
 
+DIR_MODEL = "dir_model.pkl"         # in <exp>/rule_lab
+
+
+def predicate_inputs(vb, has, X, lab, n, t):
+    """(rows, features) the inputs of the saved model ("box + labels", as `frame_inputs` and the run kind) of agent
+    n[i] at frame t[i] from the tensors of `hand_rules.box_columns` (vb (T, N, 4) boxes, has (T, N), X (T, N, A) the
+    label atoms, lab `geo3d.label_index`), and (rows,) bool known (a box at t). Only frames <= t."""
+    T = vb.shape[0]
+    cx = (vb[..., 0] + vb[..., 2]) / 2
+    h = (vb[..., 3] - vb[..., 1]).clamp(min=1e-4)
+    labs = torch.stack([X[:, :, lab[x]].any(dim=2) if lab.get(x) else torch.zeros(X.shape[:2], dtype=torch.bool)
+                        for x in al.LABELS], dim=2)                             # (T, N, labels)
+    jun = X[:, :, lab["Jun"]].any(dim=2) if lab.get("Jun") else torch.zeros(X.shape[:2], dtype=torch.bool)
+    been = torch.cat([torch.zeros((1, jun.shape[1]), dtype=torch.long), jun.long().cumsum(0)[:-1]]) > 0  # before t
+    F = np.zeros((len(n), len(BOX_FEATS) + len(al.LABELS) + 2))
+    known = np.zeros(len(n), dtype=bool)
+    for r, (a, f) in enumerate(zip(n.tolist(), t.tolist())):
+        if f >= T or not has[f, a]:
+            continue
+        known[r] = True
+        past = torch.nonzero(has[max(f - PAST, 0):f, a]).flatten()
+        if len(past):
+            j = max(f - PAST, 0) + int(past[0])
+            dt = max((f - j) / al.FPS, 0.1)
+            mot = [float(cx[f, a] - cx[j, a]) / dt, float(vb[f, a, 3] - vb[j, a, 3]) / dt,
+                   float(torch.log(h[f, a] / h[j, a])) / dt, 1.0]
+        else:
+            mot = [0.0, 0.0, 0.0, 0.0]
+        post = bool(been[f, a])
+        F[r] = [mot[0], mot[1], mot[2], float(cx[f, a]), float(vb[f, a, 3]), mot[3]] + \
+            [float(v) for v in labs[f, a]] + [float(not post), float(post)]
+    return F, known
+
+
 def main():
     parser = utils_pipe.get_parser()
     parser.add_argument("--dm_videos", type=int, default=300, help="roadpp videos for the pseudo labels (the first)")
@@ -277,14 +311,22 @@ def main():
     hr2 = [r for r in hr_ if r["arm"] in ("own", "opp")]
     res["sumo_labeler_arm_acc_own_opp"] = float(np.mean([r["pred"] == r["arm"] for r in hr2])) if hr2 else None
 
-    # the model of all the data (the "all" set), for a predicate later
-    pca = PCA(n_components=args.dm_pca, random_state=0).fit(E)
-    final = make("box").fit(np.hstack([B, L, N, pca.transform(E)]), y)          # "all + neighbours"
+    # the model of all the data, for the predicate dir:<direction> (`hand_rules`, `predicate_inputs`): the set
+    # "box + labels" (2026-12-01, the user: the best set, no neighbours; it was best in the cross-validation too:
+    # run accuracy 0.787, all 0.782, with neighbours 0.759)
+    # only the videos of the train split (the rules are scored on val: a direction model that saw a val video would
+    # flatter it); the split = the videos of the train box file (step_dataset)
+    train_vids = set(torch.load(args.output_dir / "step_dataset_output" / "atoms" / "train_boxes.pt",
+                                map_location="cpu"))
+    in_train = np.isin(groups, list(train_vids))
+    final = make("box").fit(np.hstack([B, L])[in_train], y[in_train])
+    res["final_model"] = {"frames": int(in_train.sum()), "runs": int(len(set(run_of[in_train]))),
+                          "left_out_not_train_split": int((~in_train).sum())}
     out = args.output_dir / "rule_lab"
-    with open(out / "dir_model.pkl", "wb") as fh:
-        pickle.dump({"pca": pca, "clf": final, "dirs": DIRS, "box_feats": BOX_FEATS, "labels": list(al.LABELS),
-                     "inputs": "box, labels + kind, neighbours (neighbour_inputs), pixels (PCA)",
-                     "margin": args.dm_margin, "past": PAST}, fh)
+    with open(out / DIR_MODEL, "wb") as fh:
+        pickle.dump({"clf": final, "set": "box + labels", "dirs": DIRS, "box_feats": BOX_FEATS,
+                     "train_videos_only": True,
+                     "labels": list(al.LABELS), "past": PAST}, fh)
 
     md = ["# Direction of a vehicle from its current and past frames (roadpp, human labels)", "",
           f"Runs: human {res['runs']['human']}, pseudo {res['runs']['pseudo']} (SUMO labeler p >= {args.dm_pseudo_p}); "
@@ -301,6 +343,9 @@ def main():
                "|---|" + "---|" * len(DIRS)]
         md += [f"| {d} | " + " | ".join(str(x) for x in row) + " |" for d, row in zip(DIRS, s["confusion"])]
         md.append("")
+    md += [f"Saved model (dir_model.pkl, the set box + labels): the train-split videos only, "
+           f"{res['final_model']['runs']} runs / {res['final_model']['frames']} frames "
+           f"({res['final_model']['left_out_not_train_split']} frames of val / test videos left out)."]
     rep = config.sync_dir(args, "dir_model")
     (rep / "dir_model.json").write_text(json.dumps(res, indent=1))
     (rep / "dir_model.md").write_text("\n".join(md) + "\n")

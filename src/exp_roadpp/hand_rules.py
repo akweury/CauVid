@@ -68,6 +68,7 @@ import hashlib
 import random
 import re
 import types
+from pathlib import Path
 
 import torch
 from tqdm import tqdm
@@ -274,6 +275,15 @@ LAB_NAMES = ("Stop", "Brake", "MovAway", "MovTow", "Mov", "TurLft", "TurRht", "M
              "parking", "LftParking", "rightParking", "BusStop", "xing")
 LAB_LITS = [f"{p}lab:{x}" for x in LAB_NAMES for p in ("", "!")]
 READABLE.update({f"lab:{x}": f"has_label_{x}" for x in LAB_NAMES})
+
+
+# (2026-12-01, the user: the direction model as a predicate) dir:<same / opposite / crossing>: the direction of the
+# row's vehicle relative to the ego, the class of `dir_model` (rule_lab/dir_model.pkl of this experiment, trained on
+# the human labels of roadpp; inputs: the box over the last second and the labels at t); "!dir:<d>": known and
+# another class; unknown without a box
+DIR_CLASSES = ("same", "opposite", "crossing")
+DIR_LITS = [f"{p}dir:{d}" for d in DIR_CLASSES for p in ("", "!")]
+READABLE["dir"] = "predicted_direction"
 
 
 def af_head(x):
@@ -563,7 +573,7 @@ def label_atoms(cfg, cls=None, label=None):
 
 def arm_literals(spec):
     """The arm literals written in a rules spec."""
-    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS + LAB_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS + LAB_LITS + DIR_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
 
 
 def ext_literals(spec):
@@ -647,6 +657,14 @@ the arm is unknown)."""
     geo_lits = [x for x in ext_lits if x.lstrip("!").startswith("geo_")]
     nn_lits = [x for x in ext_lits if x.lstrip("!").startswith("nn_jun:")]
     lab_rows = [x for x in ext_lits if x.lstrip("!").startswith("lab:")]
+    dir_lits = [x for x in ext_lits if x.lstrip("!").startswith("dir:")]
+    dir_model = None
+    if dir_lits:
+        import pickle
+        from src.exp_roadpp import dir_model as dmod
+        with open(Path(cfg["unique_atoms_file"]).parents[2] / "rule_lab" / dmod.DIR_MODEL, "rb") as fh:
+            dir_model = pickle.load(fh)
+        dir_lab = geo3d.label_index(utils_data.load_json(cfg["unique_atoms_file"]))
     lab_idx = geo3d.label_index(utils_data.load_json(cfg["unique_atoms_file"])) if lab_rows else {}
     geo_lab = geo3d.label_index(utils_data.load_json(cfg["unique_atoms_file"])) if geo_lits else None
     af_pred = sorted({af_head(x)[1] for x in af_lits if af_head(x)[0] == "af"})
@@ -718,6 +736,14 @@ the arm is unknown)."""
                 else:                                           # stop:approach: on an incoming lane and stopped
                     val, kn = (inc == 1) & (stp == 1), (inc >= 0) & (stp >= 0)
                 jc[rows, ext_lits.index(x)] = (kn & ~val) if x.startswith("!") else val
+        if dir_lits:                                            # the direction model's class, -1 unknown
+            Fd, kd = dmod.predicate_inputs(vb, has, X, dir_lab, n, t)
+            cls = torch.full((len(n),), -1, dtype=torch.long)
+            if kd.any():
+                cls[torch.from_numpy(kd)] = torch.from_numpy(dir_model["clf"].predict(Fd[kd])).long()
+            for x in dir_lits:
+                ci = list(dir_model["dirs"]).index(x.split(":", 1)[1])
+                jc[rows, ext_lits.index(x)] = ((cls >= 0) & (cls != ci)) if x.startswith("!") else (cls == ci)
         for x in lab_rows:                                      # the agent's own label at the row's frame
             idx = lab_idx.get(x.lstrip("!")[len("lab:"):], [])
             val = X[t, n][:, idx].any(dim=1) if idx else torch.zeros(len(n), dtype=torch.bool)
@@ -824,11 +850,17 @@ def columns_cache_file(args, d, split, rule_lab, atom_idx):
     return args.output_dir / "data_cache" / "hr_cols" / f"{split}_{h.hexdigest()[:12]}.pt"
 
 
-def nn_stamp(rule_lab):
-    """The jun baseline model file (size, mtime) of rule_lab: its nn_jun columns are kept only while it is the same
-    (not in the cache file's hash: a new model would drop every cached column)."""
-    fp = rule_lab / arm_former.JUN_MODEL.format("scene")
-    return f"{fp.stat().st_size}:{fp.stat().st_mtime}" if fp.exists() else "-"
+STAMPED = ("nn_jun:", "dir:")           # literal columns kept only while their model file is the same (`nn_stamp`)
+
+
+def nn_stamp(rule_lab, exp_rule_lab=None):
+    """The model files (size, mtime) of the STAMPED literals: the jun baseline of rule_lab and the direction model of
+    the experiment's own rule_lab (exp_rule_lab); their cached columns are kept only while they are the same (not in
+    the cache file's hash: a new model would drop every cached column)."""
+    out = []
+    for fp in (rule_lab / arm_former.JUN_MODEL.format("scene"), (exp_rule_lab or rule_lab) / "dir_model.pkl"):
+        out.append(f"{fp.stat().st_size}:{fp.stat().st_mtime}" if fp.exists() else "-")
+    return "|".join(out)
 
 
 def cached_box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, ext_lits, cache_file, stamp="-"):
@@ -838,7 +870,7 @@ def cached_box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, ext_lits, ca
     the cached nn_jun columns of another jun model are dropped."""
     cache = torch.load(cache_file) if cache_file is not None and cache_file.exists() else None
     if cache is not None and cache.get("nn_stamp", "-") != stamp:
-        cache["ext"] = {x: v for x, v in cache["ext"].items() if not x.lstrip("!").startswith("nn_jun:")}
+        cache["ext"] = {x: v for x, v in cache["ext"].items() if not x.lstrip("!").startswith(STAMPED)}
     missing = [x for x in ext_lits if cache is None or x not in cache["ext"]]
     if cache is None or missing:
         out, tl_h, leave, jc = box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, missing)
@@ -1041,7 +1073,7 @@ def prepare(args, cfg):
     jun, arm = ext_sources(spec, args.dataset_path, rule_lab, device, atom_idx)
 
     known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS
-                                   + LAB_LITS + dist_literals(spec) + nn_literals(spec) + leave_literals(spec)}}
+                                   + LAB_LITS + DIR_LITS + dist_literals(spec) + nn_literals(spec) + leave_literals(spec)}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
     lits = {t for r in rules + ([scope] if scope else []) for t in rule_literals(r)}
@@ -1077,7 +1109,7 @@ def prepare(args, cfg):
         bc, tl_h, leave, jc = cached_box_columns(d, cfg, sp, training_data["num_atoms"], args.hr_edge, args.hr_move,
                                                  jun, arm, ext_lits,
                                                  columns_cache_file(args, d, sp, rule_lab, atom_idx),
-                                                 nn_stamp(rule_lab))
+                                                 nn_stamp(rule_lab, args.output_dir / "rule_lab"))
         d["F"] = torch.cat([d["F"], bc] + [tl_column(tl_h, x)[:, None] for x in tl_lits] + [jc], dim=1)
         data[sp] = split_tables(d, torch.arange(d["F"].shape[1]), device)
         if sim is not None:
