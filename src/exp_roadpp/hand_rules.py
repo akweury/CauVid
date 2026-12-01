@@ -217,6 +217,8 @@ READABLE = {
     "egojungt:before": "ego_before_junction",
     "jun:seen": "junction_in_view",                                  # the simulator: junction surface in the image
     "jun:pred": "predicted_junction_in_view",                        # the `jun_visible` model
+    "jun:lab": "junction_in_view_by_labels",                         # another agent has the Jun label now
+    "jun:lab2s": "junction_in_view_by_labels_2s",                    # ... at some frame of the last 2 s
     "firstgt:road": "car_closest_to_junction_on_its_road",        # no vehicle on its incoming road (any lane) closer
     "egomovgt:yes": "ego_moving",
     "oppmovgt:yes": "opposite_road_vehicle_moving",
@@ -429,6 +431,12 @@ LEAVE_NEVER = 10 ** 9
 
 ARM_MODEL = "arm_former_scene.pt"      # in <output_dir>/rule_lab (`arm_former`)
 JUN_LITS = ["jun:seen", "!jun:seen", "jun:pred", "!jun:pred"]
+# (2026-12-01, the user: jun:seen on roadpp, no simulator) jun:lab: another agent of the frame (not the row's own) holds
+# the Jun location label at the row's frame (the junction is in view); jun:lab2s: at some frame of the last
+# LAB_WINDOW frames (2 s; an empty junction in view between two cars). Current / past labels only; the same labels on
+# SUMO (`synth/sumo/labels.py`), so the same literal on both datasets.
+JUN_LAB = {"jun:lab": 1, "jun:lab2s": 20}                            # frames back, the row's frame included
+JUN_LITS += [f"{p}{x}" for x in JUN_LAB for p in ("", "!")]
 
 
 def jun_literals(spec):
@@ -596,7 +604,9 @@ the arm is unknown)."""
     jc = torch.zeros((len(meta), len(ext_lits)), dtype=torch.bool)
     # the junction / arm models see the label atoms only (the vocabulary's first atoms, `step05.load_vocabulary`)
     num_label = len(utils_data.load_json(cfg["unique_atoms_file"])) if ext_lits else num_atoms
-    jun_lits = [x for x in ext_lits if x.lstrip("!").startswith("jun:")]
+    lab_lits = [x for x in ext_lits if x.lstrip("!") in JUN_LAB]
+    jun_atoms = label_atoms(cfg, label="Jun") if lab_lits else []
+    jun_lits = [x for x in ext_lits if x.lstrip("!").startswith("jun:") and x not in lab_lits]
     need_seen = any("seen" in x for x in jun_lits)
     need_pred = any("pred" in x for x in jun_lits)
     arm_lits = [x for x in ext_lits if x.lstrip("!").startswith("arm")]
@@ -633,6 +643,15 @@ the arm is unknown)."""
             if x.lstrip("!").startswith("leavegt:"):
                 soon = leave[rows] < float(x.split("<")[1][:-1]) * 10
                 jc[rows, ext_lits.index(x)] = ~soon if x.startswith("!") else soon
+        if lab_lits:                                            # agents in the junction (Jun label), per frame
+            J = X[:, :, jun_atoms].any(dim=2).long() if jun_atoms else torch.zeros(X.shape[:2], dtype=torch.long)
+            C = torch.cat([torch.zeros((1, J.shape[1]), dtype=torch.long), J.cumsum(0)])      # (T + 1, N)
+            Ct = C.sum(1)                                                                       # (T + 1,)
+            for x in lab_lits:
+                t0 = (t + 1 - JUN_LAB[x.lstrip("!")]).clamp(min=0)
+                others = (Ct[t + 1] - Ct[t0]) - (C[t + 1, n] - C[t0, n])  # Jun frames of the other agents
+                val = others > 0
+                jc[rows, ext_lits.index(x)] = ~val if x.startswith("!") else val
         if jun_lits:
             fc = jun.frame_columns(vid, X[:, :, :num_label], vb, classes, need_seen, need_pred)[t]           # (rows, [seen, pred])
             for x in jun_lits:

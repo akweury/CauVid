@@ -41,7 +41,7 @@ from src.exp_roadpp import arm_former, config, hand_rules as hr, step05, utils_d
 
 _ARMS = arm_former.CLASSES
 # no simulator truth (the boxes and label atoms are the input, as the user set on 2026-11-30)
-PRED_CANDS = (["inc:lane", "stop:approach", "slow:approach", "between:car", "near:yes", "vjtl:none", "jun:pred",
+PRED_CANDS = (["inc:lane", "stop:approach", "slow:approach", "between:car", "near:yes", "vjtl:none", "jun:pred", "jun:lab", "jun:lab2s",
                "tl:any"]
               + [f"vtl:{c}" for c in hr.TL_COLORS]
               + [f"vtl_arm_{a}:{c}" for a in hr.TL_ARMS for c in hr.TL_COLORS]
