@@ -68,8 +68,17 @@ PRED_CANDS = [x for x in PRED_CANDS if x not in OVERLAPPED]
 GT_CANDS = [x for x in GT_CANDS if x not in OVERLAPPED]
 
 
+# (2026-12-01, the user: rules on roadpp without any model, SUMO-trained or other) the labels of the agent, the
+# junction in view by the other agents' labels, the video's traffic lights, the box and the ground-plane geometry
+LABEL_CANDS = ([f"lab:{x}" for x in hr.LAB_NAMES] + ["jun:lab", "jun:lab2s", "vjtl:none", "tl:any"]
+               + [f"vtl:{c}" for c in hr.TL_COLORS]
+               + [f"vtl_arm_{a}:{c}" for a in hr.TL_ARMS for c in hr.TL_COLORS]
+               + [x for x in hr.BOX_LITS if not x.startswith("!")]
+               + [f"{k}:{c}" for k, cs in hr.geo3d.LITS.items() for c in cs if not (cs == ("no", "yes") and c == "no")])
+
+
 def candidates(kind):
-    base = {"pred": PRED_CANDS, "gt": GT_CANDS, "both": PRED_CANDS + GT_CANDS}[kind]
+    base = {"pred": PRED_CANDS, "gt": GT_CANDS, "both": PRED_CANDS + GT_CANDS, "labels": LABEL_CANDS}[kind]
     # tl:any / tl:none have no "!" form (each is the other's negation)
     return [p + x for x in base for p in ("", "!") if not (p and x.startswith("tl:"))] + \
         (["tl:none"] if "tl:any" in base else [])
@@ -233,7 +242,7 @@ def inner(rows, lits, core, used, args, trace):
 
 def main():
     parser = hr.add_args(utils_pipe.get_parser())
-    parser.add_argument("--js_lits", type=str, default="pred", choices=("pred", "gt", "both"))
+    parser.add_argument("--js_lits", type=str, default="pred", choices=("pred", "gt", "both", "labels"))
     parser.add_argument("--js_ref", type=str, default="", help="a hand rule set to compare (e.g. @<name>)")
     parser.add_argument("--js_keep", type=float, default=0.95, help="outer: keep this share of the recall per literal")
     parser.add_argument("--js_min_recall", type=float, default=0.85, help="outer: never below this x the scope's recall")

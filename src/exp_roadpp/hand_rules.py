@@ -266,6 +266,16 @@ READABLE.update({"geo_dist": "camera_distance_band", "geo_ahead": "geometric_veh
                  "geo_lead20": "geometric_vehicle_ahead_within_20m", "geo_lead_stop": "geometric_vehicle_ahead_stopped"})
 
 
+# (2026-12-01, the user: rules on roadpp without any model) lab:<Label>: the row's agent holds the label (action or
+# location, any of its atoms) at the row's frame; "!lab:<Label>": it does not. From the label atoms only, the same on
+# SUMO and roadpp. Not the junction label (the head of Car:Jun).
+LAB_NAMES = ("Stop", "Brake", "MovAway", "MovTow", "Mov", "TurLft", "TurRht", "MovLft", "MovRht", "IncatLft",
+             "IncatRht", "HazLit", "XingFmLft", "XingFmRht", "VehLane", "OutgoLane", "IncomLane", "LftPav", "RhtPav",
+             "parking", "LftParking", "rightParking", "BusStop", "xing")
+LAB_LITS = [f"{p}lab:{x}" for x in LAB_NAMES for p in ("", "!")]
+READABLE.update({f"lab:{x}": f"has_label_{x}" for x in LAB_NAMES})
+
+
 def af_head(x):
     """("af" / "afgt", head) of an AF_LITS literal, None for another literal."""
     kind = x.lstrip("!").split(":")[0]
@@ -553,7 +563,7 @@ def label_atoms(cfg, cls=None, label=None):
 
 def arm_literals(spec):
     """The arm literals written in a rules spec."""
-    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
+    return [x for x in ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS + LAB_LITS if re.search(r"(?<![!\w])" + re.escape(x) + r"(?![\w])", spec)]
 
 
 def ext_literals(spec):
@@ -636,6 +646,8 @@ the arm is unknown)."""
     af_lits = [x for x in ext_lits if af_head(x)]
     geo_lits = [x for x in ext_lits if x.lstrip("!").startswith("geo_")]
     nn_lits = [x for x in ext_lits if x.lstrip("!").startswith("nn_jun:")]
+    lab_rows = [x for x in ext_lits if x.lstrip("!").startswith("lab:")]
+    lab_idx = geo3d.label_index(utils_data.load_json(cfg["unique_atoms_file"])) if lab_rows else {}
     geo_lab = geo3d.label_index(utils_data.load_json(cfg["unique_atoms_file"])) if geo_lits else None
     af_pred = sorted({af_head(x)[1] for x in af_lits if af_head(x)[0] == "af"})
     af_gt = sorted({af_head(x)[1] for x in af_lits if af_head(x)[0] == "afgt"})
@@ -706,6 +718,10 @@ the arm is unknown)."""
                 else:                                           # stop:approach: on an incoming lane and stopped
                     val, kn = (inc == 1) & (stp == 1), (inc >= 0) & (stp >= 0)
                 jc[rows, ext_lits.index(x)] = (kn & ~val) if x.startswith("!") else val
+        for x in lab_rows:                                      # the agent's own label at the row's frame
+            idx = lab_idx.get(x.lstrip("!")[len("lab:"):], [])
+            val = X[t, n][:, idx].any(dim=1) if idx else torch.zeros(len(n), dtype=torch.bool)
+            jc[rows, ext_lits.index(x)] = ~val if x.startswith("!") else val
         if nn_lits:                                             # the neural baseline's probability, NaN unknown
             p = arm.jun_prob_rows(vid, atoms[vid], boxes, X[:, :, :num_label], n, t)
             for x in nn_lits:
@@ -1025,7 +1041,7 @@ def prepare(args, cfg):
     jun, arm = ext_sources(spec, args.dataset_path, rule_lab, device, atom_idx)
 
     known_lits = {**lit_of, **{b: None for b in BOX_LITS + tl_lits + JUN_LITS + ARM_LITS + LEAD_LITS + PRED_LITS + AF_LITS + GEO_LITS
-                                   + dist_literals(spec) + nn_literals(spec) + leave_literals(spec)}}
+                                   + LAB_LITS + dist_literals(spec) + nn_literals(spec) + leave_literals(spec)}}
     rules, labels = parse_rules(args.hr_rules, known_lits)
     scope = parse_rules(args.hr_scope, known_lits)[0][0] if args.hr_scope else None
     lits = {t for r in rules + ([scope] if scope else []) for t in rule_literals(r)}
