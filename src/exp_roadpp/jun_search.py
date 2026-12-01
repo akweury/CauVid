@@ -58,6 +58,12 @@ GT_CANDS = (["incgt:lane", "stopgt:approach", "slowgt:approach", "aheadgt:car", 
             + [f"egotlgt:{c}" for c in ("green", "amber", "red", "none")]
             + [f"tl_arm_{a}:{c}" for a in hr.TL_ARMS for c in hr.TL_COLORS]
             + [f"armgt:{k}" for k in _ARMS] + [f"afgt_{x}" for x in _AF])
+# (2026-12-01, the user: an old literal the new heads cover is left out, only the new one used) between:car /
+# aheadgt:car -> ahead; leadgt:waiting -> lead20; firstgt:road -> first; near:yes / distgt:<Xm -> dist
+OVERLAPPED = {"between:car", "near:yes", "aheadgt:car", "leadgt:waiting", "firstgt:road", "distgt:<10m",
+              f"distgt:<{hr.NEAR_M}m", "distgt:<50m"}
+PRED_CANDS = [x for x in PRED_CANDS if x not in OVERLAPPED]
+GT_CANDS = [x for x in GT_CANDS if x not in OVERLAPPED]
 
 
 def candidates(kind):
