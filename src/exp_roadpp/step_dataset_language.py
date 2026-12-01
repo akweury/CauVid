@@ -179,13 +179,18 @@ class Language:
                 action_intervals = self._rle_intervals(action_loc_pairs[seg_id], "action_ids")
                 location_intervals = self._rle_intervals(action_loc_pairs[seg_id], "loc_ids")
 
+                # end_frame exclusive (one past the run's last frame), as the ego's atoms above and every reader
+                # (`step_dataset.get_frame_pairs`: start_frame <= f < end_frame). 2026-12-01: it was the last frame
+                # itself, every interval lost its last frame and a one-frame interval was dropped; where an agent's
+                # labels all change in the same frame (e.g. entering the junction and turning) the frame before was
+                # empty, the agent not visible, the onset not counted (roadpp full Car:Jun: 59 of 241 onsets left).
                 for action_ids, seg_start, seg_end in action_intervals:
                     for action_id in action_ids:
                         atoms.append(self.predicates['action'].make_atom(
                             action_id=action_id,
                             agent_class=agent_class,
                             start_frame=seg_start,
-                            end_frame=seg_end,
+                            end_frame=seg_end + 1,
                             tube_uid=tube_uid,
                         ).to_dict())
                 for loc_ids, seg_start, seg_end in location_intervals:
@@ -194,7 +199,7 @@ class Language:
                             location_name=loc_id,
                             agent_class=agent_class,
                             start_frame=seg_start,
-                            end_frame=seg_end,
+                            end_frame=seg_end + 1,
                             tube_uid=tube_uid,
                         ).to_dict())
         else:

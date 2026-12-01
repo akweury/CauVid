@@ -103,7 +103,7 @@ def to_tabular_dataset(atoms, labels, prune_args=None):
         for entry in info:
             count_atom(agent_counts, av_counts, entry)
             all_seps.append(int(entry["start_frame"]))
-            all_seps.append(int(entry["end_frame"]) + 1)
+            all_seps.append(int(entry["end_frame"]))                 # end_frame exclusive (`video2atoms`)
         all_seps = sorted(set(all_seps))
         separator[id] = all_seps
 
@@ -114,7 +114,7 @@ def to_tabular_dataset(atoms, labels, prune_args=None):
             start = all_seps[i]
             end = all_seps[i + 1]
             for entry in info:
-                if int(entry["start_frame"]) <= start and int(entry["end_frame"]) >= end - 1:
+                if int(entry["start_frame"]) <= start and int(entry["end_frame"]) >= end:
                     if entry["agent_class"] == "av":
                         if current_data[i, -1] != -1:
                             discard_rows.append(i)

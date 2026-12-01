@@ -988,7 +988,9 @@ def load_training_data(cfg):
     the heads the models learn: never the geometry heads (inputs only), and not the noise
     heads if cfg["exclude_noise_heads"]."""
     data = load_data(cfg["training_data_file"]) if os.path.exists(cfg["training_data_file"]) else {}
-    if (data.get("min_off_frames") != cfg["min_off_frames"] or data.get("split") != SPLIT_SOURCE
+    # (2026-12-01) rebuilt also when the atom files are newer (a step_dataset rebuild, e.g. ATOMS_VERSION)
+    stale_atoms = bool(data) and not is_fresh(cfg["training_data_file"], cfg["train_atom_file"], cfg["val_atom_file"])
+    if (stale_atoms or data.get("min_off_frames") != cfg["min_off_frames"] or data.get("split") != SPLIT_SOURCE
             or data.get("roles", []) != list(cfg["roles"]) or data.get("geometry", []) != list(cfg["geometry"])
             or data.get("grid_tag", "") != grid_tag(cfg)):
         data = prepare_training_data(cfg)

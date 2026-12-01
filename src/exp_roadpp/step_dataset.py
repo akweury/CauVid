@@ -446,7 +446,9 @@ def _plot_onset_statistics(counts, unique_atoms, plot_file, top_k=15):
 # and the compressed files (the boxes are kept). "av_frames_v1": the ego's atoms from the per-frame
 # av_action_ids instead of the av_action_tubes (`video2atoms`). The vocabulary may change with it, and
 # steps 03 / 04 store atom indices: they rebuild when unique_atoms.json is newer than their outputs.
-ATOMS_VERSION = "av_frames_v1"
+# "agent_end_v2" (2026-12-01): the agents' interval atoms with an exclusive end_frame (`video2atoms`); the
+# rebuild drops all_atoms.json too (`_tracks_to_atoms` reuses it) and keeps the old video split (split_prev.json).
+ATOMS_VERSION = "agent_end_v2"
 
 
 def prepare_per_frame_atoms(language_model, cfg):
@@ -484,7 +486,16 @@ def prepare_per_frame_atoms(language_model, cfg):
     if version != expected:
         stale = [atoms_folder / f"{split}_atoms{suffix}.json" for split in ("train", "val", "test")
                  for suffix in ("", "_compressed")] + [atoms_folder / "unique_atoms.json"]
+        stale += [atoms_folder / "all_atoms.json"]                 # the cache of `_tracks_to_atoms`
         stale = [f for f in stale if f.exists()]
+        if stale and split_mode == "stratified" and split_from is None and (atoms_folder / "split.json").exists():
+            # keep the videos of each split (the stratified split would move videos with the new onset counts)
+            prev = atoms_folder / "split_prev.json"
+            (atoms_folder / "split.json").replace(prev)
+            split_from = prev
+            print(f"[Per Frame Atoms] keeping the video split of the old atoms ({prev})")
+        elif split_from is None and (atoms_folder / "split_prev.json").exists() and split_mode == "stratified":
+            split_from = atoms_folder / "split_prev.json"
         if stale:
             print(f"[Per Frame Atoms] atom files of version {version} (now {expected}): rebuilding "
                   + ", ".join(f.name for f in stale))
