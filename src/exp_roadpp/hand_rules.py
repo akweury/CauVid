@@ -67,6 +67,7 @@ import difflib
 import hashlib
 import random
 import re
+import types
 
 import torch
 from tqdm import tqdm
@@ -313,6 +314,13 @@ RULE_SETS["car_jun_near_nohead_noahead_pred"] = {
 # Not the same set of frames: the junction can be in view after the ego entered it.
 for _k in ("car_jun_near_nohead_noahead_pred12", "car_jun_near_nohead_noahead_pred"):
     RULE_SETS[_k + "_jv"] = {"rules": RULE_SETS[_k]["rules"], "scope": "predicted_junction_in_view"}
+# (2026-11-30, the user: stopped cars are never predicted) *_nostop: without head_free (the only rule that predicted
+# a stopped car); car_jun_near_nohead_noahead_pred_jv_nostop uses no simulator truth.
+for _k in ("car_jun_near_nohead_noahead_gt", "car_jun_near_nohead_noahead_pred_jv"):
+    RULE_SETS[_k + "_nostop"] = {
+        "rules": "; ".join(r.strip() for r in RULE_SETS[_k]["rules"].split(";")
+                           if r.strip() and not r.strip().startswith("head_free:=")),
+        "scope": RULE_SETS[_k]["scope"]}
 
 CAR_JUN = "; ".join([
     "Car:IncomLane(own)@1 & !Car:Stop(own)@1",                         # approaching on the incoming lane, moving
@@ -510,7 +518,7 @@ def ext_sources(spec, dataset, rule_lab, device="cpu"):
     jl, al = jun_literals(spec), arm_literals(spec) + dist_literals(spec)
     jun = (jun_visible.JunVisibility(dataset, rule_lab / jun_visible.MODEL_FILE if any("pred" in x for x in jl)
                                      else None) if jl else None)
-    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow", "between") for x in al)
+    need_model = any(x.lstrip("!").split(":")[0] in ("arm", "inc", "stop", "slow", "between", "near") for x in al)
     arm = (arm_former.ArmPredictor(dataset, rule_lab / ARM_MODEL if need_model else None, device) if al else None)          # also the leadgt literals
     return jun, arm
 
@@ -810,8 +818,8 @@ def onset_set(t, m):
     return {(v, n, tt + f) for v, n, tt, f in meta.tolist()}
 
 
-def main():
-    parser = utils_pipe.get_parser()
+def add_args(parser):
+    """The --hr_* arguments (`main`, also `jun_search`)."""
     parser.add_argument("--hr_head", type=str, default="Car:Jun")
     parser.add_argument("--hr_rules", type=str, default=CAR_JUN, help="rules ';' separated, literals ' & '")
     parser.add_argument("--hr_train_videos", type=int, default=1000, help="train videos (the first; 0: all)")
@@ -836,10 +844,14 @@ def main():
                              "before it; a rule row predicts it only this early")
     parser.add_argument("--hr_edge", type=float, default=0.02, help="box literals: a side this close to the border")
     parser.add_argument("--hr_move", type=int, default=5, help="box literals: frames of the move")
-    args = utils_pipe.parse_args(parser)
-    args = config.machine_setup(args)
-    args.run_dir = args.output_dir / "runs" / args.run_id
-    cfg = step05.get_cfg(config.get_step_05_input(args))
+    return parser
+
+
+def prepare(args, cfg):
+    """The rows of --hr_head on --hr_train_videos / --hr_val_videos with the literal columns of --hr_rules and
+    --hr_scope (both resolved, internal names), and the evaluation (`main`; also `jun_search`): a namespace with data
+    (per split: F, y, y_eval, meta, ...), col (literal text -> column of F), known (the rows that count), scope_onsets
+    (the onsets of recall), stats(sp, t, m) and mask(t, rule), rules / labels / scope, ... (every local below)."""
     device = cfg["device"]
     training_data = step05.load_training_data(cfg)
     model = step05.build_rule_net(training_data, cfg, 1).to(device)
@@ -849,13 +861,6 @@ def main():
 
     # rule text -> literal indices
     lit_of = {step05_mine.literal_text(model, names, m): m for m in range(model.num_literals)}
-    # every run in its own folder (statistics and keyframes; 2026-11-29, the user: download one folder):
-    # <output_dir>/sync/<date-time>_hand_<head>_<rule set name or rule hash>[_eventual]/ (`config.sync_dir`)
-    set_name = args.hr_rules[1:] if args.hr_rules.startswith("@") else None
-    args.hr_rules, args.hr_scope = resolve(args.hr_rules, "rules"), resolve(args.hr_scope, "scope")
-    run_tag = set_name or hashlib.md5((args.hr_rules + args.hr_scope).encode()).hexdigest()[:6]
-    run_out = config.sync_dir(args, f"hand_{args.hr_head.replace(':', '_')}_{run_tag}"
-                                    + ("_eventual" if args.hr_eventual == "True" else ""))
     spec = args.hr_rules + (f"; {args.hr_scope}" if args.hr_scope else "")      # every literal of rules and scope
     tl_lits = tl_literals(spec)
     ext_lits = ext_literals(spec)
@@ -919,9 +924,6 @@ def main():
                         "top": [[sel_names[i], float(share[i])] for i in order if share[i] > 0]}
         return out
 
-    out = []
-    union = {sp: torch.zeros(len(t["F"]), dtype=torch.bool, device=device) for sp, t in data.items()}
-    union_all = {sp: torch.zeros(len(t["F"]), dtype=torch.bool, device=device) for sp, t in data.items()}
     # Only rows with a known outcome count (2026-11-28, the user): a hit, or the agent stays in view over the hit
     # window; rows where it leaves the view before (no hit seen) are dropped from every number below.
     eventual = args.hr_eventual == "True"
@@ -990,6 +992,32 @@ def main():
         return s
 
     base = {sp: stats(sp, t, known[sp]) for sp, t in data.items()}
+
+    return types.SimpleNamespace(**{k: v for k, v in locals().items() if k != "args"})
+
+
+def main():
+    parser = add_args(utils_pipe.get_parser())
+    args = utils_pipe.parse_args(parser)
+    args = config.machine_setup(args)
+    args.run_dir = args.output_dir / "runs" / args.run_id
+    cfg = step05.get_cfg(config.get_step_05_input(args))
+    device = cfg["device"]
+    # every run in its own folder (statistics and keyframes; 2026-11-29, the user: download one folder):
+    # <output_dir>/sync/<date-time>_hand_<head>_<rule set name or rule hash>[_eventual]/ (`config.sync_dir`)
+    set_name = args.hr_rules[1:] if args.hr_rules.startswith("@") else None
+    args.hr_rules, args.hr_scope = resolve(args.hr_rules, "rules"), resolve(args.hr_scope, "scope")
+    run_tag = set_name or hashlib.md5((args.hr_rules + args.hr_scope).encode()).hexdigest()[:6]
+    run_out = config.sync_dir(args, f"hand_{args.hr_head.replace(':', '_')}_{run_tag}"
+                                    + ("_eventual" if args.hr_eventual == "True" else ""))
+    c = prepare(args, cfg)
+    (data, known, sim, sim_unknown, base, eventual, onset_counts, rules, labels, scope, col, used, mask, stats,
+     next_actions, H, S, w, sel_names, tr_ids, va_ids) = (
+        c.data, c.known, c.sim, c.sim_unknown, c.base, c.eventual, c.onset_counts, c.rules, c.labels, c.scope, c.col,
+        c.used, c.mask, c.stats, c.next_actions, c.H, c.S, c.w, c.sel_names, c.tr_ids, c.va_ids)
+    out = []
+    union = {sp: torch.zeros(len(t["F"]), dtype=torch.bool, device=device) for sp, t in data.items()}
+    union_all = {sp: torch.zeros(len(t["F"]), dtype=torch.bool, device=device) for sp, t in data.items()}
 
     text = rule_text
     for r, lab in list(zip(rules, labels)) + [(None, None)]:
