@@ -791,8 +791,10 @@ def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index, jun
     boxes = torch.load(bf, map_location="cpu")
     samples = []
     for vid in tqdm(sorted(atoms)[:max_videos or None], desc=f"{split}: frames"):
-        with gzip.open(dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
-            world = json.load(fh)
+        world = None
+        if jun_idx is None:                                  # the task jun: labels only, no world (roadpp has none)
+            with gzip.open(dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
+                world = json.load(fh)
         samples += video_samples(vid, atoms[vid], boxes, world, map_angles(dataset, vid, index), num_atoms, step,
                                  map_lanes(dataset, vid, index), jun_idx)
     return samples
