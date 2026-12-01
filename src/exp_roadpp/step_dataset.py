@@ -451,6 +451,33 @@ def _plot_onset_statistics(counts, unique_atoms, plot_file, top_k=15):
 ATOMS_VERSION = "agent_end_v2"
 
 
+def local_atoms_folder(atoms_folder):
+    """atoms_folder on the local disk (2026-12-01, the user: no NFS for the atom files; /storage-01 is NFS, the
+    30 GB JSON files of sumo_maps_v8 took most of a step_dataset run): with $CAUVID_LOCAL_CACHE (`run_roadpp_docker.sh`,
+    mounted at the same path in the container) the folder is <cache>/<its absolute path> and atoms_folder a symlink
+    to it, so every reader keeps the same path; an existing folder is moved there once (its files, then the
+    symlink). Without the variable, atoms_folder itself. Only the machine with that disk can read the files."""
+    import shutil
+    root = os.environ.get("CAUVID_LOCAL_CACHE")
+    if not root or atoms_folder.is_symlink():
+        return atoms_folder
+    local = Path(root) / str(atoms_folder.resolve()).lstrip("/")
+    local.mkdir(parents=True, exist_ok=True)
+    if atoms_folder.exists():
+        files = [f for f in atoms_folder.iterdir()]
+        print(f"[Per Frame Atoms] moving {len(files)} files of {atoms_folder} to the local disk {local} (once)")
+        for f in tqdm(files, desc="to the local disk"):
+            if not f.name.endswith(".tmp"):                     # a killed run's partial file: dropped
+                shutil.move(str(f), str(local / f.name))
+            else:
+                f.unlink()
+        atoms_folder.rmdir()
+    atoms_folder.parent.mkdir(parents=True, exist_ok=True)
+    atoms_folder.symlink_to(local, target_is_directory=True)
+    print(f"[Per Frame Atoms] {atoms_folder} -> {local}")
+    return atoms_folder
+
+
 def prepare_per_frame_atoms(language_model, cfg):
     data_num = cfg["data_num"]
     track_dir = cfg["track_dir"]
@@ -463,7 +490,7 @@ def prepare_per_frame_atoms(language_model, cfg):
         all_track_files = all_track_files[:int(data_num)]
 
     train_indices, val_indices, test_indices = _split_example_indices(len(all_track_files))
-    atoms_folder= Path(output_dir) / "atoms" 
+    atoms_folder = local_atoms_folder(Path(output_dir) / "atoms")
     os.makedirs(atoms_folder, exist_ok=True)
     version_file = atoms_folder / "atoms_version.txt"
     version = version_file.read_text().strip() if version_file.exists() else None
