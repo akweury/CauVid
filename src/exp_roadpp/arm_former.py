@@ -22,6 +22,7 @@ Writes <output_dir>/sync/<date-time>_arm_former/arm_former.md / .json and <outpu
 import functools
 import gzip
 import json
+import math
 import re
 from pathlib import Path
 
@@ -43,8 +44,30 @@ HEADS = {"arm": CLASSES, "inc": ("no", "yes"), "stop": ("no", "yes"),
          "dist": ("<10m", "10-25m", "25-50m", ">50m"), "tta": ("<2s", "2-5s", "5-10s", ">10s"),
          # (2026-11-30, the user: distance_to_stop_line as a two-bin head) near: the vehicle's front within NEAR_M of
          # the stop line (vehicles on an incoming edge); the hand rules' distance_to_stop_line:<20m
-         "near": (">=20m", "<20m")}
+         "near": (">=20m", "<20m"),
+         # (2026-12-01, the user) general predicates for every head: the current world state only (no future), none
+         # the same as a ROAD++ label (Stop, Brake, IncatLft / IncatRht / HazLit, Jun, MovLft / MovRht, the traffic
+         # light colours are labels already). `general_labels`, `ego_labels`.
+         "out": ("no", "yes"),                                   # on an outgoing edge "C2<arm>" (left the junction)
+         "lane": ("only", "rightmost", "middle", "leftmost"),    # its lane on its edge (not in the junction)
+         "speed": ("slow", "mid", "fast"),                       # moving vehicles (speed >= STOP_MS), SPEED_EDGES
+         "accel": ("no", "yes"),                                 # acceleration > ACC_MS2
+         "ahead": ("no", "yes"),                                 # incoming: a vehicle ahead on its lane, any distance
+         "lead20": ("no", "yes"),                                # incoming: a vehicle ahead on its lane within LEAD_M
+         "lead_stop": ("no", "yes"),                             # incoming: the nearest vehicle ahead is stopped
+         "first": ("no", "yes"),                                 # incoming: the closest to the stop line of its road
+         "conflict": ("no", "yes"),                              # incoming: another arm's vehicle about to enter
+         "ped_front": ("no", "yes"),                             # incoming: a pedestrian on the crossing ahead
+         "ego_before": ("no", "yes"),                            # the ego token: the ego still before the junction
+         "ego_dist": ("<10m", "10-25m", "25-50m", ">50m")}       # the ego token: the ego's distance to its stop line
+EGO_HEADS = ("ego_before", "ego_dist")    # labelled on the ego token only (every other head: the other vehicles)
 NEAR_M = 20.0                         # m, `HEADS["near"]` (= hand_rules.NEAR_M)
+SPEED_EDGES = (3.0, 8.0)              # m/s, `HEADS["speed"]`
+ACC_MS2 = 1.0                         # m/s^2, `HEADS["accel"]` (the instantaneous SUMO acceleration)
+# `HEADS["conflict"]`: a vehicle on another incoming edge within CONFLICT_M of its stop line at >= CONFLICT_MS
+# (2026-12-01, sumo_maps_v8, 20 videos: 38 % of the incoming vehicles; any distance / any vehicle in the junction ~97 %)
+CONFLICT_M, CONFLICT_MS = 10.0, 3.0
+PED_M = 6.0         # m, `HEADS["ped_front"]`: a pedestrian on a crossing this close to the vehicle's stop line (17 %)
 DIST_EDGES = (10.0, 25.0, 50.0)       # m
 TTA_EDGES = (2.0, 5.0, 10.0)          # s
 FPS = 10.0
@@ -90,14 +113,23 @@ def arm_class(road, ego_arm, angles):
     return CLASSES.index("left" if d < 0 else "right")
 
 
-def map_angles(dataset, vid, index):
-    """{arm: angle} of the video's map (maps.json spec; the default four-way junction without an index)."""
+def map_spec(dataset, vid, index):
+    """The video's map spec (maps.json; the default four-way junction without an index)."""
     if index is None:
-        spec = scenario.DEFAULT_SPEC
-    else:
-        entry = index["maps"].get(index.get("videos", {}).get(vid)) or {}
-        spec = entry.get("spec", entry)
-    return {a: float(v["angle"]) for a, v in spec.get("arms", {}).items()}
+        return scenario.DEFAULT_SPEC
+    entry = index["maps"].get(index.get("videos", {}).get(vid)) or {}
+    return entry.get("spec", entry)
+
+
+def map_angles(dataset, vid, index):
+    """{arm: angle} of the video's map (`map_spec`)."""
+    return {a: float(v["angle"]) for a, v in map_spec(dataset, vid, index).get("arms", {}).items()}
+
+
+def map_lanes(dataset, vid, index):
+    """{arm: road lanes per direction} of the video's map (`map_spec`; lane 0 of an edge is its sidewalk, the road
+    lanes are 1 .. lanes, 1 the rightmost)."""
+    return {a: int(v["lanes"]) for a, v in map_spec(dataset, vid, index).get("arms", {}).items() if "lanes" in v}
 
 
 class VideoTokens:
@@ -170,18 +202,83 @@ def entry_frames(world):
     return out
 
 
-def frame_labels(vt, toks, world, t, ego_arm, angles, entries=None):
+def _leader(world_t, v):
+    """The nearest vehicle ahead of v on its lane (None if none)."""
+    best = None
+    for u in world_t["veh"].values():
+        if u is not v and u["lane"] == v["lane"] and u["lane_pos"] > v["lane_pos"] \
+                and (best is None or u["lane_pos"] < best["lane_pos"]):
+            best = u
+    return best
+
+
+def general_labels(world_t, sid, lanes):
+    """{head: class index} of the general heads (`HEADS`, "out" .. "ped_front") of the vehicle sid in world state
+    world_t; a head missing where it is not defined (lanes: `map_lanes`). Current state only."""
+    v = world_t["veh"].get(sid)
+    if v is None:
+        return {}
+    road = v["road"]
+    inside, inc = road.startswith(":"), road.endswith("2C")
+    out = {"out": int(road.startswith("C2")), "accel": int(v.get("acc", 0.0) > ACC_MS2)}
+    if v["speed"] >= STOP_MS:
+        out["speed"] = _bin(v["speed"], SPEED_EDGES)
+    arm = arm_of(road)
+    if not inside and arm in lanes and "lane_index" in v and 1 <= v["lane_index"] <= lanes[arm]:
+        k, li = lanes[arm], v["lane_index"]
+        out["lane"] = 0 if k == 1 else 1 if li == 1 else 3 if li == k else 2
+    if not inc:
+        return out
+    lead = _leader(world_t, v)
+    out["ahead"] = int(lead is not None)
+    out["lead20"] = int(lead is not None and lead["lane_pos"] - lead["length"] - v["lane_pos"] <= LEAD_M)
+    out["lead_stop"] = int(lead is not None and lead["speed"] < STOP_MS)
+    out["first"] = int(closest_on_road(world_t, sid))
+    out["conflict"] = int(any(
+        uid != sid and u["road"].endswith("2C") and u["road"] != road and u["speed"] >= CONFLICT_MS
+        and u.get("lane_len", 0.0) - u.get("lane_pos", 0.0) <= CONFLICT_M for uid, u in world_t["veh"].items()))
+    # the point of its stop line: the front (x, y is the centre) moved along the heading by the distance left
+    hx, hy = math.sin(math.radians(v["angle"])), math.cos(math.radians(v["angle"]))
+    d = v["length"] / 2 + max(v.get("lane_len", v["lane_pos"]) - v["lane_pos"], 0.0)
+    sx, sy = v["x"] + hx * d, v["y"] + hy * d
+    out["ped_front"] = int(any(
+        p["road"].startswith(":") and "_c" in p["road"] and math.hypot(p["x"] - sx, p["y"] - sy) <= PED_M for p in world_t["ped"].values()))
+    return out
+
+
+def ego_labels(world_t):
+    """{head: class index} of the ego heads (`EGO_HEADS`) in world state world_t ({} without an ego)."""
+    ego = world_t["veh"].get("ego")
+    if ego is None:
+        return {}
+    out = {"ego_before": int(ego["road"].endswith("2C"))}
+    if ego["road"].endswith("2C") and "lane_len" in ego:
+        out["ego_dist"] = _bin(max(ego["lane_len"] - ego["lane_pos"], 0.0), DIST_EDGES)
+    return out
+
+
+_HEAD_COL = {h: i for i, h in enumerate(HEADS)}
+
+
+def frame_labels(vt, toks, world, t, ego_arm, angles, entries=None, lanes=None):
     """(n, len(HEADS)) labels of the tokens' vehicles at frame index t (world state t - 1): the CLASSES index of the
     arm, inc and stop (0 / 1), the dist and tta bins (vehicles on an incoming edge; entries: `entry_frames`, needed
-    for tta); IGNORE for the ego, traffic lights, pedestrians, unknown."""
+    for tta), the general heads (`general_labels`; lanes: `map_lanes`, needed for "lane"), the ego heads on the ego's
+    token (`ego_labels`); IGNORE for traffic lights, pedestrians, unknown."""
     wi = min(max(t - 1, 0), len(world) - 1)
     world_t = world[wi]
     labels = torch.full((len(toks), len(HEADS)), IGNORE, dtype=torch.long)
     for j, n in enumerate(toks):
-        sid = vt.sumo_id.get(n) if n != vt.ego_n else None
+        if n == vt.ego_n:
+            for h, c in ego_labels(world_t).items():
+                labels[j, _HEAD_COL[h]] = c
+            continue
+        sid = vt.sumo_id.get(n)
         v = world_t["veh"].get(sid) if sid is not None else None
         if v is None or vt.is_tl[n]:
             continue
+        for h, c in general_labels(world_t, sid, lanes or {}).items():
+            labels[j, _HEAD_COL[h]] = c
         labels[j, 0] = arm_class(v["road"], ego_arm, angles)
         labels[j, 1] = int(v["road"].endswith("2C"))
         labels[j, 2] = int(v["speed"] < STOP_MS)
@@ -198,7 +295,7 @@ def frame_labels(vt, toks, world, t, ego_arm, angles, entries=None):
     return labels
 
 
-def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
+def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step, lanes=None):
     """[(features (n, D) half, labels (n, len(HEADS)) long, traffic light in view)] of the frames every step of one
     video."""
     vt = VideoTokens(vid, video_atoms, boxes, num_atoms)
@@ -211,7 +308,7 @@ def video_samples(vid, video_atoms, boxes, world, angles, num_atoms, step):
         if arms[t] is None:
             continue
         toks, feat = vt.frame(t)
-        labels = frame_labels(vt, toks, world, t, arms[t], angles, entries)
+        labels = frame_labels(vt, toks, world, t, arms[t], angles, entries, lanes)
         if (labels[:, 0] != IGNORE).any():
             out.append((feat.half(), labels, bool(vt.is_tl[torch.tensor(toks)].any())))
     return out
@@ -455,6 +552,53 @@ class ArmPredictor:
                 out[sel[ok], 1] = torch.where(lab == IGNORE, torch.tensor(-1), lab)
         return out
 
+    def head_rows(self, vid, video_atoms, boxes, X, n, t, heads):
+        """{head: (rows,) long} the model's class of each head of heads (`HEADS` names) for agent n[i] at frame t[i];
+        an ego head (`EGO_HEADS`): the ego token's class at t[i]; -1 where unknown (no box at t, not a vehicle, the
+        model without the head)."""
+        names = list(HEADS)[:len(self.model.heads_out)]
+        out = {h: torch.full((len(n),), -1, dtype=torch.long) for h in heads}
+        vt = VideoTokens(vid, video_atoms, boxes, X.shape[2], X)
+        for tt in torch.unique(t).tolist():
+            sel = torch.nonzero(t == tt).flatten()
+            if not vt.has[tt].any():
+                continue
+            toks, feat = vt.frame(tt, cap=None)
+            pos = {a: j for j, a in enumerate(toks)}
+            js = torch.tensor([pos.get(int(a), -1) for a in n[sel]])
+            ok = (js >= 0) & ~vt.is_tl[n[sel]]
+            with torch.no_grad():
+                logits = self.model(feat[None].to(self.device),
+                                    torch.zeros((1, len(toks)), dtype=torch.bool, device=self.device))[0]
+            pred = {h: x.argmax(-1).cpu() for h, x in zip(names, split_heads(self.model, logits))}
+            for h in heads:
+                if h not in pred:
+                    continue
+                if h in EGO_HEADS:
+                    if vt.ego_n is not None:
+                        out[h][sel] = pred[h][pos[vt.ego_n]]
+                elif ok.any():
+                    out[h][sel[ok]] = pred[h][js[ok]]
+        return out
+
+    def head_truth_rows(self, vid, video_atoms, n, t, heads):
+        """{head: (rows,) long} the simulator's class of each general / ego head of heads (`general_labels`,
+        `ego_labels`) for agent n[i] at frame t[i] (world state t - 1); -1 where not defined."""
+        world = load_world(str(self.dataset), vid)
+        lanes = map_lanes(self.dataset, vid, self.index)
+        agent_ids = step05.video_agent_ids(video_atoms)
+        sumo_id = {a: (uid.split("-", 1)[1] if uid and "-" in uid else uid) for uid, a in agent_ids.items()}
+        out = {h: torch.full((len(n),), -1, dtype=torch.long) for h in heads}
+        for i, (a, tt) in enumerate(zip(n.tolist(), t.tolist())):
+            w = world[min(max(tt - 1, 0), len(world) - 1)]
+            lab = dict(ego_labels(w))
+            if sumo_id.get(a) is not None:
+                lab.update(general_labels(w, sumo_id[a], lanes))
+            for h in heads:
+                if h in lab:
+                    out[h][i] = lab[h]
+        return out
+
     def junction_tl(self, vid):
         """Is the video's junction signalised (maps.json "control" == "traffic_light")? None without a map index."""
         if self.index is None:
@@ -541,7 +685,8 @@ def load_split(split, atom_dir, dataset, num_atoms, max_videos, step, index):
     for vid in tqdm(sorted(atoms)[:max_videos or None], desc=f"{split}: frames"):
         with gzip.open(dataset / "meta" / "world" / f"{vid}.json.gz", "rt") as fh:
             world = json.load(fh)
-        samples += video_samples(vid, atoms[vid], boxes, world, map_angles(dataset, vid, index), num_atoms, step)
+        samples += video_samples(vid, atoms[vid], boxes, world, map_angles(dataset, vid, index), num_atoms, step,
+                                 map_lanes(dataset, vid, index))
     return samples
 
 
@@ -664,7 +809,7 @@ def to_md(res):
                 lines.append(f"| {sp} | {h} | {e['all']['bal_acc']} | {e['tl']['bal_acc']} | {e['no_tl']['bal_acc']} | "
                              + ", ".join(f"{k} {r}" for k, r in e["all"]["recall"].items()) + " |")
         evh = (v["eval"].get("test") or v["eval"].get("val") or next(iter(v["eval"].values())))["heads"]
-        for h in ("dist", "tta", "near"):
+        for h in ("dist", "tta", "near", "lane", "speed", "ego_dist"):
             if h not in evh:
                 continue
             lines += ["", f"{h} confusion, all (rows: true, shares):", "",
