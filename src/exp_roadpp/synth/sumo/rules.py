@@ -62,10 +62,16 @@ R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
 # same everywhere (invariant), "lead brakes & IncatLft -> brake" holds at 0.95 / 0.85 in A / B and at 0.45 in flip.
 # Spontaneous lead brakes (vehicles ahead of the ego in its lane slow down for a moment) give the ego enough R3
 # instances; the same in every environment.
+# sumo_shift_v2 (2026-12-02, after v1: in the labels the cue's effect nearly vanished, A +cue 0.68 / -cue 0.61,
+# flip 0.66 / 0.71): (1) an R3 that did not fire still gave an AV-Brake by car following and dawdling (R3 control
+# 0.24), so the ego keeps a long headway (ego_tau) and does not dawdle (ego_sigma 0), and the spontaneous lead
+# brakes are milder and farther (the follower need not brake); (2) SUMO's own indicators (before turns) mixed into
+# the cue (cue share 0.60), so the other vehicles' indicators are off: IncatLft is the cue only.
 R3_SHIFT = {"cue_p": 0.5, "cue_signal": SIG_LEFT, "cue_s": 2.0,
             "envs": {"A": (0.95, 0.45), "B": (0.85, 0.55), "flip": (0.45, 0.95)},
-            "lead_brake_rate_per_s": 0.08, "lead_brake_max_m": 40.0, "lead_brake_min_speed": 4.0,
-            "lead_brake_drop": 4.0, "lead_brake_decel": 3.0, "lead_brake_refractory_s": 8.0}
+            "lead_brake_rate_per_s": 0.08, "lead_brake_min_m": 15.0, "lead_brake_max_m": 40.0,
+            "lead_brake_min_speed": 4.0, "lead_brake_drop": 3.0, "lead_brake_decel": 2.5,
+            "lead_brake_refractory_s": 8.0, "ego_tau": 2.0, "ego_sigma": 0.0, "natural_indicators": False}
 SHIFT_ENVS = tuple(R3_SHIFT["envs"])
 
 GT_RULES = [
@@ -191,6 +197,10 @@ class RuleEngine:
         self.cue_until = {}             # vehicle -> time its cue goes off (shift)
         self.lead_brake_last = {}       # vehicle -> time of its last spontaneous brake (shift)
         self.lead_brakes = 0            # spontaneous lead brakes started (shift)
+        # the signals after a rule's lights: SUMO's own (-1), or off (0: shift without natural indicators)
+        self._signals_off = 0 if env is not None and not R3_SHIFT["natural_indicators"] else -1
+        self.quiet = set()              # vehicles whose natural indicators are switched off (shift)
+        self.ego_set = False            # the ego's driver set (shift: ego_tau, ego_sigma)
         self.r5_mem = {}                # pedestrian -> what the ego saw of it at its next junction
         self.log = []                   # every trigger
         self.pending = []               # log entries of fired, not yet executed triggers (R1, R3)
@@ -207,6 +217,7 @@ class RuleEngine:
         crossing_new = self._crossings(world)
         brake_new = self._brake_onsets(world)
         if self.env is not None:
+            self._shift_drivers(world)
             self._cues(t, world, brake_new)
         self._triggers(t, world, crossing_new, brake_new)
         self._execute(t, world)
@@ -304,6 +315,22 @@ class RuleEngine:
                 self.traci.vehicle.slowDown(entry["agent"], target, max(0.5, (v["speed"] - target) / spec["decel"]))
 
     # -------------- shift benchmark: the cue of R3 and spontaneous lead brakes --------------
+    def _shift_drivers(self, world):
+        """The ego keeps a long headway and does not dawdle (its brakes come from the rules, not from car
+        following); the other vehicles' natural indicators are off (IncatLft is only the cue)."""
+        tv = self.traci.vehicle
+        if not self.ego_set and "ego" in world["veh"]:
+            tv.setTau("ego", R3_SHIFT["ego_tau"])
+            tv.setImperfection("ego", R3_SHIFT["ego_sigma"])
+            self.ego_set = True
+        if not R3_SHIFT["natural_indicators"]:
+            for vid in world["veh"]:
+                if vid != "ego" and vid not in self.quiet:
+                    self.quiet.add(vid)
+                    if vid not in self.events_r2 and vid not in self.cue_until:
+                        tv.setSignals(vid, 0)
+
+
     def _cues(self, t, world, brake_new):
         """At a brake onset the vehicle shows the cue (IncatLft) with cue_p, for cue_s; not the ego (its own
         indicator would come with its own head) nor a vehicle whose signals R2 holds (hazard lights)."""
@@ -321,7 +348,7 @@ class RuleEngine:
                 del self.cue_until[vid]
             elif t + 1e-6 >= until:
                 if vid not in self.events_r2:
-                    tv.setSignals(vid, -1)                  # back to SUMO's own indicators
+                    tv.setSignals(vid, self._signals_off)   # off (shift: no natural indicators)
                 del self.cue_until[vid]
 
     def _lead_brakes(self, t, world, ego):
@@ -330,7 +357,7 @@ class RuleEngine:
         s = R3_SHIFT
         for vid, v in world["veh"].items():
             if (vid == "ego" or vid in self.events_r2 or v["cls"] not in MOTOR or v["lane"] != ego["lane"]
-                    or not 0 < v["lane_pos"] - ego["lane_pos"] <= s["lead_brake_max_m"]
+                    or not s["lead_brake_min_m"] <= v["lane_pos"] - ego["lane_pos"] <= s["lead_brake_max_m"]
                     or v["speed"] < s["lead_brake_min_speed"]
                     or t - self.lead_brake_last.get(vid, -1e9) < s["lead_brake_refractory_s"]):
                 continue
@@ -408,7 +435,7 @@ class RuleEngine:
                 del self.events_r2[vid]
                 continue
             if ev["phase"] == "lights" and t >= ev["until"]:
-                tv.setSignals(vid, -1)
+                tv.setSignals(vid, self._signals_off)
                 del self.events_r2[vid]
             elif ev["phase"] == "hazard" and t + 1e-6 >= ev["entry"]["t_fire"]:
                 ev["entry"]["executed"] = v["speed"] > 1.0
@@ -416,12 +443,12 @@ class RuleEngine:
                     tv.slowDown(vid, 0.0, max(v["speed"] / R2["decel"], 0.5))
                     ev["phase"] = "braking"
                 else:
-                    tv.setSignals(vid, -1)
+                    tv.setSignals(vid, self._signals_off)
                     del self.events_r2[vid]
             elif ev["phase"] == "braking" and v["speed"] < 0.1:
                 tv.setSpeed(vid, 0.0)
                 ev.update(phase="stopped", until=t + self.rng.uniform(*R2["hold_s"]))
             elif ev["phase"] == "stopped" and t >= ev["until"]:
                 tv.setSpeed(vid, -1)
-                tv.setSignals(vid, -1)
+                tv.setSignals(vid, self._signals_off)
                 del self.events_r2[vid]

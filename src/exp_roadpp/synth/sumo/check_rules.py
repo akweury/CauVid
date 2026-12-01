@@ -250,6 +250,11 @@ def check(dataset):
                 k = log_cue[f"{e['env']}:{'cue' if e['cue'] else 'nocue'}"]
                 k["triggers"] += 1
                 k["fired"] += bool(e["fired"])
+                if e["agent_is_ego"] and e["body_visible"]:
+                    # leakage: an R3 that did not fire must not give an AV-Brake (car following, dawdling)
+                    f = log_cue[f"ego:{'fired' if e['fired'] else 'not_fired'}"]
+                    f["n"] += 1
+                    f["head"] += _hit(av_brake, e["frame_body"], TESTS["R3"][1])
             c["fired"] += bool(e["fired"])
             c["executed"] += bool(e.get("executed"))
             if e.get("executed") and e["body_visible"] and e["agent_visible"]:
@@ -297,6 +302,9 @@ def check(dataset):
             row["log_fired_share"] = {c: round(log_cue[f"{env}:{c}"]["fired"] / max(1, log_cue[f"{env}:{c}"]["triggers"]), 3)
                                       for c in ("cue", "nocue")}
             report["shift"][env] = row
+        report["shift_ego_r3_head"] = {k: {"n": log_cue[f"ego:{k}"]["n"],
+                                           "p_av_brake": round(log_cue[f"ego:{k}"]["head"] / max(1, log_cue[f"ego:{k}"]["n"]), 3)}
+                                       for k in ("fired", "not_fired")}
     (dataset / "meta" / "rule_check.json").write_text(json.dumps(report, indent=1))
     return report
 
@@ -325,6 +333,10 @@ def print_report(report):
                   f"({x['R3+cue']['events']})  -cue p {x['R3-cue']['p']:.2f} ({x['R3-cue']['events']})  cue share "
                   f"{x['cue_share']:.2f}  log fired cue {x['log_fired_share']['cue']:.2f} / no cue "
                   f"{x['log_fired_share']['nocue']:.2f}")
+        h = report["shift_ego_r3_head"]
+        print(f"  ego R3 triggers (log, lead in view): P(AV-Brake in the window) fired {h['fired']['p_av_brake']:.2f} "
+              f"(n {h['fired']['n']}) vs not fired {h['not_fired']['p_av_brake']:.2f} (n {h['not_fired']['n']}); "
+              "not fired should be near the control")
 
 
 def main():
