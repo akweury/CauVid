@@ -154,6 +154,7 @@ def _r5(lf, mov, brake, stats):
 
 CUE_WINDOW = (-2, 10)       # frames around a lead's Brake onset in which its IncatLft counts as the shift cue
                             # (the engine's brake onset lags the centred label onset; the cue starts a step later)
+MATCH_FRAMES = 10           # a label event matches an ego R3 trigger of the same lead within this many frames
 
 
 def check_video(lf, first, stats, cue_stats=None):
@@ -207,6 +208,7 @@ def check_video(lf, first, stats, cue_stats=None):
                 if cue_stats is not None:
                     cue = any(f in incat for f in range(t + CUE_WINDOW[0], t + CUE_WINDOW[1] + 1))
                     _event(cue_stats, "R3+cue" if cue else "R3-cue", hit)
+                    cue_stats.setdefault("_events", []).append((uid, t, cue, hit))
         # N1: the vehicle ahead in VehLane starts while the ego stands
         for t in onsets(per.get("MovAway", []), first[uid]):
             if t in vehlane and t in stop:
@@ -237,10 +239,29 @@ def check(dataset):
     env_of = json.loads(env_file.read_text()) if env_file.exists() else {}     # shift benchmark
     cue_stats = defaultdict(lambda: defaultdict(Counter))                       # env -> "R3+cue"/"R3-cue"
     log_cue = defaultdict(Counter)                                              # env/cue -> fired triggers (log)
+    match_stats = defaultdict(lambda: defaultdict(Counter))                     # env -> label event kind
     for gt in sorted((dataset / "gt").glob("*_gt.json")):
         vid = gt.name[:-len("_gt.json")]
         lf, first = label_frames(json.loads(gt.read_text())["data"], labels)
-        check_video(lf, first, stats, cue_stats[env_of[vid]] if vid in env_of else None)
+        vstats = defaultdict(Counter) if vid in env_of else None
+        check_video(lf, first, stats, vstats)
+        if vstats is not None:
+            env = env_of[vid]
+            for k, c in vstats.items():
+                if k != "_events":
+                    cue_stats[env][k].update(c)
+            # match the label events (lead Brake onsets) to the ego's R3 triggers of the rule log: an event
+            # without a trigger (the engine saw no onset, or the label split one brake into two onsets) carries
+            # the cue of nothing; where does the cue's effect get lost in the labels
+            trig = [e for e in json.loads((dataset / "meta" / "firings" / f"{vid}.json").read_text())
+                    if e["rule"] == "R3" and e["agent_is_ego"]]
+            for uid, t, cue, hit in vstats.get("_events", []):
+                aid = uid[len(vid) + 1:]
+                m = next((e for e in trig if e["body_agent"] == aid and abs(e["frame_body"] - t) <= MATCH_FRAMES), None)
+                kind = ("unmatched" if m is None else "fired" if m["fired"] else "not_fired") + ("+cue" if cue else "-cue")
+                if m is not None and m.get("cue") is not None and bool(m["cue"]) != cue:
+                    kind += " (log cue differs)"
+                _event(match_stats[env], kind, hit)
         av_brake = onsets(lf["ego"].get("AV-Brake", []), 1)
         # the rule log: where instances of the injected rules are lost
         for e in json.loads((dataset / "meta" / "firings" / f"{vid}.json").read_text()):
@@ -302,6 +323,9 @@ def check(dataset):
             row["log_fired_share"] = {c: round(log_cue[f"{env}:{c}"]["fired"] / max(1, log_cue[f"{env}:{c}"]["triggers"]), 3)
                                       for c in ("cue", "nocue")}
             report["shift"][env] = row
+        report["shift_label_events"] = {
+            env: {k: {"events": c["events"], "p": round(c["hits"] / max(1, c["events"]), 3)} for k, c in sorted(ms.items())}
+            for env, ms in sorted(match_stats.items())}
         report["shift_ego_r3_head"] = {k: {"n": log_cue[f"ego:{k}"]["n"],
                                            "p_av_brake": round(log_cue[f"ego:{k}"]["head"] / max(1, log_cue[f"ego:{k}"]["n"]), 3)}
                                        for k in ("fired", "not_fired")}
@@ -337,6 +361,10 @@ def print_report(report):
         print(f"  ego R3 triggers (log, lead in view): P(AV-Brake in the window) fired {h['fired']['p_av_brake']:.2f} "
               f"(n {h['fired']['n']}) vs not fired {h['not_fired']['p_av_brake']:.2f} (n {h['not_fired']['n']}); "
               "not fired should be near the control")
+        print("  label events (lead Brake onset in VehLane while AV-Mov) by the ego's R3 trigger of the log: "
+              "events, P(AV-Brake)")
+        for env, ms in report["shift_label_events"].items():
+            print(f"    {env:5s} " + "; ".join(f"{k} {x['events']} p {x['p']:.2f}" for k, x in ms.items()))
 
 
 def main():
