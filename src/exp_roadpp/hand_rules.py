@@ -738,6 +738,47 @@ the arm is unknown)."""
     return out, tl_h, leave, jc
 
 
+def columns_cache_file(args, d, split, rule_lab, atom_idx):
+    """The cache file of `cached_box_columns` (2026-12-01, the user: a quick roadpp test; box_columns took ~9 min on 200
+    videos): <output_dir>/data_cache/hr_cols/<split>_<hash>.pt, the hash of the rows (d's meta and videos), --hr_edge /
+    --hr_move and the arm_former / jun_visible model files (size, mtime) and their atom alignment. None: --hr_cache
+    False."""
+    if getattr(args, "hr_cache", "True") != "True":
+        return None
+    h = hashlib.md5()
+    h.update(d["meta"].cpu().numpy().tobytes())
+    h.update("|".join(d["vids"]).encode())
+    h.update(f"{args.dataset_path}|{args.hr_edge}|{args.hr_move}".encode())
+    for f in (ARM_MODEL, jun_visible.MODEL_FILE):
+        fp = rule_lab / f
+        h.update(f"{f}:{fp.stat().st_size}:{fp.stat().st_mtime}".encode() if fp.exists() else f"{f}:-".encode())
+    if atom_idx is not None:
+        h.update(atom_idx.numpy().tobytes())
+    return args.output_dir / "data_cache" / "hr_cols" / f"{split}_{h.hexdigest()[:12]}.pt"
+
+
+def cached_box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, ext_lits, cache_file):
+    """`box_columns` with its columns kept in cache_file (`columns_cache_file`; None: no cache): only the literals of
+    ext_lits not cached yet are computed (and added to it); with all of them cached, nothing is loaded (the atom files
+    neither). The rows do not depend on the rules or the scope, only on the head and the videos."""
+    cache = torch.load(cache_file) if cache_file is not None and cache_file.exists() else None
+    missing = [x for x in ext_lits if cache is None or x not in cache["ext"]]
+    if cache is None or missing:
+        out, tl_h, leave, jc = box_columns(d, cfg, split, num_atoms, edge, k, jun, arm, missing)
+        ext = {**(cache["ext"] if cache else {}), **{x: jc[:, i].clone() for i, x in enumerate(missing)}}
+        cache = {"box": out, "tl_h": tl_h, "leave": leave, "to_end": d["to_end"], "ext": ext}
+        if cache_file is not None:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(cache, cache_file)
+        print(f"[hand_rules] {split}: computed {len(missing)} literal columns ({len(ext)} cached in {cache_file})")
+    else:
+        print(f"[hand_rules] {split}: all {len(ext_lits)} literal columns from the cache {cache_file}")
+    d["to_end"] = cache["to_end"]
+    jc = (torch.stack([cache["ext"][x] for x in ext_lits], dim=1) if ext_lits
+          else torch.zeros((len(d["meta"]), 0), dtype=torch.bool))
+    return cache["box"], cache["tl_h"], cache["leave"], jc
+
+
 def _plain(o):
     """o with every tensor (also inside dicts / lists) as plain numbers, for the JSON file."""
     if isinstance(o, torch.Tensor):
@@ -884,6 +925,8 @@ def add_args(parser):
     parser.add_argument("--hr_tail", type=int, default=50,
                         help="eventual: no predictions in the video's last this many frames (they only show the "
                              "outcomes of the earlier rows); 0: predict to the end")
+    parser.add_argument("--hr_cache", type=str, default="True",
+                        help="keep the computed literal columns (data_cache/hr_cols): a rerun computes only new literals")
     parser.add_argument("--hr_model_exp", type=str, default="",
                         help="use the arm_former / jun_visible models of this experiment (e.g. sumo_maps_v8; sim2real: "
                              "their label atoms aligned to this one's by name); default: this experiment's")
@@ -954,8 +997,9 @@ def prepare(args, cfg):
         store = []
         d = collect(gen(ids, sp, store), model, cols)
         d["F"] = d["F"][:, :len(used)]
-        bc, tl_h, leave, jc = box_columns(d, cfg, sp, training_data["num_atoms"], args.hr_edge, args.hr_move,
-                                          jun, arm, ext_lits)
+        bc, tl_h, leave, jc = cached_box_columns(d, cfg, sp, training_data["num_atoms"], args.hr_edge, args.hr_move,
+                                                 jun, arm, ext_lits,
+                                                 columns_cache_file(args, d, sp, rule_lab, atom_idx))
         d["F"] = torch.cat([d["F"], bc] + [tl_column(tl_h, x)[:, None] for x in tl_lits] + [jc], dim=1)
         data[sp] = split_tables(d, torch.arange(d["F"].shape[1]), device)
         if sim is not None:
