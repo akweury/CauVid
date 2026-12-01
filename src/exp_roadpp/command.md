@@ -156,7 +156,7 @@ screen -dmS fclips bash -c "./run_roadpp_docker.sh --gpu 5 --former_clips -- $V8
 
 ./run_roadpp_docker.sh --gpu 3 --event_whatif -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --ev_rules "*_vt_jun_hard" --ev_video sumo_00473 --ev_agent 19 --ev_frame 57 --ev_head Car:Jun --ev_span 10 2>&1 | tee v8_jun_hard_whatif.log
 
-# Shift benchmark (2026-12-01; v2 2026-12-02: quick check first with --num 640): R3 with a spurious cue (the lead's IncatLft) by environment; flip test
-screen -dmS shiftgen bash -c "./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_shift_v2 --shift --maps 40 --num 8000 --workers 16 2>&1 | tee logs/sumo_shift_v2_gen.log; exec bash"
+# Shift benchmark (2026-12-01; v3 2026-12-02: engine-controlled signals, A (1.0,0.4) B (0.7,0.7)): R3 with a spurious cue (the lead's IncatLft) by environment; flip test
+screen -dmS shiftgen bash -c "./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_shift_v3 --shift --maps 40 --num 8000 --workers 16 2>&1 | tee logs/sumo_shift_v3_gen.log; exec bash"
 # the end of the log: [Shift] R3 per environment (+cue / -cue p must flip between A/B and flip); then the exps
-# sumo_shift_v2 (test = held-out A/B videos) and sumo_shift_v2_flip (same train / val, test = flip videos)
+# sumo_shift_v3 (test = held-out A/B videos) and sumo_shift_v3_flip (same train / val, test = flip videos)

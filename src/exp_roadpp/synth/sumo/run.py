@@ -40,10 +40,10 @@ exactly), labelled from the same world states, each in its long video's split: t
 Shift benchmark (--shift, generator SHIFT_VERSION; `rules.R3_SHIFT`): R3 with a spurious cue (the lead's IncatLft)
 whose effect differs between the environments A and B and flips in "flip"; every video draws its environment
 (`shift_env`, independent of its map); meta/envs.json, meta/shift_split_iid.json (train / val / test from A and B)
-and meta/shift_split_flip.json (the same train / val, test = the flip videos) for the exps sumo_shift_v2 and
-sumo_shift_v2_flip:
+and meta/shift_split_flip.json (the same train / val, test = the flip videos) for the exps sumo_shift_v3 and
+sumo_shift_v3_flip:
 
-    ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_shift_v2 --shift --maps 40 --num 8000 --workers 16
+    ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_shift_v3 --shift --maps 40 --num 8000 --workers 16
 
 Server: ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_maps_v7 --maps 40 --workers 16
 Then the pipeline, if the rule check at the end says ok: ./run_roadpp_docker.sh --gpu N -- --exp sumo_maps_v7
@@ -74,8 +74,9 @@ VERSION = "sumo_v8"             # v2: R1 on the driver's camera view; v3: p = 1,
                                 #     so it holds the wait at a red light and the change to green
                                 # v8: clip modes mixed per video (depart, junction, random); videos are sampled
                                 #     until every target event has enough instances (--targets)
-SHIFT_VERSION = "sumo_shift_v2"     # --shift: sumo_v8 + R3 with a spurious cue by environment (`rules.R3_SHIFT`);
+SHIFT_VERSION = "sumo_shift_v3"     # --shift: sumo_v8 + R3 with a spurious cue by environment (`rules.R3_SHIFT`);
                                     # v2: ego headway, no dawdling, no natural indicators, milder lead brakes
+                                    # v3: recorded signals = the engine's; A (1.0, 0.4), B (0.7, 0.7), flip (0.4, 1.0)
 SHIFT_SHARES = {"flip": 0.1, "A": 0.45, "B": 0.45}  # environments of the videos (flip: only the flip test)
 SHIFT_FRACTIONS = (0.7, 0.15, 0.15)  # train / val / test of the A and B videos, per environment (val >= flip test)
 DEFAULT_SHIFT_TARGETS = "R3:A=1500,R3:B=1500,R3:flip=400"
@@ -340,7 +341,7 @@ def _write_video_split(out, vids, seed, fractions=(0.7, 0.15, 0.15)):
 def _write_shift_splits(out, env_of, seed):
     """Shift benchmark: meta/envs.json {vid: env} and two split files with the same train / val (the A and B
     videos, SHIFT_FRACTIONS per environment): meta/shift_split_iid.json (test: held-out A and B videos) and
-    meta/shift_split_flip.json (test: the flip videos). The exps sumo_shift_v2 / sumo_shift_v2_flip read them
+    meta/shift_split_flip.json (test: the flip videos). The exps sumo_shift_v3 / sumo_shift_v3_flip read them
     ("split_from"); a model trained on one is trained on the same videos as on the other."""
     env_of = {v: e for v, e in sorted(env_of.items()) if (out / "gt" / f"{v}_gt.json").exists()}
     (out / "meta" / "envs.json").write_text(json.dumps(env_of, indent=1))

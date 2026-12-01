@@ -59,7 +59,7 @@ R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
 # IncatLft, for cue_s; drawn with cue_p per brake onset, before anything else); the follower's firing probability
 # depends on the cue by the environment of the video: (p if cue, p if no cue). In every environment
 # P(fire | lead brakes) = cue_p * p_cue + (1 - cue_p) * p_nocue = 0.7: the rule "lead brakes -> brake" holds the
-# same everywhere (invariant), "lead brakes & IncatLft -> brake" holds at 0.95 / 0.85 in A / B and at 0.45 in flip.
+# same everywhere (invariant), "lead brakes & IncatLft -> brake" holds at 1.0 / 0.7 in A / B and at 0.4 in flip (v3).
 # Spontaneous lead brakes (vehicles ahead of the ego in its lane slow down for a moment) give the ego enough R3
 # instances; the same in every environment.
 # sumo_shift_v2 (2026-12-02, after v1: in the labels the cue's effect nearly vanished, A +cue 0.68 / -cue 0.61,
@@ -67,8 +67,12 @@ R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
 # 0.24), so the ego keeps a long headway (ego_tau) and does not dawdle (ego_sigma 0), and the spontaneous lead
 # brakes are milder and farther (the follower need not brake); (2) SUMO's own indicators (before turns) mixed into
 # the cue (cue share 0.60), so the other vehicles' indicators are off: IncatLft is the cue only.
+# sumo_shift_v3 (2026-12-02, after v2: label cue != log cue in ~25% (SUMO's indicators still in the recorded state,
+# an earlier cue still on at a new onset) and A ~ B in the labels (+cue 0.59 / 0.60)): the recorded signals are the
+# engine's (`_record_signals`), a new onset without a cue ends the earlier cue, and A / B differ more (B: the cue
+# is irrelevant), so the per-environment invariance check has a difference to see.
 R3_SHIFT = {"cue_p": 0.5, "cue_signal": SIG_LEFT, "cue_s": 2.0,
-            "envs": {"A": (0.95, 0.45), "B": (0.85, 0.55), "flip": (0.45, 0.95)},
+            "envs": {"A": (1.0, 0.4), "B": (0.7, 0.7), "flip": (0.4, 1.0)},
             "lead_brake_rate_per_s": 0.08, "lead_brake_min_m": 15.0, "lead_brake_max_m": 40.0,
             "lead_brake_min_speed": 4.0, "lead_brake_drop": 3.0, "lead_brake_decel": 2.5,
             "lead_brake_refractory_s": 8.0, "ego_tau": 2.0, "ego_sigma": 0.0, "natural_indicators": False}
@@ -224,14 +228,14 @@ class RuleEngine:
         ego = world["veh"].get("ego")
         if self.env is not None and ego:
             self._lead_brakes(t, world, ego)
-        if self.env is not None and not R3_SHIFT["natural_indicators"]:
-            self._record_signals(world)
         seen = observe.visible(observe.Camera(ego), observe.scene_agents(world, "ego")) if ego else {}
         ahead = {vid for vid in seen if vid in world["veh"]
                  and abs((world["veh"][vid]["angle"] - ego["angle"] + 180.0) % 360.0 - 180.0) < 45.0}
         self._r2(t, world, ahead)
         if ego and "R5" in self.extra:
             self._r5(t, world, ego, seen)
+        if self.env is not None and not R3_SHIFT["natural_indicators"]:
+            self._record_signals(world)             # last: after R2 may have switched hazard lights on
 
     # -------------- body states --------------
     def _crossings(self, world):

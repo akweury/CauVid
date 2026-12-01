@@ -58,7 +58,7 @@
     "eval_frame_step": 10,
     "num_epochs": 100,
     "split": "stratified",
-    "dataset_name": "sumo_shift_v2",
+    "dataset_name": "sumo_shift_v3",
     "synthetic": true,
-    "split_from": "meta/shift_split_iid.json"
+    "split_from": "meta/shift_split_flip.json"
 }
