@@ -1,6 +1,11 @@
 """Why did the ego brake? Which object each model blames, against the but-for causes of the simulation (2026-12-02,
 the user: a structured causal attribution task, not VQA; the truth from SUMO, `synth/sumo/run.py --why_from`).
 
+Truth (--we_truth): "injected" (default, 2026-12-02: the removal test of v1 mixed timing shifts into its causes, only
+37% agreed with the rule log): the agents whose injected rule fired toward the brake (R1: each pedestrian that started
+crossing in view, R3: the lead that started braking), several sufficient causes allowed, exact; "butfor": the
+removal test below. With several causes, also the share of them among the first k blamed (k = their number).
+
 Events: the ego's AV-Brake onsets of the source exp's test videos (<why dataset>/meta/why_events.json), with their
 candidate objects (the lead, a junction vehicle, up to two pedestrians, the red light) and the but-for causes (the
 brake is gone in the simulation without it). Main set: events with exactly one cause ("single"); also "several"
@@ -67,6 +72,10 @@ def main():
     parser.add_argument("--former_lr", type=float, default=5e-4)
     parser.add_argument("--we_dataset", type=str, default="sumo_maps_v8_why")
     parser.add_argument("--we_rules", type=str, default="*_wpbase", help="rule-lab result stem (rule_lab dir)")
+    parser.add_argument("--we_truth", type=str, default="injected", choices=("injected", "butfor"),
+                        help="injected (default): the causes = the agents whose injected rule (R1 pedestrian, R3 "
+                             "lead) fired toward this brake, from the rule log: exact, several sufficient causes "
+                             "allowed; butfor: the removal test of the why dataset (single / several causes)")
     parser.add_argument("--we_source", type=str, default="sumo_maps_v8", help="the source dataset (world states)")
     parser.add_argument("--we_frames", type=int, default=10, help="frames before the onset the models are read")
     args = utils_pipe.parse_args(parser)
@@ -78,7 +87,10 @@ def main():
     cfg["former_attention"] = args.lab_former
     device = cfg["device"]
     why = json.loads((config.synthetic_dataset_path(args.machine, args.we_dataset) / "meta" / "why_events.json").read_text())
-    events = [e for e in why["events"] if e.get("status") == "ok" and e.get("label") in ("single", "several")]
+    if args.we_truth == "injected":
+        events = [e for e in why["events"] if e.get("status") == "ok" and e.get("injected")]
+    else:
+        events = [e for e in why["events"] if e.get("status") == "ok" and e.get("label") in ("single", "several")]
     print(f"[Why] {len(events)} events with but-for causes ({Counter(e['label'] for e in events)})")
 
     training_data = step05.load_training_data(cfg)
@@ -133,7 +145,19 @@ def main():
             if base is None:
                 continue
             cands = []
-            for c in ev["candidates"]:
+            ev_cands = [dict(c) for c in ev["candidates"]]
+            if args.we_truth == "injected":
+                truth = {i["body_agent"] for i in ev["injected"]}
+                kind_of = {"R1": "pedestrian", "R3": "lead"}
+                for i in ev["injected"]:                    # a body agent outside the candidates joins them
+                    if all(c["id"] != i["body_agent"] for c in ev_cands):
+                        ev_cands.append({"kind": kind_of.get(i["rule"], "other"), "id": i["body_agent"]})
+                for c in ev_cands:
+                    c["cause"] = c["id"] in truth
+                label = "single" if len(truth) == 1 else "several"
+            else:
+                label = ev["label"]
+            for c in ev_cands:
                 tube = f"{vid}-{sumo_labels.TL_ID}" if c["kind"] == "red_light" else f"{vid}-{c['id']}"
                 n = tube_of.get(tube)
                 entry = {"kind": c["kind"], "id": c["id"], "cause": bool(c["cause"]), "seen": n is not None}
@@ -149,7 +173,7 @@ def main():
             if not any(c["cause"] for c in cands):
                 continue
             # distances for the nearest baseline, from the world state 1 s before the onset
-            results.append({"vid": vid, "t_brake": tb, "label": ev["label"], "base": base, "candidates": cands,
+            results.append({"vid": vid, "t_brake": tb, "label": label, "base": base, "candidates": cands,
                             "injected": ev.get("injected", [])})
 
     # the nearest-candidate baseline needs the distances: read them from the why dataset's source world states
@@ -168,17 +192,24 @@ def main():
             for c in r["candidates"]:
                 c.setdefault("dist", 1e9)
 
-    def pick(r, how):
+    def ranking(r, how):
+        """The candidates in the order the method blames them (unscored ones last for the models)."""
         cs = r["candidates"]
         if how in ("former", "rules"):
-            scored = [c for c in cs if c.get("drop")]
-            return max(scored, key=lambda c: c["drop"][how]) if scored else None
+            return sorted(cs, key=lambda c: -(c["drop"][how] if c.get("drop") else -1e9))
         if how == "lead_first":
-            lead = [c for c in cs if c["kind"] == "lead"]
-            return lead[0] if lead else min(cs, key=lambda c: c["dist"])
+            return sorted(cs, key=lambda c: (c["kind"] != "lead", c["dist"]))
         if how == "nearest":
-            return min(cs, key=lambda c: c["dist"])
-        return rng.choice(cs)
+            return sorted(cs, key=lambda c: c["dist"])
+        out = list(cs)
+        rng.shuffle(out)
+        return out
+
+    def pick(r, how):
+        rk = ranking(r, how)
+        if how in ("former", "rules") and (not rk or not rk[0].get("drop")):
+            return None
+        return rk[0] if rk else None
 
     methods = ("former", "rules", "lead_first", "nearest", "random")
     acc = {m: Counter() for m in methods}
@@ -190,6 +221,11 @@ def main():
             hit = bool(p is not None and p["cause"])
             acc[m][r["label"]] += hit
             acc[m][r["label"] + "_n"] += 1
+            # several causes: the share of them among the method's first k blamed (k = the number of causes)
+            k = sum(c["cause"] for c in r["candidates"])
+            if r["label"] == "several":
+                acc[m]["recall_k"] += sum(c["cause"] for c in ranking(r, m)[:k]) / k
+                acc[m]["recall_k_n"] += 1
             for k in set(kinds):
                 by_kind[m][k]["hit"] += hit
                 by_kind[m][k]["n"] += 1
@@ -201,13 +237,17 @@ def main():
            "base_p_brake": {m: sum(r["base"][m] for r in results) / max(len(results), 1) for m in ("former", "rules")},
            "accuracy": {m: {k: v for k, v in acc[m].items()} for m in methods},
            "by_kind": {m: {k: dict(v) for k, v in by_kind[m].items()} for m in methods}}
-    md = ["# Why did the ego brake? Blamed object vs the but-for cause (SUMO re-simulation)", "",
+    truth_text = ("the agents of the injected rules that fired toward the brake (rule log: R1 pedestrian, R3 lead)"
+                  if args.we_truth == "injected" else "the but-for causes (removal and re-simulation)")
+    md = [f"# Why did the ego brake? Blamed object vs the truth: {truth_text}", "",
           f"{len(results)} events ({n_single} with a single cause); causes the models can see (in the labels) "
           f"{seen}/{causes}. Mean P(brake) before the onset: former {out['base_p_brake']['former']:.3f}, rules "
           f"{out['base_p_brake']['rules']:.3f}. Attribution: the largest drop of P(brake) when the object is taken out "
           f"of the input (the red light turned green).", "",
-          "| method | top-1, single cause | top-1, several causes (any) |", "|---|---|---|"]
-    md += [f"| {m} | {fmt(acc[m]['single'], acc[m]['single_n'])} | {fmt(acc[m]['several'], acc[m]['several_n'])} |"
+          "| method | top-1, single cause | top-1, several causes (any) | several causes: share found in top k |",
+          "|---|---|---|---|"]
+    md += [f"| {m} | {fmt(acc[m]['single'], acc[m]['single_n'])} | {fmt(acc[m]['several'], acc[m]['several_n'])} | "
+           + (f"{acc[m]['recall_k'] / acc[m]['recall_k_n']:.3f}" if acc[m]["recall_k_n"] else "-") + " |"
            for m in methods]
     kinds = sorted({k for m in methods for k in by_kind[m]})
     md += ["", "By cause kind (all events with that kind among the causes):", "",
