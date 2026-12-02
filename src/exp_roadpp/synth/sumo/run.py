@@ -365,6 +365,131 @@ def _write_shift_splits(out, env_of, seed):
                                                            " (val < flip test: step07 wants val >= test)"))
 
 
+# --- counterfactuals: the same simulation with and without an intervention (2026-12-02) ---
+CF_VERSION = "sumo_cf_v1"
+CF_INTERVENTION = {"kind": "lead_brake", "drop": 4.0, "decel": 3.0}
+CF_LEAD_M = (15.0, 40.0)        # the lead: the vehicle ahead of the ego in its lane, this far
+CF_QUIET = 30                   # frames around t0 without a factual brake of the lead or the ego
+CF_T0 = (50, 140)               # clip frames where t0 may lie (5 s of history; the reaction inside the clip)
+
+
+def cf_moment(frames, rng):
+    """(t0, lead id) of a factual clip: the ego follows a lead in its lane (CF_LEAD_M), both moving (> 4 m/s), and
+    neither brakes (acc > -1) in the CF_QUIET frames around t0; the first such frame from a random start, else None."""
+    lo, hi = CF_T0[0], min(CF_T0[1], len(frames) - CF_QUIET - 1)
+    if hi <= lo:
+        return None
+    start = rng.randint(lo, hi)
+    for t in list(range(start, hi)) + list(range(lo, start)):
+        ego = frames[t]["veh"].get("ego")
+        if ego is None or ego["speed"] < 4.0:
+            continue
+        ahead = [(v["lane_pos"] - ego["lane_pos"], vid) for vid, v in frames[t]["veh"].items()
+                 if vid != "ego" and v["lane"] == ego["lane"] and v["lane_pos"] > ego["lane_pos"]]
+        if not ahead:
+            continue
+        gap, lead = min(ahead)
+        if not CF_LEAD_M[0] <= gap <= CF_LEAD_M[1] or frames[t]["veh"][lead]["speed"] < 4.0:
+            continue
+        quiet = all(frames[s]["veh"].get(a, {"acc": 0.0})["acc"] > -1.0
+                    for s in range(max(0, t - CF_QUIET), min(len(frames), t + CF_QUIET)) for a in ("ego", lead))
+        if quiet:
+            return t, lead
+    return None
+
+
+def cf_one(job):
+    """One source video -> its factual re-simulation (<vid>_fx) and its counterfactual (<vid>_cf: the lead brakes
+    at t0), both with the source's seed, routes, map and clip window. Returns the pair's record or None."""
+    src, out, vid, result, net_file, spec, labels_json = job
+    try:
+        with gzip.open(src / "meta" / "world" / f"{vid}.json.gz", "rt") as f:
+            fact = json.load(f)
+        moment = cf_moment(fact, random.Random(result["seed"] * 31 + 5))
+        if moment is None:
+            return {"vid": vid, "status": "no_moment"}
+        t0, lead = moment
+        start = int(round(result["clip"]["start_s"] / simulate.DT))
+        window = (start, start + result["frames"])
+        rec = {"vid": vid, "t0": t0, "lead": lead, "t_sim": fact[t0]["t"], "window": window, "status": "ok"}
+        for suffix, iv in (("_fx", None), ("_cf", {**CF_INTERVENTION, "vehicle": lead, "t_sim": fact[t0]["t"]})):
+            rng = random.Random(result["seed"])
+            route_file = out / "sumo" / f"{vid}{suffix}.rou.xml"
+            info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT)
+            sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
+                                    result["clip"]["mode"], simulate.CLIP_FRAMES, (), intervention=iv,
+                                    force_window=window)
+            frames = sim["frames"]
+            n = min(result["frames"], len(frames) - simulate.MARGIN_FRAMES)
+            if n < t0 + CF_QUIET:
+                return {"vid": vid, "status": f"short{suffix}"}
+            if suffix == "_fx":     # the re-simulation must repeat the source up to t0
+                same = all(abs(frames[t]["veh"].get("ego", {}).get("x", 1e9) - fact[t]["veh"]["ego"]["x"]) < 1e-3
+                           for t in range(0, t0 + 1, 10))
+                rec["fx_matches_source"] = bool(same)
+            else:
+                rec["applied"] = bool(iv.get("applied"))
+            _write_video(out, f"{vid}{suffix}", frames, n, sim["firings"], labels_json,
+                         {"seed": result["seed"], "map": result.get("map"), "clip": sim["clip"], "source": vid,
+                          "t0": t0, "lead": lead, "intervention": iv})
+        return rec
+    except Exception as e:                                  # one failed pair must not stop the others
+        return {"vid": vid, "status": f"error: {e!r}"[:200]}
+
+
+def cf_dataset(args, src, out):
+    """--cf_from: counterfactual pairs of the source dataset's videos listed in --cf_split_file (its "splits"
+    [--cf_split], e.g. the test videos of the exp the models were trained on): <vid>_fx and <vid>_cf, and
+    meta/cf_pairs.json {vid: t0, lead, applied, fx_matches_source}."""
+    _check_version(out, CF_VERSION)
+    for d in ("gt", "sumo", "meta/firings", "meta/world", "meta/results"):
+        (out / d).mkdir(parents=True, exist_ok=True)
+    (out / "meta" / "version.txt").write_text(CF_VERSION)
+    shutil.copy(src / "gt" / "label.json", out / "gt" / "label.json")
+    labels_json = json.loads((out / "gt" / "label.json").read_text())
+    # the source's traffic settings (as `main` applies them before the pool forks): else the re-simulation differs
+    gen_args = json.loads((src / "meta" / "generation.json").read_text()).get("args", {})
+    for key in ("person_rate", "vehicle_rate"):
+        if gen_args.get(key) is not None:
+            traffic.DEFAULTS[key] = gen_args[key]
+    if gen_args.get("class_shares"):
+        traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
+    print(f"[SUMO] source settings: person_rate {traffic.DEFAULTS.get('person_rate')}, vehicle_rate "
+          f"{traffic.DEFAULTS.get('vehicle_rate')}, class_shares {gen_args.get('class_shares')}")
+    vids = json.loads(Path(args.cf_split_file).read_text())["splits"][args.cf_split]
+    vids = sorted(vids)[:args.cf_max]
+    maps = json.loads((src / "meta" / "maps.json").read_text())
+    jobs = []
+    for vid in vids:
+        rf = src / "meta" / "results" / f"{vid}.json"
+        if not rf.exists():
+            continue
+        result = json.loads(rf.read_text())
+        m = maps["videos"].get(vid)
+        if m is None or result.get("status") != "ok":
+            continue
+        jobs.append((src, out, vid, result, src / "sumo" / maps["maps"][m]["net"], maps["maps"][m]["spec"], labels_json))
+    print(f"[SUMO] counterfactual pairs of {len(jobs)} videos of {src.name} ({args.cf_split}) -> {out}")
+    with Pool(args.workers) as pool:
+        recs = list(tqdm_iter(pool.imap_unordered(cf_one, jobs), len(jobs)))
+    ok = {r["vid"]: r for r in recs if r and r.get("status") == "ok"}
+    (out / "meta" / "cf_pairs.json").write_text(json.dumps({"intervention": CF_INTERVENTION, "pairs": ok,
+                                                           "failed": Counter(r["status"] for r in recs
+                                                                             if r and r.get("status") != "ok")},
+                                                          indent=1, default=str))
+    print(f"[SUMO] {len(ok)} pairs; intervention applied {sum(r.get('applied', False) for r in ok.values())}, "
+          f"factual re-simulation repeats the source {sum(r.get('fx_matches_source', False) for r in ok.values())}; "
+          f"failed {dict(Counter(r['status'] for r in recs if r and r.get('status') != 'ok'))}")
+
+
+def tqdm_iter(it, total):
+    try:
+        from tqdm import tqdm
+        return tqdm(it, total=total, desc="Counterfactual pairs")
+    except ImportError:
+        return it
+
+
 # --- the paired short dataset: every long video cut into overlapping short clips ---
 def cut_one(job):
     src, out, vid, labels_json, cut, stride, parent = job
@@ -436,6 +561,11 @@ def main():
     parser.add_argument("--clip_s", type=float, default=None, help="clip length in s (default: 20; grid: 122)")
     parser.add_argument("--cut_from", default=None, help="name of a long dataset to cut into --cut_s clips "
                         "(the paired short dataset; no simulation)")
+    parser.add_argument("--cf_from", default=None, help="name of a source dataset: counterfactual pairs of its videos "
+                        "(the same simulation with and without an intervention, CF_INTERVENTION)")
+    parser.add_argument("--cf_split_file", default=None, help="a split json ({'splits': {...}}) of the videos to use")
+    parser.add_argument("--cf_split", default="test")
+    parser.add_argument("--cf_max", type=int, default=1500)
     parser.add_argument("--cut_s", type=float, default=20.0)
     parser.add_argument("--cut_overlap_s", type=float, default=CUT_OVERLAP_S)
     parser.add_argument("--num", type=int, default=3000, help="simulations at most (with --targets: stop earlier "
@@ -471,6 +601,10 @@ def main():
     args = parser.parse_args()
 
     out = Path(args.out) if args.out else config.synthetic_dataset_path(args.machine, args.name)
+    if args.cf_from:
+        if not args.cf_split_file:
+            raise SystemExit("--cf_from needs --cf_split_file (e.g. <output>/<exp>/step_dataset_output/atoms/split.json)")
+        return cf_dataset(args, config.synthetic_dataset_path(args.machine, args.cf_from), out)
     if args.cut_from:
         return cut_dataset(args, config.synthetic_dataset_path(args.machine, args.cut_from), out)
     grid = args.layout == "grid"

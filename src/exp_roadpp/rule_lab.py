@@ -2845,7 +2845,8 @@ def main():
                                "pos_rows": int(hist["mlp"][0][h].sum()),
                                **({"ci": ci.get(names[h], {})} if ci else {})} for h in heads}
         mtag = os.path.basename(str(cfg["mlp_model_file"])).replace(".pt", "")
-        path = out_dir / f"mlp_only_{mtag}_{args.lab_eval_split}{cfg['toy']['tag'] if cfg.get('toy') else ''}.json"
+        path = out_dir / (f"mlp_only_{mtag}_{args.lab_eval_split}{cfg['toy']['tag'] if cfg.get('toy') else ''}"
+                          + (f"_{args.lab_tag}" if args.lab_tag else "") + ".json")
         utils_data.save_json({"mlp_model_file": str(cfg["mlp_model_file"]), "eval_videos": len(eval_ids),
                               "per_head": per_head}, path)
         print(f"[Rule lab] --lab_mlp_only: {len(heads)} heads, macro AP "

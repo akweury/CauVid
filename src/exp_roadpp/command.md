@@ -176,3 +176,17 @@ screen -dmS cascade bash -c "./run_roadpp_docker.sh --gpu 4 --cascade -- --exp s
 
 # World predicates as atoms (2026-12-02): rules / AtomFormer with and without the invented predicates (SUMO truth)
 screen -dmS wpcmp bash scripts/wp_compare.sh 2 3     # GPUs: base, world; summary: sync/<time>_wp_compare/summary.md
+
+
+cd ~/CauVid && git pull && screen -dmS wpcmp bash scripts/wp_compare.sh 6 7
+
+# Counterfactual test (2026-12-02): the ego's lead made to brake (SUMO re-simulation of the v8 test videos); after wp_compare
+screen -dmS cftest bash scripts/cf_test.sh 3     # pairs (CPU) + evaluation; report: sync/<time>_counterfactual/
+
+cd ~/CauVid && git pull && screen -dmS cftest bash scripts/cf_test.sh 3
+
+# How far ahead (2026-12-02): rules vs AtomFormer on ego turns, target window 1 / 3 / 5 s (--clause_slots), one GPU each
+screen -dmS horizon bash scripts/horizon.sh 2 3 4     # summary: sync/<time>_horizon/summary.md
+
+
+cd ~/CauVid && git pull && screen -dmS horizon bash scripts/horizon.sh 4 5 6

@@ -116,12 +116,17 @@ def clip_window(num_recorded, enter, post_frames, mode="junction", rng=None, cli
 
 
 def simulate(net_file, route_file, seed, rng, ego_depart, clip_mode="junction", clip_frames=CLIP_FRAMES,
-             extra_rules=(), env=None):
+             extra_rules=(), env=None, intervention=None, force_window=None):
     """{"frames": [world state per step of the clip and its margin], "firings": rule log,
     "clip": {"mode", "start_s": clip start after the departure, "enter_s": ego in the junction (or None)}}.
     clip_frames: CLIP_FRAMES (20 s) for the junction maps; long clips (grids) from the departure on.
     extra_rules: injected rules beyond R1-R3 (`rules.RuleEngine`), e.g. ("R5",) on grids.
-    env: the shift benchmark's environment (`rules.R3_SHIFT`), None otherwise."""
+    env: the shift benchmark's environment (`rules.R3_SHIFT`), None otherwise.
+    intervention (counterfactuals, `run.py --cf_from`): {"t_sim": s, "vehicle": id, "drop": m/s, "decel": m/s^2}:
+    at the first step at or after t_sim the vehicle brakes (slowDown by drop), nothing else changes; its record
+    gets "applied_t" / "applied" (False: the vehicle was gone). force_window (start, end): the clip's frames after
+    the departure, as the factual video had them (an intervention may move the junction entry, so the window
+    must not be drawn again); the recording runs until end + MARGIN_FRAMES."""
     traci = _traci()
     cmd = [scenario.sumo_binary("sumo"), "-n", str(net_file), "-r", str(route_file),
            "--step-length", str(DT), "--seed", str(seed), "--lanechange.duration", "2",
@@ -140,11 +145,23 @@ def simulate(net_file, route_file, seed, rng, ego_depart, clip_mode="junction", 
             traci.simulationStep()
             world = query_world(traci, traci.simulation.getTime(), lane_len)
             engine.step(world["t"], world)
+            if intervention is not None and "applied" not in intervention and world["t"] + 1e-6 >= intervention["t_sim"]:
+                v = world["veh"].get(intervention["vehicle"])
+                intervention["applied"] = v is not None
+                intervention["applied_t"] = world["t"]
+                if v is not None:
+                    target = max(v["speed"] - intervention["drop"], 0.0)
+                    traci.vehicle.slowDown(intervention["vehicle"], target,
+                                           max(0.5, (v["speed"] - target) / intervention["decel"]))
             if "ego" in world["veh"]:
                 world["tl"] = ego_signal(traci, world["veh"]["ego"])
                 frames.append(world)
                 if enter is None and world["veh"]["ego"]["road"].startswith(JUNCTION):
                     enter = len(frames) - 1
+                if force_window is not None:
+                    if len(frames) >= force_window[1] + MARGIN_FRAMES:
+                        break
+                    continue
                 if clip_mode == "depart" and len(frames) >= clip_frames + MARGIN_FRAMES:
                     break
                 if enter is not None and len(frames) >= max(enter + post_frames, clip_frames) + MARGIN_FRAMES:
@@ -153,7 +170,10 @@ def simulate(net_file, route_file, seed, rng, ego_depart, clip_mode="junction", 
                 break                                       # the ego left the network
     finally:
         traci.close()
-    start, end = clip_window(len(frames), enter, post_frames, clip_mode, rng, clip_frames)
+    if force_window is not None:
+        start, end = force_window[0], min(force_window[1], max(len(frames) - MARGIN_FRAMES, force_window[0]))
+    else:
+        start, end = clip_window(len(frames), enter, post_frames, clip_mode, rng, clip_frames)
     clip = {"mode": clip_mode, "start_s": round(start * DT, 1), "enter_s": None if enter is None else round(enter * DT, 1),
             "recorded_s": round(len(frames) * DT, 1)}
     return {"frames": frames[start:end + MARGIN_FRAMES], "firings": engine.log, "clip": clip,
