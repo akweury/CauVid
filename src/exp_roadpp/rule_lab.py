@@ -63,6 +63,7 @@ import time
 import os
 import re
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import torch
 from tqdm import tqdm
@@ -1093,6 +1094,73 @@ def check_filter(rules, ck, index):
             continue
         out.append({**r, "check_events": e, "check_lift": round(lift, 3) if lift is not None else None})
     return out
+
+
+# -------------- Invariance across environments (2026-12-02, shift benchmark) --------------
+# The user: rules should beat the neural models where a cue's effect is not stable (sumo_shift_v3: the lead's
+# IncatLft predicts the ego's brake in environment A, not in B, the reverse in the flip test). A rule is kept only if
+# every literal's effect (its precision minus the precision without that literal, the parent rule; for a single
+# literal the head's base rate) is the same in every training environment: |d_A - d_B| / se <= --lab_env_z.
+
+
+def env_rows(data, video_ids, env_of):
+    """{env: the rows of data whose video (index into video_ids) belongs to env (meta/envs.json)}."""
+    out = {}
+    for e in sorted(set(env_of.values())):
+        keep = {i for i, v in enumerate(video_ids) if env_of.get(str(v)) == e}
+        if keep:
+            out[e] = mine_sweep.subset(data, keep)
+    return out
+
+
+def env_filter(rules, env_data, L, device, A, z_max):
+    """The rules whose literals have the same effect in every environment of env_data ({env: rows}), and the
+    dropped ones; each rule gets "env_z" (the largest z over its literals and pairs of environments, None if it
+    does not fire in some environment: no evidence, kept) and "env_lit" (the literal with that z)."""
+    parents = {}
+    for r in rules:
+        for x in r["literals"]:
+            rest = tuple(sorted(y for y in r["literals"] if y != x))
+            if rest:
+                parents.setdefault((r["head"], rest), {"head": r["head"], "literals": list(rest)})
+    plist, pidx = list(parents.values()), {k: i for i, k in enumerate(parents)}
+    cnt = {e: (sample_counts(rules, d, L, device, A), sample_counts(plist, d, L, device, A) if plist else None)
+           for e, d in env_data.items()}
+    envs = sorted(cnt)
+
+    def prec(c, i):
+        f = float(c["fires"][i])
+        return (float(c["hits"][i]) / f, int(c["rows"][i])) if f > 0 and int(c["rows"][i]) > 0 else (None, 0)
+
+    kept, dropped = [], []
+    for i, r in enumerate(rules):
+        worst, lit, missing = 0.0, None, False
+        for x in r["literals"]:
+            rest = tuple(sorted(y for y in r["literals"] if y != x))
+            d = {}
+            for e in envs:
+                rc, pc = cnt[e]
+                p, n = prec(rc, i)
+                q, m = prec(pc, pidx[(r["head"], rest)]) if rest else (float(rc["base"][r["head"]]), 10 ** 9)
+                if p is None or q is None:
+                    missing = True
+                    break
+                d[e] = (p - q, p * (1 - p) / n + q * (1 - q) / m)
+            if missing:
+                break
+            for a in range(len(envs)):
+                for b in range(a + 1, len(envs)):
+                    (da, va), (db, vb) = d[envs[a]], d[envs[b]]
+                    z = abs(da - db) / math.sqrt(va + vb + 1e-12)
+                    if z > worst:
+                        worst, lit = z, x
+        if missing:
+            kept.append({**r, "env_z": None})
+        elif worst <= z_max:
+            kept.append({**r, "env_z": round(worst, 2), "env_lit": lit})
+        else:
+            dropped.append({**r, "env_z": round(worst, 2), "env_lit": lit})
+    return kept, dropped
 
 
 def merge_classes(rules, model, names, pool_of, ratio):
@@ -2646,6 +2714,11 @@ def main():
                         help="positive check rows a head needs to be chosen by its check AP (else the exh variant)")
     parser.add_argument("--lab_check", type=str, default="False",
                         help="drop the rules that do not hold on the check videos (even val videos), `check_filter`")
+    parser.add_argument("--lab_env_check", type=str, default="False",
+                        help="shift benchmark: drop the rules whose literals' effects differ between the training "
+                             "environments (<dataset>/meta/envs.json, train sample rows), `env_filter`")
+    parser.add_argument("--lab_env_z", type=float, default=2.5,
+                        help="--lab_env_check: the largest z of a literal's effect difference between environments")
     parser.add_argument("--lab_merge", type=str, default="False",
                         help="merge the rules that differ in a parameter: class -> veh: group, close sectors and "
                              "intervals (also with --lab_fast)")
@@ -2870,6 +2943,17 @@ def main():
     check = extend_rows(compact_rows(check_rows, only), derived, model.num_literals, device,
                         desc="Derived literals (check)")
     del val
+    train_env = None
+    if args.lab_env_check == "True":
+        # the shift benchmark's environments of the train videos (sumo_shift_*: meta/envs.json of the dataset)
+        env_file = Path(args.dataset_path) / "meta" / "envs.json"
+        if not env_file.exists():
+            raise FileNotFoundError(f"--lab_env_check: no {env_file} (a shift dataset, run.py --shift)")
+        train_env = env_rows(train, list(training_data["train_videos"]), utils_data.load_json(env_file))
+        print(f"[Rule lab] environments of the train sample: "
+              + ", ".join(f"{e} {len(d['pairs']['y'])} rows" for e, d in train_env.items()))
+        if len(train_env) < 2:
+            raise ValueError(f"--lab_env_check needs >= 2 environments in train, got {sorted(train_env)}")
     # val: the odd val videos; valtest (2026-11-25, more eval onsets): odd val + all test videos; --toy: a few of them
     eval_ids = eval_videos(training_data, cfg, args.lab_eval_split)
 
@@ -2939,6 +3023,15 @@ def main():
             n0 = len(final)
             final = check_filter(final, check_counts, exact)
             print(f"[Rule lab] {name}: check videos: {n0} -> {len(final)} rules (>= 1 check onset, lift >= 1)")
+        if args.lab_env_check == "True":
+            n0 = len(final)
+            final, gone = env_filter(final, train_env, L, device, model.num_atoms, args.lab_env_z)
+            print(f"[Rule lab] {name}: environments {sorted(train_env)}: {n0} -> {len(final)} rules (literal effects "
+                  f"differ by z > {args.lab_env_z:g}: dropped)")
+            for r in sorted(gone, key=lambda r: -r["env_z"])[:15]:
+                lt = lambda m: step05_mine.literal_text(full, names, m)
+                print(f"    dropped z {r['env_z']:5.1f} on {lt(r['env_lit'])}: {names[r['head']]} <- "
+                      + " & ".join(lt(m) for m in r["literals"]))
         if args.lab_merge_ratio > 0 and (args.lab_fast != "True" or args.lab_merge == "True"):
             pools = {}
 
@@ -3114,6 +3207,7 @@ def main():
     rx = "-".join(k for k in args.lab_root_exclude.split(",") if k in layout)
     fb = "_fb" + "-".join(re.sub(r"[^A-Za-z0-9]", "", x) for x in args.lab_forbid.split(",") if x) if args.lab_forbid else ""
     fb += ("_cv" if args.lab_check == "True" else "") + ("_mg" if args.lab_merge == "True" else "")
+    fb += f"_env{args.lab_env_z:g}" if args.lab_env_check == "True" else ""
     fb += {"test": "_test", "valtest": "_vt"}.get(args.lab_eval_split, "") + ("_3s" if args.lab_splits == "three" else "")
     fb += f"_{args.lab_tag}" if args.lab_tag else ""
     fb += cfg["toy"]["tag"] if cfg.get("toy") else ""

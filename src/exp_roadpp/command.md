@@ -160,3 +160,5 @@ screen -dmS fclips bash -c "./run_roadpp_docker.sh --gpu 5 --former_clips -- $V8
 screen -dmS shiftgen bash -c "./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_shift_v3 --shift --maps 40 --num 8000 --workers 16 2>&1 | tee logs/sumo_shift_v3_gen.log; exec bash"
 # the end of the log: [Shift] R3 per environment (+cue / -cue p must flip between A/B and flip); then the exps
 # sumo_shift_v3 (test = held-out A/B videos) and sumo_shift_v3_flip (same train / val, test = flip videos)
+# overnight (2026-12-02): both shift exps, dataset -> prepare -> rules / rules+env check (z 2.5, 4) / AtomFormer
+screen -dmS shift3 bash scripts/shift_night.sh 2 3      # GPUs for sumo_shift_v3 and sumo_shift_v3_flip; summary: logs/shift3_summary.txt
