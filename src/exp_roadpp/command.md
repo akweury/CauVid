@@ -163,5 +163,5 @@ screen -dmS shiftgen bash -c "./run_roadpp_docker.sh --gpu none --sumo_gen -- --
 # overnight (2026-12-02): both shift exps, dataset -> prepare -> rules / rules+env check (z 2.5, 4) / AtomFormer
 screen -dmS shift3 bash scripts/shift_night.sh 2 3      # GPUs for sumo_shift_v3 and sumo_shift_v3_flip; summary: logs/shift3_summary.txt
 
-# AtomFormer errors (2026-12-02): error census + error rules (step 1), kind 1 model / 2 missing info / 3 ambiguous (step 2)
+# AtomFormer errors (2026-12-02): census + twin analysis (same atom input, different outcome) + what world features separate the twins
 screen -dmS ferr bash -c "./run_roadpp_docker.sh --gpu 3 --former_errors -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor --fe_heads Car:Jun,av:AV-Brake 2>&1 | tee logs/former_errors.log; exec bash"
