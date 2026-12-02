@@ -195,3 +195,6 @@ cd ~/CauVid && git pull && screen -dmS horizon bash scripts/horizon.sh 4 5 6
 screen -dmS why bash -c "./run_roadpp_docker.sh --gpu none --sumo_gen -- --name sumo_maps_v8_why --why_from sumo_maps_v8 --why_split_file /storage-01/ml-jsha/CauVid_output/roadpp/sumo_maps_v8/step_dataset_output/atoms/split.json --why_split test --workers 16 2>&1 | tee logs/why_gen.log; exec bash"
 # Why: evaluation (after the generator above and wp_compare's base rules): blamed object (occlusion) vs the but-for cause
 screen -dmS whyeval bash -c "./run_roadpp_docker.sh --gpu 3 --why_eval -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor --we_dataset sumo_maps_v8_why 2>&1 | tee logs/why_eval.log; exec bash"
+
+# AtomFormer failure clips (2026-12-02): missed onsets (FN) and false alarms (FP) of the world-predicate former, with world quantities
+screen -dmS fclips2 bash -c "./run_roadpp_docker.sh --gpu 3 --failure_clips -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261202-v8wp_lab --world_preds True --num_epochs 100 --lab_former factor --fc_heads Car:Jun,av:AV-Brake,Car:Stop --fc_rules '*_wpworld' --fc_num 6 2>&1 | tee logs/failure_clips.log; exec bash"
