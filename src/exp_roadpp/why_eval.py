@@ -41,6 +41,10 @@ from src.exp_roadpp.synth.sumo import labels as sumo_labels
 TMP = "__why__"
 
 
+LOGIT_EPS = 1e-6
+MODEL_METHODS = ("former", "rules", "former_logit", "rules_logit")
+
+
 def occluded(video, agent, tl_swap=None):
     """A copy of a stored video (`_video_cells` + roles / groups) without agent n (its cells; roles pointing to it
     cleared), or with tl_swap = (agent, {from atom: to atom}) applied to that agent's cells instead."""
@@ -120,9 +124,12 @@ def main():
         sel = rows["rows"][:, 1] == ego
         if not sel.any():
             return None
-        pf = former.window_probs(former.forward_rows(rows))[sel][:, k2, head].mean()
-        pr = scorer(rows["inputs"][sel])[:, 0, head].mean()
-        return {"former": float(pf), "rules": float(pr)}
+        pf = former.window_probs(former.forward_rows(rows))[sel][:, k2, head]
+        pr = scorer(rows["inputs"][sel])[:, 0, head]
+        # the probability saturates (a removed cause barely moves 0.99 if other cues remain): the logit does not
+        lg = lambda q: torch.logit(q.float().clamp(LOGIT_EPS, 1 - LOGIT_EPS)).mean()
+        return {"former": float(pf.mean()), "rules": float(pr.mean()),
+                "former_logit": float(lg(pf)), "rules_logit": float(lg(pr))}
 
     rng = random.Random(0)
     results = []
@@ -195,7 +202,7 @@ def main():
     def ranking(r, how):
         """The candidates in the order the method blames them (unscored ones last for the models)."""
         cs = r["candidates"]
-        if how in ("former", "rules"):
+        if how in MODEL_METHODS:
             return sorted(cs, key=lambda c: -(c["drop"][how] if c.get("drop") else -1e9))
         if how == "lead_first":
             return sorted(cs, key=lambda c: (c["kind"] != "lead", c["dist"]))
@@ -207,11 +214,11 @@ def main():
 
     def pick(r, how):
         rk = ranking(r, how)
-        if how in ("former", "rules") and (not rk or not rk[0].get("drop")):
+        if how in MODEL_METHODS and (not rk or not rk[0].get("drop")):
             return None
         return rk[0] if rk else None
 
-    methods = ("former", "rules", "lead_first", "nearest", "random")
+    methods = MODEL_METHODS + ("lead_first", "nearest", "random")
     acc = {m: Counter() for m in methods}
     by_kind = {m: defaultdict(Counter) for m in methods}
     for r in results:
@@ -221,6 +228,10 @@ def main():
             hit = bool(p is not None and p["cause"])
             acc[m][r["label"]] += hit
             acc[m][r["label"] + "_n"] += 1
+            # the lead heuristic solves events with a lead cause: the single-cause events without one
+            if r["label"] == "single" and "lead" not in kinds:
+                acc[m]["nolead"] += hit
+                acc[m]["nolead_n"] += 1
             # several causes: the share of them among the method's first k blamed (k = the number of causes)
             k = sum(c["cause"] for c in r["candidates"])
             if r["label"] == "several":
@@ -235,6 +246,8 @@ def main():
     fmt = lambda h, n: f"{h / n:.3f} ({h}/{n})" if n else "-"
     out = {"events": len(results), "single": n_single, "causes_seen": seen, "causes": causes,
            "base_p_brake": {m: sum(r["base"][m] for r in results) / max(len(results), 1) for m in ("former", "rules")},
+           "base_logit": {m: sum(r["base"][m + "_logit"] for r in results) / max(len(results), 1)
+                          for m in ("former", "rules")},
            "accuracy": {m: {k: v for k, v in acc[m].items()} for m in methods},
            "by_kind": {m: {k: dict(v) for k, v in by_kind[m].items()} for m in methods}}
     truth_text = ("the agents of the injected rules that fired toward the brake (rule log: R1 pedestrian, R3 lead)"
@@ -242,18 +255,25 @@ def main():
     md = [f"# Why did the ego brake? Blamed object vs the truth: {truth_text}", "",
           f"{len(results)} events ({n_single} with a single cause); causes the models can see (in the labels) "
           f"{seen}/{causes}. Mean P(brake) before the onset: former {out['base_p_brake']['former']:.3f}, rules "
-          f"{out['base_p_brake']['rules']:.3f}. Attribution: the largest drop of P(brake) when the object is taken out "
+          f"{out['base_p_brake']['rules']:.3f}; mean logit: former {out['base_logit']['former']:.2f}, rules "
+          f"{out['base_logit']['rules']:.2f}. Attribution: the largest drop of P(brake) when the object is taken out "
           f"of the input (the red light turned green).", "",
-          "| method | top-1, single cause | top-1, several causes (any) | several causes: share found in top k |",
-          "|---|---|---|---|"]
-    md += [f"| {m} | {fmt(acc[m]['single'], acc[m]['single_n'])} | {fmt(acc[m]['several'], acc[m]['several_n'])} | "
+          "Methods: `former` / `rules` rank by the drop of the mean probability, `*_logit` by the drop of the mean "
+          "logit (no saturation). Lift = top-1 (single) minus lead_first's.", "",
+          "| method | top-1, single cause | lift over lead_first | single cause, no lead cause | "
+          "top-1, several causes (any) | several causes: share found in top k |",
+          "|---|---|---|---|---|---|"]
+    lead_acc = acc["lead_first"]["single"] / max(acc["lead_first"]["single_n"], 1)
+    md += [f"| {m} | {fmt(acc[m]['single'], acc[m]['single_n'])} | "
+           + (f"{acc[m]['single'] / acc[m]['single_n'] - lead_acc:+.3f}" if acc[m]["single_n"] else "-") + " | "
+           + f"{fmt(acc[m]['nolead'], acc[m]['nolead_n'])} | {fmt(acc[m]['several'], acc[m]['several_n'])} | "
            + (f"{acc[m]['recall_k'] / acc[m]['recall_k_n']:.3f}" if acc[m]["recall_k_n"] else "-") + " |"
            for m in methods]
     kinds = sorted({k for m in methods for k in by_kind[m]})
     md += ["", "By cause kind (all events with that kind among the causes):", "",
            "| method | " + " | ".join(kinds) + " |", "|---|" + "---|" * len(kinds)]
     md += [f"| {m} | " + " | ".join(fmt(by_kind[m][k]["hit"], by_kind[m][k]["n"]) for k in kinds) + " |" for m in methods]
-    rep = config.sync_dir(args, "why_eval")
+    rep = config.sync_dir(args, f"why_eval_{args.we_truth}")
     utils_data.save_json({**out, "results": results}, rep / "why_eval.json")
     (rep / "why_eval.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))

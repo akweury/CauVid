@@ -198,3 +198,6 @@ screen -dmS whyeval bash -c "./run_roadpp_docker.sh --gpu 3 --why_eval -- --exp 
 
 # AtomFormer failure clips (2026-12-02): missed onsets (FN) and false alarms (FP) of the world-predicate former, with world quantities
 screen -dmS fclips2 bash -c "./run_roadpp_docker.sh --gpu 3 --failure_clips -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261202-v8wp_lab --world_preds True --num_epochs 100 --lab_former factor --fc_heads Car:Jun,av:AV-Brake,Car:Stop --fc_rules '*_wpworld' --fc_num 6 2>&1 | tee logs/failure_clips.log; exec bash"
+
+# Why eval v2 (2026-12-03): injected + butfor truths in parallel; probability and logit attribution, lift over lead_first, no-lead subset
+screen -dmS whyeval2 bash -c "bash scripts/why_eval.sh 3 4; exec bash"
