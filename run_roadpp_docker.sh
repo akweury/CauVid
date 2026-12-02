@@ -135,6 +135,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.rule_paper"
     elif [[ "$arg" == "--former_probe" ]]; then
         ENTRY_MODULE="src.exp_roadpp.former_probe"
+    elif [[ "$arg" == "--cascade" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.cascade"
     elif [[ "$arg" == "--pred_invent" ]]; then
         ENTRY_MODULE="src.exp_roadpp.pred_invent"
     elif [[ "$arg" == "--former_errors" ]]; then

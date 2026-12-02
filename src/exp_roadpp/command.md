@@ -170,3 +170,6 @@ cd ~/CauVid && git pull && screen -dmS ferr bash -c "./run_roadpp_docker.sh --gp
 
 # Predicate invention step 1 (2026-12-02): which world quantities (one generic grammar) each head needs beyond the AtomFormer
 screen -dmS pinv bash -c "./run_roadpp_docker.sh --gpu 4 --pred_invent -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor 2>&1 | tee logs/pred_invent.log; exec bash"
+
+# Two-hop brake cascade (2026-12-02): composed one-hop rules vs the AtomFormer (A in the ego's lane brakes -> lead brakes -> ego)
+screen -dmS cascade bash -c "./run_roadpp_docker.sh --gpu 4 --cascade -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor 2>&1 | tee logs/cascade.log; exec bash"
