@@ -1,0 +1,224 @@
+"""Why did the ego brake? Which object each model blames, against the but-for causes of the simulation (2026-12-02,
+the user: a structured causal attribution task, not VQA; the truth from SUMO, `synth/sumo/run.py --why_from`).
+
+Events: the ego's AV-Brake onsets of the source exp's test videos (<why dataset>/meta/why_events.json), with their
+candidate objects (the lead, a junction vehicle, up to two pedestrians, the red light) and the but-for causes (the
+brake is gone in the simulation without it). Main set: events with exactly one cause ("single"); also "several"
+(a hit if the blamed object is any of the causes).
+
+Attribution, the same for every model (the models trained on the source exp, never on this task): the model's
+P(AV-Brake within 2 s) on the ego's rows of the --we_frames frames before the onset, with the candidate taken out
+of the input (a vehicle / pedestrian: every atom of that agent removed and the roles pointing to it cleared; the red
+light: its Red / Amber atoms turned Green, as the simulation's intervention): the blamed object = the largest drop of
+the mean probability. For the rules this is exact: the drop is the rules whose bodies the object made true.
+Baselines: the lead if there is one (else the nearest), the nearest candidate, a random one.
+Reported: top-1 accuracy per model and baseline, by cause kind; the share of causes the models can see (the agent is
+in the labels); the models' P(brake) before the onset (did they predict the brake at all).
+
+    ./run_roadpp_docker.sh --gpu 3 --why_eval -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
+        --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor --we_dataset sumo_maps_v8_why
+Writes <output_dir>/sync/<time>_why_eval/why_eval.md / .json.
+"""
+import glob
+import gzip
+import json
+import math
+import random
+from collections import Counter, defaultdict
+
+import torch
+from tqdm import tqdm
+
+from src.exp_roadpp import config, rule_lab, rule_paper, step05, utils_data, utils_pipe
+from src.exp_roadpp.baselines import atom_former
+from src.exp_roadpp.synth.sumo import labels as sumo_labels
+
+TMP = "__why__"
+
+
+def occluded(video, agent, tl_swap=None):
+    """A copy of a stored video (`_video_cells` + roles / groups) without agent n (its cells; roles pointing to it
+    cleared), or with tl_swap = (agent, {from atom: to atom}) applied to that agent's cells instead."""
+    cells = video["cells"]
+    out = dict(video)
+    if tl_swap is not None:
+        n, swap = tl_swap
+        c = cells.clone()
+        mine = c[:, 1] == n
+        for a_from, a_to in swap.items():
+            c[mine & (c[:, 2] == a_from), 2] = a_to
+        out["cells"] = c
+        return out
+    out["cells"] = cells[cells[:, 1] != agent]
+    if video.get("roles") is not None:
+        r = video["roles"].clone()
+        r[r == agent] = -1
+        out["roles"] = r
+    return out
+
+
+def main():
+    parser = utils_pipe.get_parser()
+    parser.add_argument("--lab_former", type=str, default="factor", choices=atom_former.ATTENTIONS)
+    parser.add_argument("--former_dim", type=int, default=128)
+    parser.add_argument("--former_layers", type=int, default=2)
+    parser.add_argument("--former_heads", type=int, default=4)
+    parser.add_argument("--former_dropout", type=float, default=0.1)
+    parser.add_argument("--former_lr", type=float, default=5e-4)
+    parser.add_argument("--we_dataset", type=str, default="sumo_maps_v8_why")
+    parser.add_argument("--we_rules", type=str, default="*_wpbase", help="rule-lab result stem (rule_lab dir)")
+    parser.add_argument("--we_source", type=str, default="sumo_maps_v8", help="the source dataset (world states)")
+    parser.add_argument("--we_frames", type=int, default=10, help="frames before the onset the models are read")
+    args = utils_pipe.parse_args(parser)
+    args = config.machine_setup(args)
+    args.run_dir = args.output_dir / "runs" / args.run_id
+    cfg = step05.get_cfg(config.get_step_05_input(args))
+    for key in ("dim", "layers", "heads", "dropout", "lr"):
+        cfg[f"former_{key}"] = getattr(args, f"former_{key}")
+    cfg["former_attention"] = args.lab_former
+    device = cfg["device"]
+    why = json.loads((config.synthetic_dataset_path(args.machine, args.we_dataset) / "meta" / "why_events.json").read_text())
+    events = [e for e in why["events"] if e.get("status") == "ok" and e.get("label") in ("single", "several")]
+    print(f"[Why] {len(events)} events with but-for causes ({Counter(e['label'] for e in events)})")
+
+    training_data = step05.load_training_data(cfg)
+    test_ids = set(rule_lab.add_test_videos(training_data, cfg))
+    former = atom_former.load_former(training_data, cfg)
+    if former is None:
+        raise FileNotFoundError(f"no AtomFormer {atom_former.former_files(cfg)[0]}")
+    vocab = step05.load_vocabulary(cfg)
+    names = [step05._atom_name(sig) for sig in vocab]
+    rule_net = step05.build_rule_net(training_data, cfg, 1).to(device)
+    derived = rule_lab.Derived(rule_net, names)
+    rule_files = sorted(glob.glob(str(args.output_dir / "rule_lab" / f"{args.we_rules}.rules.pt")))
+    if not rule_files:
+        raise FileNotFoundError(f"no rule files {args.output_dir}/rule_lab/{args.we_rules}.rules.pt")
+    scorer = rule_paper.RuleScorer(rule_files, rule_net, derived, 1, device)
+    head = names.index("av:AV-Brake")
+    k2 = min(range(len(former.windows)), key=lambda i: abs(former.windows[i] - 20))
+    A_lab = training_data["num_label_atoms"]
+    av = [i for i, n in enumerate(names[:A_lab]) if n.startswith("av:AV-")]
+    tl_atoms = {n.split(":", 1)[1].lower(): i for i, n in enumerate(names[:A_lab]) if n.startswith("TL:")}
+    green = tl_atoms.get("green")
+    swap = {tl_atoms[k]: green for k in ("red", "amber") if k in tl_atoms and green is not None}
+    atoms = utils_data.load_json(str(cfg["val_atom_file"]).replace("val_atoms_compressed", "test_atoms_compressed"))
+
+    def probs(vid_key, frames, ego):
+        rows = step05._video_rows(former, training_data, vid_key, frames.to(device), device)
+        sel = rows["rows"][:, 1] == ego
+        if not sel.any():
+            return None
+        pf = former.window_probs(former.forward_rows(rows))[sel][:, k2, head].mean()
+        pr = scorer(rows["inputs"][sel])[:, 0, head].mean()
+        return {"former": float(pf), "rules": float(pr)}
+
+    rng = random.Random(0)
+    results = []
+    with torch.no_grad():
+        for ev in tqdm(events, desc="Events"):
+            vid, tb = ev["vid"], int(ev["t_brake"])
+            if vid not in test_ids or vid not in atoms:
+                continue
+            video = training_data["videos"][vid]
+            tube_of = step05.video_agent_ids(atoms[vid])               # {tube_uid: n}
+            X = step05._video_from_cells(video, A_lab, "cpu")
+            egos = torch.nonzero(X[:, :, av].any(dim=2).any(dim=0)).flatten()
+            if len(egos) != 1:
+                continue
+            ego = int(egos[0])
+            frames = torch.arange(max(1, tb - 1 - args.we_frames), tb - 1)
+            if len(frames) == 0:
+                continue
+            base = probs(vid, frames, ego)
+            if base is None:
+                continue
+            cands = []
+            for c in ev["candidates"]:
+                tube = f"{vid}-{sumo_labels.TL_ID}" if c["kind"] == "red_light" else f"{vid}-{c['id']}"
+                n = tube_of.get(tube)
+                entry = {"kind": c["kind"], "id": c["id"], "cause": bool(c["cause"]), "seen": n is not None}
+                if n is not None:
+                    if c["kind"] == "red_light":
+                        training_data["videos"][TMP] = occluded(video, None, (n, swap))
+                    else:
+                        training_data["videos"][TMP] = occluded(video, n)
+                    p = probs(TMP, frames, ego)
+                    entry["drop"] = {m: base[m] - p[m] for m in base} if p is not None else None
+                cands.append(entry)
+            training_data["videos"].pop(TMP, None)
+            if not any(c["cause"] for c in cands):
+                continue
+            # distances for the nearest baseline, from the world state 1 s before the onset
+            results.append({"vid": vid, "t_brake": tb, "label": ev["label"], "base": base, "candidates": cands,
+                            "injected": ev.get("injected", [])})
+
+    # the nearest-candidate baseline needs the distances: read them from the why dataset's source world states
+    src = config.synthetic_dataset_path(args.machine, args.we_source)
+    for r in results:
+        wf = src / "meta" / "world" / f"{r['vid']}.json.gz"
+        try:
+            with gzip.open(wf, "rt") as fh:
+                fr = json.load(fh)[max(0, r["t_brake"] - 11)]
+            ego = fr["veh"]["ego"]
+            for c in r["candidates"]:
+                a = fr["veh"].get(c["id"]) or fr["ped"].get(c["id"])
+                c["dist"] = (math.hypot(a["x"] - ego["x"], a["y"] - ego["y"]) if a is not None else
+                             (fr.get("tl") or {}).get("dist", 1e9) if c["kind"] == "red_light" else 1e9)
+        except (OSError, KeyError, IndexError):
+            for c in r["candidates"]:
+                c.setdefault("dist", 1e9)
+
+    def pick(r, how):
+        cs = r["candidates"]
+        if how in ("former", "rules"):
+            scored = [c for c in cs if c.get("drop")]
+            return max(scored, key=lambda c: c["drop"][how]) if scored else None
+        if how == "lead_first":
+            lead = [c for c in cs if c["kind"] == "lead"]
+            return lead[0] if lead else min(cs, key=lambda c: c["dist"])
+        if how == "nearest":
+            return min(cs, key=lambda c: c["dist"])
+        return rng.choice(cs)
+
+    methods = ("former", "rules", "lead_first", "nearest", "random")
+    acc = {m: Counter() for m in methods}
+    by_kind = {m: defaultdict(Counter) for m in methods}
+    for r in results:
+        kinds = [c["kind"] for c in r["candidates"] if c["cause"]]
+        for m in methods:
+            p = pick(r, m)
+            hit = bool(p is not None and p["cause"])
+            acc[m][r["label"]] += hit
+            acc[m][r["label"] + "_n"] += 1
+            for k in set(kinds):
+                by_kind[m][k]["hit"] += hit
+                by_kind[m][k]["n"] += 1
+    seen = sum(c["seen"] for r in results for c in r["candidates"] if c["cause"])
+    causes = sum(c["cause"] for r in results for c in r["candidates"])
+    n_single = sum(r["label"] == "single" for r in results)
+    fmt = lambda h, n: f"{h / n:.3f} ({h}/{n})" if n else "-"
+    out = {"events": len(results), "single": n_single, "causes_seen": seen, "causes": causes,
+           "base_p_brake": {m: sum(r["base"][m] for r in results) / max(len(results), 1) for m in ("former", "rules")},
+           "accuracy": {m: {k: v for k, v in acc[m].items()} for m in methods},
+           "by_kind": {m: {k: dict(v) for k, v in by_kind[m].items()} for m in methods}}
+    md = ["# Why did the ego brake? Blamed object vs the but-for cause (SUMO re-simulation)", "",
+          f"{len(results)} events ({n_single} with a single cause); causes the models can see (in the labels) "
+          f"{seen}/{causes}. Mean P(brake) before the onset: former {out['base_p_brake']['former']:.3f}, rules "
+          f"{out['base_p_brake']['rules']:.3f}. Attribution: the largest drop of P(brake) when the object is taken out "
+          f"of the input (the red light turned green).", "",
+          "| method | top-1, single cause | top-1, several causes (any) |", "|---|---|---|"]
+    md += [f"| {m} | {fmt(acc[m]['single'], acc[m]['single_n'])} | {fmt(acc[m]['several'], acc[m]['several_n'])} |"
+           for m in methods]
+    kinds = sorted({k for m in methods for k in by_kind[m]})
+    md += ["", "By cause kind (all events with that kind among the causes):", "",
+           "| method | " + " | ".join(kinds) + " |", "|---|" + "---|" * len(kinds)]
+    md += [f"| {m} | " + " | ".join(fmt(by_kind[m][k]["hit"], by_kind[m][k]["n"]) for k in kinds) + " |" for m in methods]
+    rep = config.sync_dir(args, "why_eval")
+    utils_data.save_json({**out, "results": results}, rep / "why_eval.json")
+    (rep / "why_eval.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+    print(f"[Why] {rep}/why_eval.md / .json")
+
+
+if __name__ == "__main__":
+    main()

@@ -99,6 +99,46 @@ def ego_signal(traci, ego):
             "far_x": round(x + hx * across, 2), "far_y": round(y + hy * across, 2)}
 
 
+def _intervene(traci, world, iv):
+    """One intervention, at the first step its object exists (`simulate` intervention):
+      lead_brake      {"vehicle", "drop", "decel"}: the vehicle brakes (slowDown by drop m/s)
+      remove_vehicle  {"vehicle"}: the vehicle is taken out of the simulation
+      remove_person   {"person"}: the person is taken out
+      tl_green        {}: the ego's next signal shows green for the ego's link from now on (the other links of
+                      that signal keep their state; the program stops switching)
+    Not applied yet while the object is missing; given up (applied False) after iv["t_until"]."""
+    kind = iv.get("kind", "lead_brake")
+    t = world["t"]
+    try:
+        if kind == "lead_brake" or kind == "remove_vehicle":
+            v = world["veh"].get(iv["vehicle"])
+            if v is not None:
+                if kind == "lead_brake":
+                    target = max(v["speed"] - iv["drop"], 0.0)
+                    traci.vehicle.slowDown(iv["vehicle"], target, max(0.5, (v["speed"] - target) / iv["decel"]))
+                else:
+                    traci.vehicle.remove(iv["vehicle"])
+                iv.update(applied=True, applied_t=t)
+        elif kind == "remove_person":
+            if iv["person"] in world["ped"]:
+                traci.person.remove(iv["person"])
+                iv.update(applied=True, applied_t=t)
+        elif kind == "tl_green":
+            nxt = traci.vehicle.getNextTLS("ego") if "ego" in world["veh"] else ()
+            if nxt:
+                tls, link = nxt[0][0], nxt[0][1]
+                state = list(traci.trafficlight.getRedYellowGreenState(tls))
+                state[link] = "G"
+                traci.trafficlight.setRedYellowGreenState(tls, "".join(state))
+                iv.update(applied=True, applied_t=t, tls=tls, link=link)
+        else:
+            raise ValueError(f"intervention kind {kind!r}")
+    except Exception as e:                      # e.g. the object left in this very step
+        iv.update(applied=False, applied_t=t, error=repr(e)[:120])
+    if "applied" not in iv and t > iv.get("t_until", iv["t_sim"]):
+        iv.update(applied=False, applied_t=t)
+
+
 def clip_window(num_recorded, enter, post_frames, mode="junction", rng=None, clip_frames=CLIP_FRAMES):
     """(start, end) frame indices of the clip (end exclusive, without the margin) in the recorded frames;
     enter: the first frame of the ego in the junction, or None; rng draws the end of a "random" clip."""
@@ -122,9 +162,9 @@ def simulate(net_file, route_file, seed, rng, ego_depart, clip_mode="junction", 
     clip_frames: CLIP_FRAMES (20 s) for the junction maps; long clips (grids) from the departure on.
     extra_rules: injected rules beyond R1-R3 (`rules.RuleEngine`), e.g. ("R5",) on grids.
     env: the shift benchmark's environment (`rules.R3_SHIFT`), None otherwise.
-    intervention (counterfactuals, `run.py --cf_from`): {"t_sim": s, "vehicle": id, "drop": m/s, "decel": m/s^2}:
-    at the first step at or after t_sim the vehicle brakes (slowDown by drop), nothing else changes; its record
-    gets "applied_t" / "applied" (False: the vehicle was gone). force_window (start, end): the clip's frames after
+    intervention (counterfactuals, `run.py --cf_from` / `--why_from`): {"kind", "t_sim", ...} (`_intervene`), applied
+    at the first step at or after t_sim where its object exists (until "t_until"); its record gets "applied_t" /
+    "applied" (False: the object never showed up in time). force_window (start, end): the clip's frames after
     the departure, as the factual video had them (an intervention may move the junction entry, so the window
     must not be drawn again); the recording runs until end + MARGIN_FRAMES."""
     traci = _traci()
@@ -146,13 +186,7 @@ def simulate(net_file, route_file, seed, rng, ego_depart, clip_mode="junction", 
             world = query_world(traci, traci.simulation.getTime(), lane_len)
             engine.step(world["t"], world)
             if intervention is not None and "applied" not in intervention and world["t"] + 1e-6 >= intervention["t_sim"]:
-                v = world["veh"].get(intervention["vehicle"])
-                intervention["applied"] = v is not None
-                intervention["applied_t"] = world["t"]
-                if v is not None:
-                    target = max(v["speed"] - intervention["drop"], 0.0)
-                    traci.vehicle.slowDown(intervention["vehicle"], target,
-                                           max(0.5, (v["speed"] - target) / intervention["decel"]))
+                _intervene(traci, world, intervention)
             if "ego" in world["veh"]:
                 world["tl"] = ego_signal(traci, world["veh"]["ego"])
                 frames.append(world)

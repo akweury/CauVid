@@ -51,6 +51,7 @@ Then the pipeline, if the rule check at the end says ok: ./run_roadpp_docker.sh 
 import argparse
 import gzip
 import json
+import math
 import random
 import shutil
 import time
@@ -482,6 +483,160 @@ def cf_dataset(args, src, out):
           f"failed {dict(Counter(r['status'] for r in recs if r and r.get('status') != 'ok'))}")
 
 
+# --- why did the ego brake? but-for causes by removal (2026-12-02) ---
+WHY_VERSION = "sumo_why_v1"
+WHY_REMOVE_BEFORE = 40      # frames before the brake onset the candidate is removed (it must not act any more)
+WHY_LOOK = 10               # frames before the onset where the candidates are taken
+WHY_MATCH = (-5, 10)        # the brake "remains" if the ego has an AV-Brake onset this many frames around it
+WHY_TAIL = 25               # frames simulated after the onset (the labels need some after it)
+WHY_MAX_PEDS = 2
+
+
+def ego_brake_onsets(video_data, labels_json):
+    """The ego's AV-Brake onset frames (1-based) of a ROAD++ video's data, as `check_rules` counts onsets."""
+    lf, _first = check_rules.label_frames(video_data, labels_json)
+    return check_rules.onsets(lf["ego"].get("AV-Brake", []), 1)
+
+
+def why_candidates(fr):
+    """The candidate causes of an ego brake in one world frame: its lead (nearest ahead in its lane, <= 60 m), the
+    nearest vehicle in the junction (<= 40 m, not the lead), the nearest WHY_MAX_PEDS persons on a crossing or a
+    walking area of the junction (<= 50 m), and its signal if red or yellow."""
+    ego = fr["veh"].get("ego")
+    if ego is None:
+        return []
+    d = lambda a: math.hypot(a["x"] - ego["x"], a["y"] - ego["y"])
+    out = []
+    ahead = [(v["lane_pos"] - ego["lane_pos"], vid) for vid, v in fr["veh"].items()
+             if vid != "ego" and v["lane"] == ego["lane"] and 0 < v["lane_pos"] - ego["lane_pos"] <= 60]
+    lead = min(ahead)[1] if ahead else None
+    if lead:
+        out.append({"kind": "lead", "id": lead})
+    inj = sorted((d(v), vid) for vid, v in fr["veh"].items()
+                 if vid not in ("ego", lead) and v["road"].startswith(":") and d(v) <= 40)
+    if inj:
+        out.append({"kind": "junction_vehicle", "id": inj[0][1]})
+    peds = sorted((d(p), pid) for pid, p in fr["ped"].items() if p["road"].startswith(":") and d(p) <= 50)
+    out += [{"kind": "pedestrian", "id": pid} for _dist, pid in peds[:WHY_MAX_PEDS]]
+    tl = fr.get("tl")
+    if tl and tl.get("state") and tl["state"][0] in "rRyY":
+        out.append({"kind": "red_light", "id": "tl"})
+    return out
+
+
+def why_one(job):
+    """The ego brakes of one source video and, for each, which candidates are but-for causes: the video simulated
+    again (seed, routes, map, clip window of the source) once as it was (fx: the brake must be there) and once per
+    candidate with the candidate removed WHY_REMOVE_BEFORE frames before the onset (a person / vehicle taken out,
+    the red light turned green): a cause if the brake is gone."""
+    src, vid, result, net_file, spec, labels_json = job
+    try:
+        gt = json.loads((src / "gt" / f"{vid}_gt.json").read_text())
+        onsets = [f for f in ego_brake_onsets(gt["data"], labels_json) if WHY_REMOVE_BEFORE < f <= result["frames"] - WHY_TAIL]
+        if not onsets:
+            return {"vid": vid, "status": "no_brake", "events": []}
+        with gzip.open(src / "meta" / "world" / f"{vid}.json.gz", "rt") as f:
+            fact = json.load(f)
+        firings = json.loads((src / "meta" / "firings" / f"{vid}.json").read_text())
+        start = int(round(result["clip"]["start_s"] / simulate.DT))
+        window = (start, start + min(result["frames"], max(onsets) + WHY_TAIL))
+
+        def run(iv):
+            rng = random.Random(result["seed"])
+            route_file = Path("/tmp") / f"why_{vid}_{random.random():.9f}.rou.xml"
+            try:
+                info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT)
+                sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
+                                        result["clip"]["mode"], simulate.CLIP_FRAMES, (), intervention=iv,
+                                        force_window=window)
+            finally:
+                route_file.unlink(missing_ok=True)
+            n = len(sim["frames"]) - simulate.MARGIN_FRAMES
+            if n < 2:
+                return []
+            video, _visible = labels.build_video(vid, sim["frames"], labels_json, n)
+            return ego_brake_onsets(video["data"], labels_json)
+
+        near = lambda ons, t: any(t + WHY_MATCH[0] <= o <= t + WHY_MATCH[1] for o in ons)
+        fx = run(None)
+        events = []
+        for tb in onsets:
+            ev = {"t_brake": tb, "status": "ok"}
+            if not near(fx, tb):
+                ev["status"] = "fx_mismatch"            # the re-simulation does not repeat this brake
+                events.append(ev)
+                continue
+            ev["injected"] = [{"rule": e["rule"], "body_agent": e["body_agent"]} for e in firings
+                              if e["rule"] in ("R1", "R3") and e["agent_is_ego"] and e.get("executed")
+                              and e.get("frame_fire") is not None and tb - 15 <= e["frame_fire"] <= tb + 5]
+            cands = why_candidates(fact[max(0, tb - 1 - WHY_LOOK)])
+            t_int, t_until = fact[max(0, tb - 1 - WHY_REMOVE_BEFORE)]["t"], fact[tb - 1]["t"]
+            for c in cands:
+                iv = {"t_sim": t_int, "t_until": t_until}
+                if c["kind"] == "pedestrian":
+                    iv.update(kind="remove_person", person=c["id"])
+                elif c["kind"] == "red_light":
+                    iv.update(kind="tl_green")
+                else:
+                    iv.update(kind="remove_vehicle", vehicle=c["id"])
+                ons = run(iv)
+                c.update(applied=bool(iv.get("applied")), brake_remains=near(ons, tb))
+                c["cause"] = c["applied"] and not c["brake_remains"]
+            ev["candidates"] = cands
+            ev["causes"] = [c for c in cands if c["cause"]]
+            ev["label"] = ("single" if len(ev["causes"]) == 1 else "several" if ev["causes"]
+                           else "none_of_candidates" if cands else "no_candidates")
+            events.append(ev)
+        return {"vid": vid, "status": "ok", "events": events}
+    except Exception as e:
+        return {"vid": vid, "status": f"error: {e!r}"[:200], "events": []}
+
+
+def why_dataset(args, src, out):
+    """--why_from: the but-for causes of the ego's brakes in the source videos of --why_split_file [--why_split]
+    (no new videos: the models read the source's own test videos); meta/why_events.json."""
+    _check_version(out, WHY_VERSION)
+    (out / "meta").mkdir(parents=True, exist_ok=True)
+    (out / "meta" / "version.txt").write_text(WHY_VERSION)
+    labels_json = json.loads((src / "gt" / "label.json").read_text())
+    gen_args = json.loads((src / "meta" / "generation.json").read_text()).get("args", {})
+    for key in ("person_rate", "vehicle_rate"):
+        if gen_args.get(key) is not None:
+            traffic.DEFAULTS[key] = gen_args[key]
+    if gen_args.get("class_shares"):
+        traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
+    vids = sorted(json.loads(Path(args.why_split_file).read_text())["splits"][args.why_split])[:args.why_max]
+    maps = json.loads((src / "meta" / "maps.json").read_text())
+    jobs = []
+    for vid in vids:
+        rf = src / "meta" / "results" / f"{vid}.json"
+        if not rf.exists():
+            continue
+        result = json.loads(rf.read_text())
+        m = maps["videos"].get(vid)
+        if m is not None and result.get("status") == "ok":
+            jobs.append((src, vid, result, src / "sumo" / maps["maps"][m]["net"], maps["maps"][m]["spec"], labels_json))
+    print(f"[SUMO] why: the ego's brakes in {len(jobs)} videos of {src.name} ({args.why_split}) -> {out}")
+    with Pool(args.workers) as pool:
+        recs = list(tqdm_iter(pool.imap_unordered(why_one, jobs), len(jobs)))
+    events = [{"vid": r["vid"], **e} for r in recs for e in r["events"]]
+    ok = [e for e in events if e["status"] == "ok"]
+    summary = {"videos": len(recs), "video_status": dict(Counter(r["status"] for r in recs)),
+               "brakes": len(events), "fx_mismatch": sum(e["status"] == "fx_mismatch" for e in events),
+               "labels": dict(Counter(e["label"] for e in ok)),
+               "cause_kinds": dict(Counter(c["kind"] for e in ok for c in e["causes"])),
+               "candidate_kinds": dict(Counter(c["kind"] for e in ok for c in e["candidates"])),
+               "not_applied": sum(not c["applied"] for e in ok for c in e["candidates"]),
+               "injected_agrees": sum(1 for e in ok if e["injected"]
+                                      and any(c["id"] == i["body_agent"] for c in e["causes"] for i in e["injected"])),
+               "injected_events": sum(1 for e in ok if e["injected"])}
+    (out / "meta" / "why_events.json").write_text(json.dumps({"settings": {
+        "remove_before": WHY_REMOVE_BEFORE, "look": WHY_LOOK, "match": WHY_MATCH, "tail": WHY_TAIL},
+        "summary": summary, "events": events}, indent=1, default=str))
+    print(json.dumps(summary, indent=1))
+    print(f"[SUMO] why: {out}/meta/why_events.json")
+
+
 def tqdm_iter(it, total):
     try:
         from tqdm import tqdm
@@ -561,6 +716,11 @@ def main():
     parser.add_argument("--clip_s", type=float, default=None, help="clip length in s (default: 20; grid: 122)")
     parser.add_argument("--cut_from", default=None, help="name of a long dataset to cut into --cut_s clips "
                         "(the paired short dataset; no simulation)")
+    parser.add_argument("--why_from", default=None, help="name of a source dataset: the but-for causes of the ego's "
+                        "brakes in its videos (candidates removed, simulated again)")
+    parser.add_argument("--why_split_file", default=None, help="a split json ({'splits': {...}})")
+    parser.add_argument("--why_split", default="test")
+    parser.add_argument("--why_max", type=int, default=1500)
     parser.add_argument("--cf_from", default=None, help="name of a source dataset: counterfactual pairs of its videos "
                         "(the same simulation with and without an intervention, CF_INTERVENTION)")
     parser.add_argument("--cf_split_file", default=None, help="a split json ({'splits': {...}}) of the videos to use")
@@ -601,6 +761,10 @@ def main():
     args = parser.parse_args()
 
     out = Path(args.out) if args.out else config.synthetic_dataset_path(args.machine, args.name)
+    if args.why_from:
+        if not args.why_split_file:
+            raise SystemExit("--why_from needs --why_split_file (e.g. <output>/<exp>/step_dataset_output/atoms/split.json)")
+        return why_dataset(args, config.synthetic_dataset_path(args.machine, args.why_from), out)
     if args.cf_from:
         if not args.cf_split_file:
             raise SystemExit("--cf_from needs --cf_split_file (e.g. <output>/<exp>/step_dataset_output/atoms/split.json)")
