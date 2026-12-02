@@ -137,6 +137,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.former_probe"
     elif [[ "$arg" == "--failure_clips" ]]; then
         ENTRY_MODULE="src.exp_roadpp.failure_clips"
+    elif [[ "$arg" == "--alarm_eval" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.alarm_eval"
     elif [[ "$arg" == "--why_eval" ]]; then
         ENTRY_MODULE="src.exp_roadpp.why_eval"
     elif [[ "$arg" == "--counterfactual" ]]; then

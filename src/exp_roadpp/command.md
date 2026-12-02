@@ -201,3 +201,6 @@ screen -dmS fclips2 bash -c "./run_roadpp_docker.sh --gpu 3 --failure_clips -- -
 
 # Why eval v2 (2026-12-03): injected + butfor truths in parallel; probability and logit attribution, lift over lead_first, no-lead subset
 screen -dmS whyeval2 bash -c "bash scripts/why_eval.sh 3 4; exec bash"
+
+# Alarm-level evaluation (2026-12-03): rules vs former vs fusion at FA/min budgets (2-fold cross-fit thresholds), lead, chatter, calibration, ties
+screen -dmS alarm bash -c "./run_roadpp_docker.sh --gpu 3 --alarm_eval -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261202-v8wp_lab --world_preds True --num_epochs 100 --lab_former factor --ae_rules '*_wpworld' 2>&1 | tee logs/alarm_eval.log; exec bash"
