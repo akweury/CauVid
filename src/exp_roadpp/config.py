@@ -402,6 +402,9 @@ def get_step_05_input(args):
         "shape": str(getattr(args, "shape_phases", "False")) == "True",
         # Gestalt atoms (`gestalt.py`): proximity, similar size and common fate of the boxes around the agent.
         "gestalt": str(getattr(args, "gestalt", "False")) == "True",
+        # World predicate atoms (`world_preds.py`): invented predicates from the SUMO world states (truth).
+        "world_preds": str(getattr(args, "world_preds", "False")) == "True",
+        "world_dir": args.dataset_path / "meta" / "world",
         # Duration atoms (`duration.py`): how long a label has held (log-scale age bins and their unions).
         "durations": str(getattr(args, "durations", "False")) == "True",
         "duration_labels": str(getattr(args, "duration_labels", "") or ""),

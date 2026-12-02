@@ -173,3 +173,6 @@ screen -dmS pinv bash -c "./run_roadpp_docker.sh --gpu 4 --pred_invent -- --exp 
 
 # Two-hop brake cascade (2026-12-02): composed one-hop rules vs the AtomFormer (A in the ego's lane brakes -> lead brakes -> ego)
 screen -dmS cascade bash -c "./run_roadpp_docker.sh --gpu 4 --cascade -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor 2>&1 | tee logs/cascade.log; exec bash"
+
+# World predicates as atoms (2026-12-02): rules / AtomFormer with and without the invented predicates (SUMO truth)
+screen -dmS wpcmp bash scripts/wp_compare.sh 2 3     # GPUs: base, world; summary: sync/<time>_wp_compare/summary.md

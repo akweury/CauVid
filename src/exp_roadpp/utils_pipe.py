@@ -65,6 +65,10 @@ def get_parser():
     parser.add_argument("--shape_phases", type=str, default="False",
                         help="Step 05: shape-phase atoms (shape.py): the own box's moves and width / height changes "
                              "and the order of the last 4 such phases; default False (rule lab test, 2026-11-22)")
+    parser.add_argument("--world_preds", type=str, default="False",
+                        help="Step 05: world predicate atoms (world_preds.py): the invented predicates (speed, "
+                             "acceleration, distance to the junction, yaw rate, the lead's gap / TTC) from the SUMO "
+                             "world state (truth); default False")
     parser.add_argument("--predict", type=str, default="False",
                         help="Step 05: prediction atoms (predict.py): when the ego reaches a pedestrian / cyclist "
                              "and whether their paths cross, from the boxes; default False")
