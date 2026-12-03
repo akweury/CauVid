@@ -207,3 +207,6 @@ screen -dmS alarm bash -c "./run_roadpp_docker.sh --gpu 3 --alarm_eval -- --exp 
 
 # Sparse confident rules (2026-12-03): <= 20 rules per head chosen on val (precision first, greedy cover), precision / recall on test vs full rules and former at the same number of alarms; unexplained onsets listed
 screen -dmS sparse bash -c "./run_roadpp_docker.sh --gpu 3 --sparse_rules -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261202-v8wp_lab --world_preds True --num_epochs 100 --lab_former factor --sp_rules '*_wpworld' --sp_heads av:AV-Brake,Car:Stop,Car:Jun,Ped:Xing 2>&1 | tee logs/sparse_rules.log; exec bash"
+
+# Calibration check + sparse rules on all heads (2026-12-03): Platt-recalibrated former vs rules; sparse rules with label-defining literals excluded / kept
+screen -dmS calsparse bash -c "bash scripts/calib_sparse.sh 2 3 4; exec bash"

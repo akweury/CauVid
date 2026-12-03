@@ -150,6 +150,29 @@ def calibration(p, y, bins=10):
             "ece": float(ece), "mean_p": float(p.mean()), "base_rate": float(yb.mean())}
 
 
+def platt_fit(p, y, iters=50):
+    """(a, b) of sigmoid(a logit(p) + b) by Newton on the log loss (a = 1 / temperature)."""
+    x = np.log(np.clip(p, EPS, 1 - EPS)) - np.log(np.clip(1 - p, EPS, 1 - EPS))
+    X = np.stack([x, np.ones_like(x)], 1)
+    yb = y.astype(float)
+    wv = np.zeros(2)
+    wv[0] = 1.0
+    for _ in range(iters):
+        q = 1 / (1 + np.exp(-np.clip(X @ wv, -50, 50)))
+        g = X.T @ (q - yb)
+        H = (X * (q * (1 - q))[:, None]).T @ X + 1e-6 * np.eye(2)
+        step = np.linalg.solve(H, g)
+        wv -= step
+        if np.abs(step).max() < 1e-8:
+            break
+    return wv
+
+
+def platt_apply(p, wv):
+    x = np.log(np.clip(p, EPS, 1 - EPS)) - np.log(np.clip(1 - p, EPS, 1 - EPS))
+    return 1 / (1 + np.exp(-np.clip(wv[0] * x + wv[1], -50, 50)))
+
+
 def average_precision(s, y):
     o = np.argsort(-s, kind="stable")
     yy = y[o].astype(float)
@@ -181,6 +204,13 @@ def evaluate_head(R, scores, budgets, gap, fps=10, seed=0):
     for m, s in scores.items():
         s = s[R.order]
         res = {"row": row_stats(s, R.y, m != "fusion"), "budget": {}}
+        if m != "fusion":
+            # recalibrated (Platt / temperature + bias), fit on the other half of the videos: does the gap remain?
+            cal = np.empty(len(s))
+            for f in (0, 1):
+                mt, mc = parts[1 - f][1], parts[f][1]
+                cal[mc] = platt_apply(s[mc], platt_fit(s[mt], R.y[mt]))
+            res["row"]["platt"] = calibration(cal, R.y)
         curves = [fa_curve(parts[f][0], s[parts[f][1]], gap, minutes[f]) for f in (0, 1)]
         for b in budgets:
             agg = defaultdict(list)
@@ -238,6 +268,12 @@ def report(heads_out, budgets, main_budget, gap, header):
         md.append(f"| {m} | {f3(g('ap'))} | {f3(g('brier'))} | {f3(g('logloss'))} | {f3(g('ece'))} | "
                   f"{f3(g('mean_p'))} | {f3(g('base_rate'))} | {g('distinct'):.0f} | {f3(g('mode_share'))} | "
                   + " | ".join(f3(pt(c)) for c in COVERAGES) + " |")
+    md += ["", "Recalibrated (Platt: sigmoid(a logit p + b), fit on the other half of the test videos; AP unchanged):",
+           "", "| model | Brier | log loss | ECE | mean score | base rate |", "|---|---|---|---|---|---|"]
+    for m in ("former", "rules"):
+        g = lambda key: _mean([heads_out[h]["models"][m]["row"].get("platt", {}).get(key, float("nan")) for h in hs])
+        md.append(f"| {m} (Platt) | {f3(g('brier'))} | {f3(g('logloss'))} | {f3(g('ece'))} | {f3(g('mean_p'))} | "
+                  f"{f3(g('base_rate'))} |")
     k = str(main_budget)
     md += ["", f"## Per head at {main_budget} FA/min", "",
            "| head | onsets | agent-min | recall former | recall rules | recall fusion | lead former | lead rules | "
