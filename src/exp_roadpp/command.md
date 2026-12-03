@@ -274,3 +274,5 @@ Summaries: sumo_maps_v8/sync/<time>_bp_oracle/summary.md, sumo_ped_l0/sync/<time
 gallus (L0 atoms there):
 screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 0 1; exec bash"
 Summary: sumo_ped_l0/sync/<time>_l0_depth/summary.md (./sync_results.sh -e sumo_ped_l0)
+felis (regenerate the L0 atoms on felis's local disk + fresh baseline run 20261204-pedl0f_lab):
+screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 2 2 regen; exec bash"
