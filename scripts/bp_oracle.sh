@@ -12,7 +12,7 @@
 #     box_invent (plain grammar) on L0 (few vehicles): does the lead's TTC / the junction distance come out of the
 #     boxes in simple scenes? -> concept F1 L0 vs v8
 # Logs: logs/bo_<step>.log; summary: <output>/<exp>/sync/<time>_bp_oracle[_l0]/summary.md (sync_results.sh [-e]).
-# Run from the repo root, e.g.  screen -dmS bporacle bash scripts/bp_oracle.sh v8 6 7
+# Run from the repo root, e.g.  screen -dmS bporacle bash scripts/bp_oracle.sh v8 6 7  (4th arg "reuse": skip step 1)
 MODE=${1:-v8}
 GA=${2:-6}
 GB=${3:-$GA}
@@ -76,9 +76,13 @@ COMMON="--exp sumo_maps_v8 --machine dgx-jing --shape_phases True --num_epochs 1
 echo "[bo] start ($(date '+%F %T'))"
 # 1. concept teacher per family (two GPUs, two families each)
 inv() { run "invent_$1" "$2" --box_invent -- $COMMON --run_id 20261125-v8_lab $INVENT --bi_oracle "$1"; }
-( inv depth "$GA"; inv lane "$GA" ) &
-( inv stop "$GB"; inv all "$GB" ) &
-wait
+if [ "${4:-}" = "reuse" ]; then             # 4th argument "reuse": step 1 done earlier, its newest folders
+  echo "[bo] step 1 skipped: reusing the newest box_invent_o* folders"
+else
+  ( inv depth "$GA"; inv lane "$GA" ) &
+  ( inv stop "$GB"; inv all "$GB" ) &
+  wait
+fi
 newest() { ls -td $ROOT/sync/*_box_invent_o$1 2>/dev/null | head -1; }
 D_DEPTH=$(newest depth); D_LANE=$(newest lane); D_STOP=$(newest stop); D_ALL=$(newest depth-lane-stop)
 [ -f "$D_ALL/predicates.json" ] || { echo "[bo] no predicates.json of the all-family run"; exit 1; }

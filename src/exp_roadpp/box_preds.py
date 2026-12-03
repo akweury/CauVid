@@ -20,15 +20,14 @@ MIN_GAIN = 0.1
 
 def load(path, world_dir=None):
     """The kept predicates of a predicates.json: [{"name", "row_type", "parts", "op", "gain"}], sorted by name.
-    A spec with oracle families (box_invent --bi_oracle, `box_oracle`) reads the SUMO world states of world_dir."""
+    A spec with oracle families (box_invent --bi_oracle, `box_oracle`) or oracle depth reads the SUMO world states of
+    world_dir in `box_atoms` (the tag needs none: `step05.grid_tag` loads the spec without world_dir)."""
     spec = json.loads(open(path).read())
     oracle = list(spec.get("oracle") or [])
     depth = list(spec.get("depth") or [])
     quantities = box_invent.QUANTITIES + box_oracle.names(oracle) + box_depth.names(depth)
     if spec.get("quantities") != quantities:
         raise ValueError(f"{path}: made with another box_invent grammar ({spec.get('version')}); rerun box_invent")
-    if (oracle or "oracle" in depth) and not world_dir:
-        raise ValueError(f"{path}: oracle families {oracle} / depth {depth} need the SUMO world states (world_dir)")
     preds = []
     for p in spec["predicates"]:
         if "concept" not in p or p.get("row_type") not in TYPES or p.get("gain", 0) < MIN_GAIN:
@@ -40,7 +39,7 @@ def load(path, world_dir=None):
     if not preds:
         raise ValueError(f"{path}: no concept predicate of the types {TYPES} with gain >= {MIN_GAIN}")
     return {"version": box_invent.VERSION, "path": str(path), "preds": preds, "oracle": oracle, "depth": depth,
-            "world_dir": str(world_dir) if oracle or "oracle" in depth else None}
+            "world_dir": str(world_dir) if (oracle or "oracle" in depth) and world_dir else None}
 
 
 def tag(spec):
@@ -79,6 +78,9 @@ def box_atoms(spec, tubes, agent_ids, T, N, video_id=None):
     if oracle or depth:
         if video_id is None:
             raise ValueError("box_atoms: an oracle / depth spec needs the video id")
+        if (oracle or "oracle" in depth) and not spec.get("world_dir"):
+            raise ValueError(f"{spec['path']}: oracle families {oracle} / depth {depth} need the SUMO world states "
+                             "(world_dir)")
         frames = box_oracle.load_world(spec["world_dir"], video_id) if spec.get("world_dir") else None
         vo = box_oracle.VideoOracle(frames, vb, video_id, oracle) if oracle else None
         vd = box_depth.VideoDepth(vb, depth, frames, video_id) if depth else None
