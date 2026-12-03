@@ -75,6 +75,87 @@ def paired_ci(a, b, boot=BOOT, seed=0):
     return sum(d) / n, means[int(0.025 * boot)], means[int(0.975 * boot) - 1]
 
 
+NEAR_M = 50.0          # the scene around the ego: agents within this distance (the candidates' pedestrian range)
+DIAG_MODELS = ("rules", "former")
+# bins of the complexity diagnosis: (field, label, [(lo, hi, text)]) with lo <= value <= hi
+DIAG_BINS = (("n_cands", "candidates", [(1, 2, "1-2"), (3, 3, "3"), (4, 4, "4"), (5, 99, "5+")]),
+             ("n_ped_cands", "pedestrian candidates", [(0, 0, "0"), (1, 1, "1"), (2, 2, "2"), (3, 99, "3+")]),
+             ("n_ped_near", f"persons within {NEAR_M:.0f} m", [(0, 1, "0-1"), (2, 3, "2-3"), (4, 7, "4-7"),
+                                                                (8, 999, "8+")]),
+             ("n_veh_near", f"vehicles within {NEAR_M:.0f} m", [(0, 2, "0-2"), (3, 5, "3-5"), (6, 9, "6-9"),
+                                                                 (10, 999, "10+")]))
+
+
+def add_complexity(results, src):
+    """Per event: the number of candidates / pedestrian candidates, and the persons / vehicles within NEAR_M of the
+    ego 1 s before the onset (world state; None if it cannot be read)."""
+    for r in results:
+        r["n_cands"] = len(r["candidates"])
+        r["n_ped_cands"] = sum(c["kind"] == "pedestrian" for c in r["candidates"])
+        if "n_ped_near" in r:
+            continue
+        r["n_ped_near"] = r["n_veh_near"] = None
+        try:
+            with gzip.open(src / "meta" / "world" / f"{r['vid']}.json.gz", "rt") as fh:
+                fr = json.load(fh)[max(0, r["t_brake"] - 11)]
+            ego = fr["veh"]["ego"]
+            near = lambda a: math.hypot(a["x"] - ego["x"], a["y"] - ego["y"]) <= NEAR_M
+            r["n_ped_near"] = sum(near(a) for a in fr["ped"].values())
+            r["n_veh_near"] = sum(near(a) for k, a in fr["veh"].items() if k != "ego")
+        except (OSError, KeyError, IndexError, ValueError):
+            pass
+
+
+def diagnose(results, ranking, pick, eps=0.01):
+    """Is a cause kind hard because the scene is complex (accuracy falls with the number of objects, fine with few)
+    or because the models miss the concept (poor even with one candidate, the cause barely moves P)? On the
+    single-cause events per cause kind (pedestrian, lead): top-1 per complexity bin with the chance level
+    mean(1 / candidates); whom the misses blame; how often removing the true cause moves P(brake) by more than eps
+    and its mean rank."""
+    md, out = ["", "## Diagnosis: scene complexity or a missing concept? (single-cause events)", ""], {}
+    for kind in ("pedestrian", "lead"):
+        ev = [r for r in results if r["label"] == "single"
+              and [c["kind"] for c in r["candidates"] if c["cause"]] == [kind]]
+        if not ev:
+            continue
+        hit = {m: [bool((p := pick(r, m)) is not None and p["cause"]) for r in ev] for m in DIAG_MODELS}
+        o = out[kind] = {"n": len(ev), "bins": {}, "miss_blames": {}, "reacts": {}, "mean_rank": {}}
+        md += [f"### cause = {kind} ({len(ev)} events)", "",
+               "| by | bin | n | rules | former | chance |", "|---|---|---|---|---|---|"]
+        for field, label, bins in DIAG_BINS:
+            for lo, hi, text in bins:
+                idx = [i for i, r in enumerate(ev) if r.get(field) is not None and lo <= r[field] <= hi]
+                if not idx:
+                    continue
+                acc = {m: sum(hit[m][i] for i in idx) / len(idx) for m in DIAG_MODELS}
+                chance = sum(1 / max(ev[i]["n_cands"], 1) for i in idx) / len(idx)
+                md.append(f"| {label} | {text} | {len(idx)} | {acc['rules']:.3f} | {acc['former']:.3f} | "
+                          f"{chance:.3f} |")
+                o["bins"][f"{field}={text}"] = {"n": len(idx), **acc, "chance": chance}
+        md += ["", "| model | misses | the miss blames (kind: share) | the cause moves P by > "
+               f"{eps} | mean rank of the cause |", "|---|---|---|---|---|"]
+        for m in DIAG_MODELS:
+            misses = [r for r, h in zip(ev, hit[m]) if not h]
+            blamed = Counter()
+            for r in misses:
+                p = pick(r, m)
+                blamed["none" if p is None else ("another " + p["kind"]) if p["kind"] == kind else p["kind"]] += 1
+            cause = [next(c for c in r["candidates"] if c["cause"]) for r in ev]
+            reacts = [c.get("drop") is not None and c["drop"][m] > eps for c in cause]
+            ranks = [1 + next(i for i, c in enumerate(ranking(r, m)) if c["cause"]) for r in ev]
+            share = ", ".join(f"{k} {v / max(len(misses), 1):.2f}" for k, v in blamed.most_common())
+            md.append(f"| {m} | {len(misses)} | {share} | {sum(reacts) / len(ev):.3f} | {sum(ranks) / len(ev):.2f} |")
+            o["miss_blames"][m] = dict(blamed)
+            o["reacts"][m] = sum(reacts) / len(ev)
+            o["mean_rank"][m] = sum(ranks) / len(ev)
+        unseen = sum(not next(c for c in r["candidates"] if c["cause"])["seen"] for r in ev)
+        md += ["", f"Causes not in the model input (no labels, cannot be blamed): {unseen}/{len(ev)}.", ""]
+    md += ["Reading: accuracy high with few objects and falling with more -> complexity (start simple, a curriculum); "
+           "poor already with 1-2 candidates and the cause rarely moving P -> the concept is missing (invent "
+           "predicates)."]
+    return md, out
+
+
 def significance(results, pick):
     """Paired tests of the top-1 hits (McNemar + bootstrap CI of the difference) on the single-cause events, the
     single-cause events without a lead cause, and per cause kind (home advantage: is the gap one rule's)."""
@@ -351,6 +432,9 @@ def report(args, results):
            "| method | " + " | ".join(kinds) + " |", "|---|" + "---|" * len(kinds)]
     md += [f"| {m} | " + " | ".join(fmt(by_kind[m][k]["hit"], by_kind[m][k]["n"]) for k in kinds) + " |" for m in methods]
     sig_md, out["significance"] = significance(results, pick)
+    md += sig_md
+    add_complexity(results, config.synthetic_dataset_path(args.machine, args.we_source))
+    sig_md, out["diagnosis"] = diagnose(results, ranking, pick)
     md += sig_md
     out["truth"] = args.we_truth
     rep = config.sync_dir(args, f"why_eval_{args.we_truth}")
