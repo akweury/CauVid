@@ -226,3 +226,9 @@ per-event drops (`--we_from_json`, no models):
 ```
 bash scripts/why_sig.sh
 ```
+
+### Why eval: complexity or missing concept? (2026-12-03)
+Top-1 per complexity bin vs chance, whom the misses blame, whether the true cause moves P at all (pedestrian / lead):
+```
+bash scripts/why_diag.sh
+```
