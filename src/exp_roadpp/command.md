@@ -276,3 +276,7 @@ screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 0 1; exec bash"
 Summary: sumo_ped_l0/sync/<time>_l0_depth/summary.md (./sync_results.sh -e sumo_ped_l0)
 felis (regenerate the L0 atoms on felis's local disk + fresh baseline run 20261204-pedl0f_lab):
 screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 2 2 regen; exec bash"
+
+## ped_l0s (2026-12-03): L0 with the ego driving straight only (no turn slow-downs), whole L0 pipeline + brake_causes
+felis:
+screen -dmS pedl0s bash -c "bash scripts/ped_l0s.sh 2; exec bash"
