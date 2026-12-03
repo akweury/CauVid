@@ -262,3 +262,10 @@ CPU only, reads the synthetic dataset (NFS), any machine:
 ```
 screen -dmS brakes bash -c "./run_roadpp_docker.sh --gpu none --brake_causes -- --exp sumo_ped_l0 --machine dgx-jing 2>&1 | tee logs/brake_causes.log; exec bash"
 ```
+
+## bp_oracle (2026-12-03): oracle perception ladder (depth / lane / stop line) for the box predicates
+v8 on felis (concept F1 per family, then the all-family atoms in rules + AtomFormer + sparse rules):
+screen -dmS bporacle bash -c "bash scripts/bp_oracle.sh v8 6 7; exec bash"
+L0 complexity check on gallus (plain box grammar on L0 vs v8):
+screen -dmS bpl0 bash -c "bash scripts/bp_oracle.sh l0 0; exec bash"
+Summaries: sumo_maps_v8/sync/<time>_bp_oracle/summary.md, sumo_ped_l0/sync/<time>_bp_oracle_l0/summary.md

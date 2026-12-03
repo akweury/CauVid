@@ -121,7 +121,7 @@ def grid_tag(cfg):
     if cfg.get("world_preds"):
         tag += agent_world.tag()
     if cfg.get("box_preds"):
-        tag += agent_boxp.tag(agent_boxp.load(cfg["box_preds"]))
+        tag += agent_boxp.tag(agent_boxp.load(cfg["box_preds"], cfg.get("world_dir")))
     return tag
 
 
@@ -261,7 +261,7 @@ def load_box_preds(cfg):
     None without them."""
     if not cfg.get("box_preds"):
         return None
-    return agent_boxp.load(cfg["box_preds"])
+    return agent_boxp.load(cfg["box_preds"], cfg.get("world_dir"))
 
 
 def load_gestalt(cfg):
@@ -739,7 +739,7 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
             X = torch.cat([X, W_atoms.to(X.device)], dim=2)
         if box_spec is not None:
             B_atoms = agent_boxp.box_atoms(box_spec, (boxes or {}).get(video_id), video_agent_ids(video_atoms),
-                                           X.shape[0], X.shape[1]) & visible.cpu()[:, :, None]
+                                           X.shape[0], X.shape[1], video_id) & visible.cpu()[:, :, None]
             boxp_on += B_atoms.sum(dim=(0, 1)).float()
             X = torch.cat([X, B_atoms.to(X.device)], dim=2)
         videos[video_id] = _video_cells(X)

@@ -534,7 +534,9 @@ def fit_concept(Qv, cv, Qt, ct, top=20):
 
 # ---------------------------------------------------------------- main (server)
 def main():
+    global QUANTITIES
     from pathlib import Path
+    from src.exp_roadpp import box_oracle
     from src.exp_roadpp import config, ego_flow, rtpt_utils, rule_lab, step05, utils_data, utils_pipe, world_preds
     from src.exp_roadpp.baselines import atom_former
     from src.exp_roadpp.pred_invent import oof_ap
@@ -557,7 +559,12 @@ def main():
     parser.add_argument("--bi_folds", type=int, default=4)
     parser.add_argument("--bi_concepts", type=str, default="True",
                         help="SUMO: fit box predicates to the hidden world concepts (world_preds) as a teacher")
+    parser.add_argument("--bi_oracle", type=str, default="",
+                        help="SUMO: oracle perception families added to the grammar (box_oracle: depth, lane, stop, all)")
     args = utils_pipe.parse_args(parser)
+    oracle = box_oracle.parse(args.bi_oracle)
+    QUANTITIES = QUANTITIES + box_oracle.names(oracle)
+    otag = ("_o" + "-".join(oracle)) if oracle else ""
     args = config.machine_setup(args)
     args.run_dir = args.output_dir / "runs" / args.run_id
     cfg = step05.get_cfg(config.get_step_05_input(args))
@@ -589,6 +596,8 @@ def main():
                  str(cfg["val_box_file"]).replace("val_boxes", "test_boxes")}
     world_dir = Path(cfg.get("world_dir") or Path(args.dataset_path) / "meta" / "world")
     concepts = args.bi_concepts == "True" and world_dir.exists()
+    if oracle and not world_dir.exists():
+        raise FileNotFoundError(f"--bi_oracle: no world states at {world_dir} (a SUMO dataset)")
     flow_dir = Path(cfg.get("ego_flow_cache_dir") or args.output_dir.parent / "ego_flow_cache" / ego_flow.VERSION)
     K = len(world_preds.NAMES)
     gen = torch.Generator(device="cpu").manual_seed(0)
@@ -658,6 +667,8 @@ def main():
                 flow = {s: (ser[s][0], ser[s][2]) for s in ("yaw", "speed")}
                 flow_videos += 1
             vb = VideoBoxes(boxes.get(video_id, {}), flow)
+            vo = (box_oracle.VideoOracle(box_oracle.load_world(world_dir, video_id), vb, video_id, oracle)
+                  if oracle else None)
             ids = step05.video_agent_ids(atoms[video_id]) if video_id in atoms else {}
             uid_of = {n: uid for uid, n in ids.items()}
             wa = None
@@ -669,7 +680,7 @@ def main():
                 d = data[(split, i)]
                 t, n = int(d["t"][r]), int(d["n"][r])
                 uid = uid_of.get(n)
-                d["Q"][r] = vb.quantities(uid, t)
+                d["Q"][r] = vb.quantities(uid, t) + (vo.quantities(uid, t) if vo else [])
                 d["type"][r] = vb.row_type(uid)
                 if wa is not None:
                     d["C"][r] = wa[t, n, :K] | wa[t, n, K:]          # the agent's or (ego) the ego's concepts
@@ -772,7 +783,8 @@ def main():
                      f"{f3(r['trivial_f1'])} | {r['gain']:+.3f} | {f3(r['test_precision'])} | {f3(r['test_recall'])} | - |"
                      for c, r in sorted(res_tp.items(), key=lambda x: -x[1]["gain"])]
             md_c.append("")
-    md = [f"# Predicate invention from boxes {VERSION} (run {args.run_id}; select on val, check on test)", "",
+    md = [f"# Predicate invention from boxes {VERSION}{otag} (run {args.run_id}; select on val, check on test)", "",
+          f"Oracle perception families (box_oracle, SUMO truth): {', '.join(oracle) or 'none'}", "",
           f"Kept: recall on hit rows >= {args.bi_recall}, coverage of non-hit rows <= {args.bi_coverage}; singles and "
           f"ANDs of two, near copies dropped, <= {args.bi_keep} per head by lift. AP gain = out-of-fold AP of a "
           "logistic regression on the AtomFormer's logit plus the predicate(s) minus the logit alone (test rows). "
@@ -783,11 +795,13 @@ def main():
     md += [f"| {q} | {len(hs)}: {', '.join(sorted(set(hs)))} |"
            for q, hs in sorted(use.items(), key=lambda x: -len(set(x[1])))]
     md += md_c + ["", "## Per head"] + md_heads
-    rep = config.sync_dir(args, "box_invent")
+    rep = config.sync_dir(args, "box_invent" + otag)
     utils_data.save_json({"args": {k: getattr(args, k) for k in ("bi_recall", "bi_coverage", "bi_keep")},
-                          "version": VERSION, "quantities": QUANTITIES, "heads": out, "concepts": conc_out},
+                          "version": VERSION, "oracle": oracle, "quantities": QUANTITIES, "heads": out,
+                          "concepts": conc_out},
                          rep / "box_invent.json")
-    utils_data.save_json({"version": VERSION, "quantities": QUANTITIES, "predicates": spec}, rep / "predicates.json")
+    utils_data.save_json({"version": VERSION, "oracle": oracle, "quantities": QUANTITIES, "predicates": spec},
+                         rep / "predicates.json")
     (rep / "box_invent.md").write_text("\n".join(md) + "\n")
     print("\n".join(md[:12 + len(use)] + md_c))
     print(f"[Box invent] {rep}/box_invent.md / .json / predicates.json")

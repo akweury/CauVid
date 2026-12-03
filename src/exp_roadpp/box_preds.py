@@ -12,33 +12,39 @@ import json
 
 import torch
 
-from src.exp_roadpp import box_invent
+from src.exp_roadpp import box_invent, box_oracle
 
 TYPES = ("ego",)             # the vehicle / pedestrian concepts barely beat the trivial F1 (quick run 2026-12-03)
 MIN_GAIN = 0.1
 
 
-def load(path):
-    """The kept predicates of a predicates.json: [{"name", "row_type", "parts", "op", "gain"}], sorted by name."""
+def load(path, world_dir=None):
+    """The kept predicates of a predicates.json: [{"name", "row_type", "parts", "op", "gain"}], sorted by name.
+    A spec with oracle families (box_invent --bi_oracle, `box_oracle`) reads the SUMO world states of world_dir."""
     spec = json.loads(open(path).read())
-    if spec.get("quantities") != box_invent.QUANTITIES:
+    oracle = list(spec.get("oracle") or [])
+    quantities = box_invent.QUANTITIES + box_oracle.names(oracle)
+    if spec.get("quantities") != quantities:
         raise ValueError(f"{path}: made with another box_invent grammar ({spec.get('version')}); rerun box_invent")
+    if oracle and not world_dir:
+        raise ValueError(f"{path}: oracle families {oracle} need the SUMO world states (world_dir)")
     preds = []
     for p in spec["predicates"]:
         if "concept" not in p or p.get("row_type") not in TYPES or p.get("gain", 0) < MIN_GAIN:
             continue
         preds.append({"name": f"{p['row_type']}_{p['concept']}", "row_type": p["row_type"], "op": p["op"],
-                      "parts": [(box_invent.QUANTITIES.index(q["quantity"]), q["side"], float(q["cut"]))
+                      "parts": [(quantities.index(q["quantity"]), q["side"], float(q["cut"]))
                                 for q in p["parts"]], "gain": p["gain"]})
     preds.sort(key=lambda p: p["name"])
     if not preds:
         raise ValueError(f"{path}: no concept predicate of the types {TYPES} with gain >= {MIN_GAIN}")
-    return {"version": box_invent.VERSION, "path": str(path), "preds": preds}
+    return {"version": box_invent.VERSION, "path": str(path), "preds": preds, "oracle": oracle,
+            "world_dir": str(world_dir) if oracle else None}
 
 
 def tag(spec):
     """File tag: the version and a short hash of the kept predicates (other predicates, other data)."""
-    key = json.dumps([[p["name"], p["op"], p["parts"]] for p in spec["preds"]])
+    key = json.dumps([[p["name"], p["op"], p["parts"]] for p in spec["preds"]] + list(spec.get("oracle") or []))
     return f"_bp{spec['version']}{hashlib.md5(key.encode()).hexdigest()[:6]}"
 
 
@@ -61,11 +67,16 @@ def holds(q, pred):
     return all(vals)
 
 
-def box_atoms(spec, tubes, agent_ids, T, N):
+def box_atoms(spec, tubes, agent_ids, T, N, video_id=None):
     """(T, N, num_atoms) bool box predicate atoms of one video: tubes = its box file entry, agent_ids {tube_uid: n}
-    of `step05.video_agent_ids` (None: the ego)."""
+    of `step05.video_agent_ids` (None: the ego); video_id: needed by a spec with oracle families."""
     out = torch.zeros((T, N, num_atoms(spec)), dtype=torch.bool)
     vb = box_invent.VideoBoxes(tubes or {})
+    vo = None
+    if spec.get("oracle"):
+        if video_id is None:
+            raise ValueError("box_atoms: an oracle spec needs the video id")
+        vo = box_oracle.VideoOracle(box_oracle.load_world(spec["world_dir"], video_id), vb, video_id, spec["oracle"])
     by_type = {}
     for k, p in enumerate(spec["preds"]):
         by_type.setdefault(p["row_type"], []).append((k, p))
@@ -79,7 +90,7 @@ def box_atoms(spec, tubes, agent_ids, T, N):
         frames = range(T) if uid is None else [int(f) for f in vb.tubes[uid][1] if 0 <= f < T] \
             if uid in vb.tubes else []
         for t in frames:
-            q = vb.quantities(uid, t)
+            q = vb.quantities(uid, t) + (vo.quantities(uid, t) if vo else [])
             for k, p in preds:
                 if holds(q, p):
                     out[t, n, k] = True
