@@ -15,12 +15,13 @@ GPU=${1:-3}
 VR=${2:-0.03}          # vehicles per s entering the network (v8: 0.8)
 PR=${3:-0.05}          # pedestrians per s (v8: 0.15)
 R1=${4:-800}           # R1 instances in the labels to reach (v8 default: 400)
-# env overrides (ped_l0s.sh: the straight-only variant): NAME, RUN, TAG, LOGP (log prefix), GEN_EXTRA (sumo_gen flags)
+# env overrides (ped_l0s.sh / ped_l1.sh): NAME, RUN, TAG, LOGP (log prefix), GEN_EXTRA (sumo_gen flags), TARGETS
 NAME=${NAME:-sumo_ped_l0}
 RUN=${RUN:-20261203-pedl0_lab}
 TAG=${TAG:-pedl0}
 LOGP=${LOGP:-l0}
 GEN_EXTRA=${GEN_EXTRA:-}
+TARGETS=${TARGETS:-R1=$R1}   # sumo_gen --targets (ped_l1.sh: R1 and R3)
 DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$NAME
 ROOT=/storage-01/ml-jsha/CauVid_output/roadpp/$NAME
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
@@ -43,7 +44,7 @@ done_if() { [ -e "$1" ] && echo "[l0] $2: exists ($1), skipped"; }
 echo "[l0] start ($(date '+%F %T')): vehicle_rate $VR, person_rate $PR, R1 target $R1"
 gen_done() { grep -qE '"stop": "(targets|--num)' "$DATA/meta/generation.json" 2>/dev/null && echo "[l0] gen: finished earlier, skipped"; }
 gen_done || {
-  run gen none --sumo_gen -- --name $NAME --maps 40 --vehicle_rate "$VR" --person_rate "$PR" --targets "R1=$R1" \
+  run gen none --sumo_gen -- --name $NAME --maps 40 --vehicle_rate "$VR" --person_rate "$PR" --targets "$TARGETS" \
       --num 8000 --workers 16 $GEN_EXTRA || exit 1; }
 grep -E "^\[SUMO\].*(targets|stop|simulations)|R1" logs/${LOGP}_gen.log 2>/dev/null | tail -6
 done_if "$ROOT/step_dataset_output/atoms/split.json" dataset || {
@@ -61,7 +62,7 @@ run why_butfor "$GPU" --why_eval -- $COMMON $WHY --we_truth butfor &
 wait
 
 echo; echo "=================== L0 summary ==================="
-echo "--- R1 in the labels (check_rules) ---"; grep -E "R1" logs/${LOGP}_gen.log | tail -3
+echo "--- R1 / R3 in the labels (check_rules) ---"; grep -E "R1|R3" logs/${LOGP}_gen.log | tail -4
 echo "--- rule lab (AV heads, test AP) ---"; grep -E "macro|AV-Brake" logs/${LOGP}_rules.log | tail -4
 echo "--- AtomFormer ---"; grep -E "macro|AV-Brake" logs/${LOGP}_former.log | tail -3
 echo "--- sparse AV-Brake rules (is R1 there? a Ped crossing literal) ---"

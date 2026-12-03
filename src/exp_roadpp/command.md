@@ -280,3 +280,9 @@ screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 2 2 regen; exec bash"
 ## ped_l0s (2026-12-03): L0 with the ego driving straight only (no turn slow-downs), whole L0 pipeline + brake_causes
 felis:
 screen -dmS pedl0s bash -c "bash scripts/ped_l0s.sh 2; exec bash"
+
+## l0_depth on gallus (2026-12-04): L0s atoms rebuilt on gallus's local disk (deterministic stratified split)
+screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 1 3 l0s; exec bash"
+
+## ped_l1 (2026-12-04): L0s + traffic (vehicle_rate 0.2) + lead rule R3, straight-only ego, whole pipeline + brake_causes
+screen -dmS pedl1 bash -c "bash scripts/ped_l1.sh 4; exec bash"
