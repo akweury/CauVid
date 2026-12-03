@@ -232,3 +232,11 @@ Top-1 per complexity bin vs chance, whom the misses blame, whether the true caus
 ```
 bash scripts/why_diag.sh
 ```
+
+### Curriculum L0, pedestrians (2026-12-03)
+sumo_ped_l0: same 40 random junctions, vehicle_rate 0.03 (v8 0.8), person_rate 0.05 (v8 0.15), until 800 R1
+instances; then dataset, rules (tag pedl0), AtomFormer, sparse AV-Brake rules, why dataset, why_eval both truths.
+Steps with existing results are skipped; rerun after a failure. Args: [GPU] [VEHICLE_RATE] [PERSON_RATE] [R1_TARGET]
+```
+screen -dmS pedl0 bash -c "bash scripts/ped_l0.sh 3; exec bash"
+```
