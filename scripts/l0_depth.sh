@@ -13,7 +13,8 @@
 #   copy at the same path), and a fresh plain baseline (run 20261204-pedl0f_lab, tag pedl0f: rules, AtomFormer, sparse)
 #   so that every arm and the baseline use the same atoms.
 # straight-only L0 (after ped_l0s.sh):  screen -dmS l0depth bash scripts/l0_depth.sh [GPU_A] [GPU_B] l0s
-#   (dataset sumo_ped_l0s, baseline run 20261204-pedl0s_lab, tag pedl0s; its atoms on the machine that built them)
+#   (dataset sumo_ped_l0s, baseline run 20261204-pedl0s_lab, tag pedl0s; on a machine without its atoms, e.g. gallus
+#   for the felis-built L0s, the atoms are rebuilt first; the baseline's results on NFS stay valid)
 # Logs: logs/lz_<step>.log; summary: sumo_ped_l0/sync/<time>_l0_depth/summary.md (sync_results.sh -e sumo_ped_l0).
 GA=${1:-0}
 GB=${2:-$GA}
@@ -42,16 +43,18 @@ run() {     # run <step> <gpu> <docker args...>
 inv_dir() { grep -o "/storage-01/[^ ]*_box_invent[^ /]*" "logs/lz_invent_$1.log" | tail -1; }
 
 echo "[lz] start ($(date '+%F %T')), baseline run $BRUN"
+# the atoms live on the local disk of the machine that built them (NFS keeps a symlink): on another machine its target
+# is created here and the atoms rebuilt (the stratified split is deterministic: same videos, same split)
+ATOMS=$ROOT/step_dataset_output/atoms
+if [ -L "$ATOMS" ] && [ ! -e "$ATOMS" ]; then
+  mkdir -p "$(readlink "$ATOMS")" && echo "[lz] created the local target $(readlink "$ATOMS")"
+fi
+if [ -f "$ATOMS/split.json" ] && [ -f "$ATOMS/unique_atoms.json" ]; then
+  echo "[lz] dataset: atoms readable here, skipped"
+else
+  run dataset "$GA" -- $BASE --run_id $BRUN --dataset_only True || exit 1
+fi
 if [ "$MODE" = "regen" ]; then
-  ATOMS=$ROOT/step_dataset_output/atoms
-  if [ -L "$ATOMS" ] && [ ! -e "$ATOMS" ]; then        # a symlink to another machine's disk: its target here
-    mkdir -p "$(readlink "$ATOMS")" && echo "[lz] created the local target $(readlink "$ATOMS")"
-  fi
-  if [ -f "$ATOMS/split.json" ] && [ -f "$ATOMS/unique_atoms.json" ]; then
-    echo "[lz] dataset: atoms readable here, skipped"
-  else
-    run dataset "$GA" -- $BASE --run_id $BRUN --dataset_only True || exit 1
-  fi
   C0="$BASE --run_id $BRUN"
   run base_prepare "$GA" --rule_lab -- $C0 --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || exit 1
   run base_rules "$GA" --rule_lab -- $C0 --lab_mlp False --lab_fast True --lab_variants relaxed+exh_nn \
