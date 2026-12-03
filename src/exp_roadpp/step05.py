@@ -12,6 +12,7 @@ from src.exp_roadpp import shape as agent_shape
 from src.exp_roadpp import gestalt as agent_gestalt
 from src.exp_roadpp import duration as agent_duration
 from src.exp_roadpp import world_preds as agent_world
+from src.exp_roadpp import box_preds as agent_boxp
 from src.exp_roadpp.cauvid import TemporalRuleNet, memory_bins, slot_spans
 from src.exp_roadpp.baselines.onset_mlp import OnsetMLP
 
@@ -84,6 +85,8 @@ def load_vocabulary(cfg):
         out += agent_gestalt.vocabulary([_atom_name(sig) for sig in unique_atoms])
     if cfg.get("world_preds"):
         out += agent_world.vocabulary()
+    if cfg.get("box_preds"):
+        out += agent_boxp.vocabulary(load_box_preds(cfg))
     return out
 
 
@@ -91,7 +94,7 @@ def is_input_atom(signature):
     """Geometry, grid, motion, ego motion, ego flow, duration and prediction atoms are inputs only: no head
     learns or is evaluated on them."""
     return len(signature) > 1 and signature[1] in ("geometry", "grid", "motion", "ego_motion", "ego_flow", "duration",
-                                                   "predict", "shape", "gestalt", "world")
+                                                   "predict", "shape", "gestalt", "world", "boxp")
 
 
 # -------------- Grid atoms (`grid.py`) --------------
@@ -117,6 +120,8 @@ def grid_tag(cfg):
         tag += agent_gestalt.tag()
     if cfg.get("world_preds"):
         tag += agent_world.tag()
+    if cfg.get("box_preds"):
+        tag += agent_boxp.tag(agent_boxp.load(cfg["box_preds"]))
     return tag
 
 
@@ -249,6 +254,14 @@ def load_world(cfg):
     if not cfg.get("world_dir") or not os.path.isdir(cfg["world_dir"]):
         raise FileNotFoundError(f"--world_preds: no world states at {cfg.get('world_dir')} (a SUMO dataset)")
     return {"version": agent_world.VERSION, "world_dir": str(cfg["world_dir"])}
+
+
+def load_box_preds(cfg):
+    """The box predicate atoms (`box_preds.py`: chosen by box_invent's concept teacher, computed from the boxes),
+    None without them."""
+    if not cfg.get("box_preds"):
+        return None
+    return agent_boxp.load(cfg["box_preds"])
 
 
 def load_gestalt(cfg):
@@ -551,7 +564,8 @@ def is_fresh(output_file, *source_files):
 
 def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None, roles=(), geometry=(),
                    unique_atoms=None, grid_spec=None, motion_spec=None, ego_motion_spec=None, ego_flow_spec=None,
-                   duration_spec=None, predict_spec=None, shape_spec=None, gestalt_spec=None, world_spec=None):
+                   duration_spec=None, predict_spec=None, shape_spec=None, gestalt_spec=None, world_spec=None,
+                   box_spec=None):
     """Compressed atoms and frame lists of every video of one split.
     With roles (`roles.ROLES`), each video also gets "roles" (T, N, K) int16: the
     agent filling each role for each agent and frame (-1: none), from the boxes of
@@ -588,7 +602,8 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
     atoms = utils_data.load_json(atom_file)
     boxes = None
     if (roles or geometry or grid_spec is not None or motion_spec is not None or ego_motion_spec is not None
-            or predict_spec is not None or shape_spec is not None or gestalt_spec is not None):
+            or predict_spec is not None or shape_spec is not None or gestalt_spec is not None
+            or box_spec is not None):
         if box_file is None or not os.path.exists(box_file):
             raise FileNotFoundError(f"Agent roles {roles}, geometry {geometry} and the grid need the box file "
                                     f"{box_file} (step_dataset).")
@@ -631,6 +646,9 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
     world_start = gestalt_start + num_gestalt
     num_world = agent_world.num_atoms() if world_spec is not None else 0
     world_on = torch.zeros(num_world)
+    boxp_start = world_start + num_world
+    num_boxp = agent_boxp.num_atoms(box_spec) if box_spec is not None else 0
+    boxp_on = torch.zeros(num_boxp)
     turn_atoms = agent_predict.ego_turn_atoms(unique_atoms) if predict_spec is not None else []
     if ego_flow_spec is not None:
         _ensure_ego_flow(atoms, boxes, ego_flow_spec)
@@ -719,6 +737,11 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
                                               X.shape[0], X.shape[1]) & visible.cpu()[:, :, None]
             world_on += W_atoms.sum(dim=(0, 1)).float()
             X = torch.cat([X, W_atoms.to(X.device)], dim=2)
+        if box_spec is not None:
+            B_atoms = agent_boxp.box_atoms(box_spec, (boxes or {}).get(video_id), video_agent_ids(video_atoms),
+                                           X.shape[0], X.shape[1]) & visible.cpu()[:, :, None]
+            boxp_on += B_atoms.sum(dim=(0, 1)).float()
+            X = torch.cat([X, B_atoms.to(X.device)], dim=2)
         videos[video_id] = _video_cells(X)
         if roles:
             videos[video_id]["roles"] = partners.to(torch.int16)
@@ -761,11 +784,15 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
         print(f"[World]\t {name}: share of visible agents (rows) holding each world predicate: "
               + ", ".join(f"{a} {world_on[i] / max(num_rows, 1):.3f}" for i, a in
                           enumerate([_atom_name(sig) for sig in agent_world.vocabulary()]) if world_on[i] > 0))
+    if box_spec is not None:
+        print(f"[Box preds]\t {name}: share of visible agents (rows) holding each box predicate: "
+              + ", ".join(f"{a} {boxp_on[i] / max(num_rows, 1):.3f}" for i, a in
+                          enumerate([_atom_name(sig) for sig in agent_boxp.vocabulary(box_spec)])))
     if shape_spec is not None:
         print(f"[Shape]\t {name}: share of visible agents (rows) holding each shape atom: "
               + ", ".join(f"{a} {shape_on[i] / max(num_rows, 1):.3f}" for i, a in enumerate(agent_shape.ATOMS)))
     out = {"num_atoms": num_atoms + len(geometry_atoms) + num_grid + num_motion + num_ego_motion + num_ego_flow
-                        + num_duration + num_predict + num_shape + num_gestalt + num_world,
+                        + num_duration + num_predict + num_shape + num_gestalt + num_world + num_boxp,
            "num_label_atoms": num_atoms,
            "min_off_frames": min_off_frames, "roles": list(roles), "geometry": list(geometry), "videos": videos,
            "frames": frames, "positive_frames": positive_frames}
@@ -773,7 +800,7 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
         out["group_tag"] = agent_grid.GROUP_TAG
     if (grid_spec is not None or motion_spec is not None or ego_motion_spec is not None or ego_flow_spec is not None
             or duration_spec is not None or predict_spec is not None or shape_spec is not None
-            or gestalt_spec is not None or world_spec is not None):
+            or gestalt_spec is not None or world_spec is not None or box_spec is not None):
         out["grid_layout"] = {}
     if grid_spec is not None:
         out["grid_layout"]["position"] = [grid_start, grid_start + num_grid]
@@ -793,6 +820,8 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
         out["grid_layout"]["gestalt"] = [gestalt_start, gestalt_start + num_gestalt]
     if world_spec is not None:
         out["grid_layout"]["world"] = [world_start, world_start + num_world]
+    if box_spec is not None:
+        out["grid_layout"]["boxp"] = [boxp_start, boxp_start + num_boxp]
     return out
 
 
@@ -813,11 +842,11 @@ def prepare_training_data(cfg):
     train = prepare_videos(cfg['train_atom_file'], num_atoms, cfg["device"], cfg["min_off_frames"],
                            cfg.get("train_box_file"), cfg["roles"], cfg["geometry"], unique_atoms, grid_spec,
                            motion_spec, ego_motion_spec, ego_flow_spec, duration_spec, predict_spec, shape_spec,
-                           gestalt_spec, world_spec=load_world(cfg))
+                           gestalt_spec, world_spec=load_world(cfg), box_spec=load_box_preds(cfg))
     val = prepare_videos(cfg['val_atom_file'], num_atoms, cfg["device"], cfg["min_off_frames"],
                          cfg.get("val_box_file"), cfg["roles"], cfg["geometry"], unique_atoms, grid_spec,
                          motion_spec, ego_motion_spec, ego_flow_spec, duration_spec, predict_spec, shape_spec,
-                         gestalt_spec, world_spec=load_world(cfg))
+                         gestalt_spec, world_spec=load_world(cfg), box_spec=load_box_preds(cfg))
     shared = set(train["videos"]) & set(val["videos"])
     if shared:
         raise ValueError(f"{len(shared)} videos are in both the train and the val split, e.g. {sorted(shared)[:3]}.")
@@ -2224,6 +2253,9 @@ def get_cfg(input_data):
     # World predicate atoms (`world_preds.py`, 2026-12-02): the invented predicates from the SUMO world state
     # (truth), inputs only. Off by default.
     world_preds = input_data.get("world_preds", False)        # --world_preds (default False)
+    # Box predicate atoms (`box_preds.py`, 2026-12-03): box_invent's observable approximations of the hidden SUMO
+    # concepts, computed from the boxes. A box_invent predicates.json path; empty: off.
+    box_preds = input_data.get("box_preds", "") or ""         # --box_preds (default off)
     # Every rule must hold an own-agent atom (`TemporalRuleNet` require_self): without it, 75% of the
     # rules read only the other agents and fire for every agent of a scene alike (medium, grid 3x3).
     require_self = input_data.get("require_self", True)       # --require_self (default True)
@@ -2299,13 +2331,13 @@ def get_cfg(input_data):
         base_tag += "_g" + "-".join(geometry)
     base_tag += grid_tag({"grid": grid, "motion": motion, "ego_motion": ego_motion, "ego_flow": ego_flow,
                           "durations": durations, "duration_labels": dur_labels, "predict": predict, "shape": shape,
-                          "gestalt": gestalt, "world_preds": world_preds})
+                          "gestalt": gestalt, "world_preds": world_preds, "box_preds": box_preds})
     # The prepared datasets depend only on these settings (`shared_data_file`).
     min_off_frames = 10
     data_key = (f"m{min_off_frames}" + ("_r" + "-".join(roles) if roles else "") + ("_g" + "-".join(geometry) if geometry else "")
                 + grid_tag({"grid": grid, "motion": motion, "ego_motion": ego_motion, "ego_flow": ego_flow,
                           "durations": durations, "duration_labels": dur_labels, "predict": predict, "shape": shape,
-                          "gestalt": gestalt, "world_preds": world_preds}))
+                          "gestalt": gestalt, "world_preds": world_preds, "box_preds": box_preds}))
     # The main rule net (and what is derived from it: its clauses, cascade, pruning, rule set)
     # carries the type balance; the unweighted models (the MLP) keep base_tag.
     # Rule mining (`step05_mine`): the non-default settings go into the seed file and model names.
@@ -2496,6 +2528,7 @@ def get_cfg(input_data):
             'gestalt': gestalt,
             'world_preds': world_preds,
             'world_dir': input_data.get("world_dir"),
+            'box_preds': box_preds,
             # The shape thresholds fitted on the train split (`fit_shape`).
             'shape_file': input_data["output_dir"] / f"shape_spec{agent_shape.tag()}.json",
             # The raw flow samples per video (`ego_flow.ensure_cache`), shared by every exp and run.

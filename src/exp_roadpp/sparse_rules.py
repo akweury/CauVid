@@ -103,11 +103,13 @@ DEFINITIONAL = ((("Jun",), ("in_junction", "after_junction")),
 
 
 def definitional(head, literal):
-    """Whether a literal text (e.g. 'wp:speed_lt_0p5(own)@1') defines the head's label: a world predicate of the
-    agent itself (scope own) the label is read from, negated or not."""
-    if "(own)" not in literal or ("wp:" not in literal and "wpe:" not in literal):
+    """Whether a literal text (e.g. 'wp:speed_lt_0p5(own)@1', 'bp:ego_speed_lt_2(own)@1') defines the head's
+    label: a world or box predicate of the agent itself (scope own) the label is read from, negated or not."""
+    if "(own)" not in literal or not any(f in literal for f in ("wp:", "wpe:", "bp:")):
         return False
     pred = literal.split(":", 1)[1].split("(", 1)[0]
+    if "bp:" in literal:                                  # box predicates: "<row type>_<concept>"
+        pred = pred.split("_", 1)[1] if "_" in pred else pred
     suffix = head.split(":", 1)[-1]
     return any(suffix in hs and pred in ps for hs, ps in DEFINITIONAL)
 

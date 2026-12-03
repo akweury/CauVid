@@ -69,6 +69,9 @@ def get_parser():
                         help="Step 05: world predicate atoms (world_preds.py): the invented predicates (speed, "
                              "acceleration, distance to the junction, yaw rate, the lead's gap / TTC) from the SUMO "
                              "world state (truth); default False")
+    parser.add_argument("--box_preds", type=str, default="",
+                        help="Step 05: box predicate atoms (box_preds.py): a box_invent predicates.json; its concept "
+                             "approximations (computed from the boxes) become input atoms; default off")
     parser.add_argument("--predict", type=str, default="False",
                         help="Step 05: prediction atoms (predict.py): when the ego reaches a pedestrian / cyclist "
                              "and whether their paths cross, from the boxes; default False")

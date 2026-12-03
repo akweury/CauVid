@@ -1,0 +1,86 @@
+"""Box predicate atoms (2026-12-03, step 2 of the box predicate invention): the observable approximations of the
+hidden SUMO concepts that `box_invent.py` found (the concept teacher), as input atoms. Computed from the boxes only
+(the step_dataset box file: the same on ROAD++), so they transfer; the SUMO truth only chose them.
+
+Source: a box_invent predicates.json (--box_preds <path>). Kept: the concept entries of the row types in TYPES whose
+test F1 beats the trivial F1 by >= MIN_GAIN. Atom "bp:<row type>_<concept>" holds on the agent of that row type at
+frame t when the box predicate (one part, or an AND / OR of two) holds on its box quantities (`box_invent.VideoBoxes`).
+The ego's atoms go on the ego agent (it has no box: its quantities are the scene's, read from the other boxes).
+"""
+import hashlib
+import json
+
+import torch
+
+from src.exp_roadpp import box_invent
+
+TYPES = ("ego",)             # the vehicle / pedestrian concepts barely beat the trivial F1 (quick run 2026-12-03)
+MIN_GAIN = 0.1
+
+
+def load(path):
+    """The kept predicates of a predicates.json: [{"name", "row_type", "parts", "op", "gain"}], sorted by name."""
+    spec = json.loads(open(path).read())
+    if spec.get("quantities") != box_invent.QUANTITIES:
+        raise ValueError(f"{path}: made with another box_invent grammar ({spec.get('version')}); rerun box_invent")
+    preds = []
+    for p in spec["predicates"]:
+        if "concept" not in p or p.get("row_type") not in TYPES or p.get("gain", 0) < MIN_GAIN:
+            continue
+        preds.append({"name": f"{p['row_type']}_{p['concept']}", "row_type": p["row_type"], "op": p["op"],
+                      "parts": [(box_invent.QUANTITIES.index(q["quantity"]), q["side"], float(q["cut"]))
+                                for q in p["parts"]], "gain": p["gain"]})
+    preds.sort(key=lambda p: p["name"])
+    if not preds:
+        raise ValueError(f"{path}: no concept predicate of the types {TYPES} with gain >= {MIN_GAIN}")
+    return {"version": box_invent.VERSION, "path": str(path), "preds": preds}
+
+
+def tag(spec):
+    """File tag: the version and a short hash of the kept predicates (other predicates, other data)."""
+    key = json.dumps([[p["name"], p["op"], p["parts"]] for p in spec["preds"]])
+    return f"_bp{spec['version']}{hashlib.md5(key.encode()).hexdigest()[:6]}"
+
+
+def vocabulary(spec):
+    return [["pred", "boxp", "boxp_label", p["name"], "agent_class_label", "bp"] for p in spec["preds"]]
+
+
+def num_atoms(spec):
+    return len(spec["preds"])
+
+
+def holds(q, pred):
+    """Whether a predicate holds on one quantity vector (nan: false)."""
+    vals = []
+    for qi, side, cut in pred["parts"]:
+        x = q[qi]
+        vals.append(x == x and (x < cut if side == "<" else x > cut))
+    if pred["op"] == "or":
+        return any(vals)
+    return all(vals)
+
+
+def box_atoms(spec, tubes, agent_ids, T, N):
+    """(T, N, num_atoms) bool box predicate atoms of one video: tubes = its box file entry, agent_ids {tube_uid: n}
+    of `step05.video_agent_ids` (None: the ego)."""
+    out = torch.zeros((T, N, num_atoms(spec)), dtype=torch.bool)
+    vb = box_invent.VideoBoxes(tubes or {})
+    by_type = {}
+    for k, p in enumerate(spec["preds"]):
+        by_type.setdefault(p["row_type"], []).append((k, p))
+    for uid, n in agent_ids.items():
+        if n is None or n >= N:
+            continue
+        tp = vb.row_type(uid) if uid is not None else "ego"
+        preds = by_type.get(tp)
+        if not preds:
+            continue
+        frames = range(T) if uid is None else [int(f) for f in vb.tubes[uid][1] if 0 <= f < T] \
+            if uid in vb.tubes else []
+        for t in frames:
+            q = vb.quantities(uid, t)
+            for k, p in preds:
+                if holds(q, p):
+                    out[t, n, k] = True
+    return out

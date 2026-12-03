@@ -405,6 +405,8 @@ def get_step_05_input(args):
         # World predicate atoms (`world_preds.py`): invented predicates from the SUMO world states (truth).
         "world_preds": str(getattr(args, "world_preds", "False")) == "True",
         "world_dir": args.dataset_path / "meta" / "world",
+        # Box predicate atoms (`box_preds.py`): a box_invent predicates.json; empty: off.
+        "box_preds": str(getattr(args, "box_preds", "") or ""),
         # Duration atoms (`duration.py`): how long a label has held (log-scale age bins and their unions).
         "durations": str(getattr(args, "durations", "False")) == "True",
         "duration_labels": str(getattr(args, "duration_labels", "") or ""),

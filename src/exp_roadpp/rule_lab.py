@@ -2224,7 +2224,8 @@ def add_test_videos(training_data, cfg):
         raise FileNotFoundError(f"--lab_eval_split test: no test atoms at {atom_file}")
     # the world predicate atoms (`world_preds`) in their own file: a run with and one without them may run in parallel
     cache = os.path.join(os.path.dirname(str(cfg["training_data_file"])),
-                         "rule_lab_test_data" + (step05.agent_world.tag() if cfg.get("world_preds") else "") + ".pt")
+                         "rule_lab_test_data" + (step05.agent_world.tag() if cfg.get("world_preds") else "")
+                         + (step05.agent_boxp.tag(step05.load_box_preds(cfg)) if cfg.get("box_preds") else "") + ".pt")
     data = step05.load_data(cache) if step05.is_fresh(cache, cfg["training_data_file"], atom_file) else {}
     if (data.get("min_off_frames") != cfg["min_off_frames"] or data.get("roles", []) != list(cfg["roles"])
             or data.get("geometry", []) != list(cfg["geometry"]) or data.get("grid_tag", "") != step05.grid_tag(cfg)):
@@ -2233,7 +2234,8 @@ def add_test_videos(training_data, cfg):
                                      cfg["roles"], cfg["geometry"], unique_atoms, step05.load_grid(cfg),
                                      step05.load_motion(cfg), step05.load_ego_motion(cfg), step05.load_ego_flow(cfg),
                                      step05.load_durations(cfg), step05.load_predict(cfg), step05.load_shape(cfg),
-                                     step05.load_gestalt(cfg), world_spec=step05.load_world(cfg))
+                                     step05.load_gestalt(cfg), world_spec=step05.load_world(cfg),
+                                     box_spec=step05.load_box_preds(cfg))
         data.update(min_off_frames=cfg["min_off_frames"], roles=list(cfg["roles"]), geometry=list(cfg["geometry"]),
                     grid_tag=step05.grid_tag(cfg))
         step05.save_data(data, cache)
