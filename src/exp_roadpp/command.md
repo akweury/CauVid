@@ -240,3 +240,10 @@ Steps with existing results are skipped; rerun after a failure. Args: [GPU] [VEH
 ```
 screen -dmS pedl0 bash -c "bash scripts/ped_l0.sh 3; exec bash"
 ```
+
+### R1 by hand in the rule language (2026-12-03, L0)
+Arm A scope (other) (not bound across slots), arm B role xing_ped (the same pedestrian; own prepare, plus learned
+rules with the role, tag pedl0x). hand_rules on av:AV-Brake, all train / val videos of sumo_ped_l0.
+```
+screen -dmS r1hand bash -c "bash scripts/r1_hand.sh 3; exec bash"
+```
