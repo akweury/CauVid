@@ -29,7 +29,8 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import config, former_clips, rule_lab, rule_paper, step05, step05_mine, utils_data, utils_pipe
+from src.exp_roadpp import (config, former_clips, rtpt_utils, rule_lab, rule_paper, step05, step05_mine, utils_data,
+                            utils_pipe)
 from src.exp_roadpp.baselines import atom_former
 
 SHOW = 10           # rules listed per prediction at most
@@ -205,12 +206,15 @@ def main():
     print(f"[Sparse] {len(files)} rule files, {len(heads)} heads, candidates "
           f"{sum(len(c) for c in cols.values())} positive rules; val {len(val_ids)}, test {len(test_ids)} videos")
 
+    rtpt = rtpt_utils.start(f"sparse-{args.exp}", len(val_ids) + len(test_ids))
+
     def collect(ids, desc, scores):
         """Per head: video, agent, frame, hit, onset per row; (row, rule) holding pairs; former / full rules."""
         R = defaultdict(lambda: defaultdict(list))
         base = defaultdict(int)
         with torch.no_grad():
             for vi, vid in enumerate(tqdm(ids, desc=desc)):
+                rtpt_utils.step(rtpt, desc.split("(")[-1].rstrip(")"))
                 can = possible(vid)
                 for frames in training_data["frames"][vid].split(128):
                     rows = step05._video_rows(former, training_data, vid, frames, device)

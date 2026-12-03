@@ -68,7 +68,7 @@ from pathlib import Path
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import config, eventual, mine_sweep, step05, step05_mine, step07_paper, utils_data, utils_pipe
+from src.exp_roadpp import config, eventual, mine_sweep, rtpt_utils, step05, step05_mine, step07_paper, utils_data, utils_pipe
 from src.exp_roadpp.baselines import atom_former
 
 LEARNABLE_MIN_AP = 0.05
@@ -2783,9 +2783,14 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     t0 = time.time()
+    run_kind = (args.lab_tag or ("former" if args.lab_mlp_only == "True" else
+                                 "prep" if args.lab_prepare_only == "True" else "lab"))
+    rtpt = rtpt_utils.start(f"lab-{args.exp}-{run_kind}", 9)       # process title on the server
 
     def step(k, msg):
         print(f"\n[Rule lab] step {k}/9 ({time.time() - t0:.0f} s): {msg}", flush=True)
+        if k > 1:
+            rtpt_utils.step(rtpt, f"{k}of9")
     step(1, "training data and rule net")
     if os.path.exists(cfg["training_data_file"]):
         print(f"[Rule lab] loading {cfg['training_data_file']} ({os.path.getsize(cfg['training_data_file']) / 2 ** 30:.1f} GB)",

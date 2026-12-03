@@ -34,7 +34,7 @@ from collections import Counter, defaultdict
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import config, rule_lab, rule_paper, step05, utils_data, utils_pipe
+from src.exp_roadpp import config, rtpt_utils, rule_lab, rule_paper, step05, utils_data, utils_pipe
 from src.exp_roadpp.baselines import atom_former
 from src.exp_roadpp.synth.sumo import labels as sumo_labels
 
@@ -133,8 +133,10 @@ def main():
 
     rng = random.Random(0)
     results = []
+    rtpt = rtpt_utils.start(f"why-{args.we_truth}", len(events))
     with torch.no_grad():
         for ev in tqdm(events, desc="Events"):
+            rtpt_utils.step(rtpt, "events")
             vid, tb = ev["vid"], int(ev["t_brake"])
             if vid not in test_ids or vid not in atoms:
                 continue

@@ -54,7 +54,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import config, rule_lab, step05, utils_data, utils_pipe
+from src.exp_roadpp import config, rtpt_utils, rule_lab, step05, utils_data, utils_pipe
 from src.exp_roadpp import ego_flow, world_preds
 from src.exp_roadpp.baselines import atom_former
 
@@ -594,6 +594,7 @@ def main():
     rng = np.random.default_rng(0)
     data = {}
     flow_videos = 0
+    rtpt = rtpt_utils.start(f"box-{args.exp}", 2 * sum(len(v) for v in splits.values()))
     for split, vids in splits.items():
         boxes = torch.load(box_files[split], map_location="cpu")
         rec = {i: defaultdict(list) for i in range(H)}
@@ -601,6 +602,7 @@ def main():
         need = defaultdict(list)
         with torch.no_grad():
             for vi, video_id in enumerate(tqdm(vids, desc=f"Rows ({split})")):
+                rtpt_utils.step(rtpt, f"rows{split[0]}")
                 can = possible(video_id)
                 for frames in training_data["frames"][video_id].split(128):
                     rows = step05._video_rows(former, training_data, video_id, frames, device)
@@ -643,7 +645,10 @@ def main():
                                 "C": np.zeros((len(sel), K), bool), "type": np.full(len(sel), "other", dtype=object)}
             for r in range(len(sel)):
                 need[int(data[(split, i)]["vid"][r])].append((i, r))
+        for _k in range(len(vids) - len(need)):          # videos without rows: their quantity pass is done
+            rtpt_utils.step(rtpt, f"boxq{split[0]}")
         for vi, todo in tqdm(sorted(need.items()), desc=f"Box quantities ({split})"):
+            rtpt_utils.step(rtpt, f"boxq{split[0]}")
             video_id = vids[vi]
             flow = None
             fc = ego_flow.load_cache(str(flow_dir), video_id) if flow_dir.exists() else None
