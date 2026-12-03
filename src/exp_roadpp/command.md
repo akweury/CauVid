@@ -218,4 +218,4 @@ screen -dmS boxinv bash -c "./run_roadpp_docker.sh --gpu 3 --box_invent -- --exp
 screen -dmS boxinv2 bash -c "./run_roadpp_docker.sh --gpu 3 --box_invent -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor --bi_videos 300 2>&1 | tee logs/box_invent2.log; exec bash"
 
 # Box predicates as atoms (2026-12-03, step 2): box_invent on the ego heads -> predicates.json -> box arm (data, rules bpbox, former) + sparse rules of base / box / world; summary with the share of the world predicates' gain recovered
-screen -dmS bpcmp bash -c "bash scripts/bp_compare.sh 3 4; exec bash"
+screen -dmS bpcmp bash -c "bash scripts/bp_compare.sh 3 4 /storage-01/ml-jsha/CauVid_output/roadpp/sumo_maps_v8/sync/20261203-120826_box_invent/predicates.json; exec bash"

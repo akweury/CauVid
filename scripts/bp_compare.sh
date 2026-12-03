@@ -7,9 +7,11 @@
 #   3. sparse rules (label-defining literals excluded) of the three arms: base (wpbase), box (bpbox), world (wpworld)
 #   base (run 20261125-v8_lab) and world (run 20261202-v8wp_lab) come from wp_compare (already trained).
 # Logs: logs/bp_<step>.log; summary: <output>/sumo_maps_v8/sync/<time>_bp_compare/summary.md (sync_results.sh).
-# Run from the repo root:  screen -dmS bpcmp bash scripts/bp_compare.sh [GPU_BOX] [GPU_SPARSE]
+# Run from the repo root:  screen -dmS bpcmp bash scripts/bp_compare.sh [GPU_BOX] [GPU_SPARSE] [PREDICATES_JSON]
+# With PREDICATES_JSON (an earlier box_invent's predicates.json), step 1 is skipped.
 GPU_BOX=${1:-3}
 GPU_SP=${2:-4}
+GIVEN=${3:-}
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
 ROOT=/storage-01/ml-jsha/CauVid_output/roadpp/sumo_maps_v8
 LAB=$ROOT/rule_lab
@@ -34,9 +36,13 @@ echo "[bp] start ($(date '+%F %T'))"
   run sparse_world "$GPU_SP" --sparse_rules -- $COMMON --run_id 20261202-v8wp_lab --world_preds True $SPARSE \
       --sp_rules '*_wpworld' ) &
 
-run invent "$GPU_BOX" --box_invent -- $COMMON --run_id 20261125-v8_lab --lab_former factor --bi_heads $HEADS \
-    --bi_videos 300 || { wait; exit 1; }
-SRC=$(ls -td $ROOT/sync/*_box_invent 2>/dev/null | head -1)/predicates.json
+if [ -n "$GIVEN" ]; then
+  SRC=$GIVEN
+else
+  run invent "$GPU_BOX" --box_invent -- $COMMON --run_id 20261125-v8_lab --lab_former factor --bi_heads $HEADS \
+      --bi_videos 300 || { wait; exit 1; }
+  SRC=$(ls -td $ROOT/sync/*_box_invent 2>/dev/null | head -1)/predicates.json
+fi
 mkdir -p $ROOT/box_preds
 PRED=$ROOT/box_preds/predicates_$(date '+%Y%m%d-%H%M%S').json
 cp "$SRC" "$PRED" || { echo "[bp] no predicates.json in $SRC"; wait; exit 1; }
