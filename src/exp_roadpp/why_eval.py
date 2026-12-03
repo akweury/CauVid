@@ -30,6 +30,7 @@ import json
 import math
 import random
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import torch
 from tqdm import tqdm
@@ -43,6 +44,68 @@ TMP = "__why__"
 
 LOGIT_EPS = 1e-6
 MODEL_METHODS = ("former", "rules", "former_logit", "rules_logit")
+# paired comparisons of the significance section (a, b): a's top-1 against b's on the same events
+PAIRS = (("rules", "former"), ("rules_logit", "former_logit"), ("rules", "lead_first"), ("former", "lead_first"),
+         ("rules", "random"), ("former", "random"))
+BOOT = 2000
+
+
+def mcnemar(a, b):
+    """Exact two-sided McNemar test of two paired 0/1 lists: (b01, b10, p) with b10 = a hit and b miss, b01 = the
+    reverse; p = the two-sided binomial test of the discordant pairs (log space, safe for large n)."""
+    b10 = sum(x and not y for x, y in zip(a, b))
+    b01 = sum(y and not x for x, y in zip(a, b))
+    n, k = b10 + b01, min(b10, b01)
+    if n == 0:
+        return b01, b10, 1.0
+    log_c = lambda i: math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) - n * math.log(2)
+    tail = sum(math.exp(log_c(i)) for i in range(k + 1))
+    return b01, b10, min(1.0, 2 * tail)
+
+
+def paired_ci(a, b, boot=BOOT, seed=0):
+    """Accuracy difference mean(a) - mean(b) of two paired 0/1 lists and its 95% bootstrap interval (events
+    resampled)."""
+    n = len(a)
+    if n == 0:
+        return 0.0, 0.0, 0.0
+    d = [int(x) - int(y) for x, y in zip(a, b)]
+    rng = random.Random(seed)
+    means = sorted(sum(d[rng.randrange(n)] for _ in range(n)) / n for _ in range(boot))
+    return sum(d) / n, means[int(0.025 * boot)], means[int(0.975 * boot) - 1]
+
+
+def significance(results, pick):
+    """Paired tests of the top-1 hits (McNemar + bootstrap CI of the difference) on the single-cause events, the
+    single-cause events without a lead cause, and per cause kind (home advantage: is the gap one rule's)."""
+    subsets = {"single": lambda r, kinds: r["label"] == "single",
+               "single, no lead cause": lambda r, kinds: r["label"] == "single" and "lead" not in kinds}
+    kinds_all = sorted({c["kind"] for r in results for c in r["candidates"] if c["cause"]})
+    for k in kinds_all:
+        subsets[f"single, cause {k}"] = lambda r, kinds, k=k: r["label"] == "single" and k in kinds
+    md = ["", "Paired tests of the top-1 hits (same events): b10 = a right and b wrong, b01 = the reverse; exact "
+          f"McNemar p (two-sided); difference a - b with a 95% bootstrap interval ({BOOT} resamples of the events).",
+          "", "| subset | a | b | n | acc a | acc b | diff [95% CI] | b10 | b01 | McNemar p |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
+    out = []
+    for name, keep in subsets.items():
+        rows = [r for r in results if keep(r, {c["kind"] for c in r["candidates"] if c["cause"]})]
+        if not rows:
+            continue
+        hits = {m: [bool((p := pick(r, m)) is not None and p["cause"]) for r in rows]
+                for m in {x for pair in PAIRS for x in pair}}
+        for a, b in PAIRS:
+            if name != "single" and (a, b) not in PAIRS[:2]:
+                continue                        # subsets: the model pairs only
+            b01, b10, p = mcnemar(hits[a], hits[b])
+            d, lo, hi = paired_ci(hits[a], hits[b])
+            n = len(rows)
+            acc_a, acc_b = sum(hits[a]) / n, sum(hits[b]) / n
+            md.append(f"| {name} | {a} | {b} | {n} | {acc_a:.3f} | {acc_b:.3f} | {d:+.3f} [{lo:+.3f}, {hi:+.3f}] "
+                      f"| {b10} | {b01} | {p:.2g} |")
+            out.append({"subset": name, "a": a, "b": b, "n": n, "acc_a": acc_a, "acc_b": acc_b, "diff": d,
+                        "ci": [lo, hi], "b10": b10, "b01": b01, "p": p})
+    return md, out
 
 
 def occluded(video, agent, tl_swap=None):
@@ -82,8 +145,16 @@ def main():
                              "allowed; butfor: the removal test of the why dataset (single / several causes)")
     parser.add_argument("--we_source", type=str, default="sumo_maps_v8", help="the source dataset (world states)")
     parser.add_argument("--we_frames", type=int, default=10, help="frames before the onset the models are read")
+    parser.add_argument("--we_from_json", type=str, default="",
+                        help="an earlier why_eval.json: only the report (accuracies + paired tests) again from its "
+                             "stored per-event drops, no models (CPU, seconds); its truth wins over --we_truth")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
+    if args.we_from_json:
+        stored = json.loads(Path(args.we_from_json).read_text())
+        args.we_truth = stored.get("truth") or args.we_truth
+        print(f"[Why] report again from {args.we_from_json} ({len(stored['results'])} events, truth {args.we_truth})")
+        return report(args, stored["results"])
     args.run_dir = args.output_dir / "runs" / args.run_id
     cfg = step05.get_cfg(config.get_step_05_input(args))
     for key in ("dim", "layers", "heads", "dropout", "lr"):
@@ -131,7 +202,6 @@ def main():
         return {"former": float(pf.mean()), "rules": float(pr.mean()),
                 "former_logit": float(lg(pf)), "rules_logit": float(lg(pr))}
 
-    rng = random.Random(0)
     results = []
     rtpt = rtpt_utils.start(f"why-{args.we_truth}", len(events))
     with torch.no_grad():
@@ -201,6 +271,11 @@ def main():
             for c in r["candidates"]:
                 c.setdefault("dist", 1e9)
 
+    report(args, results)
+
+
+def report(args, results):
+    """The accuracies, baselines and paired tests of the blamed objects; writes why_eval.md / .json."""
     def ranking(r, how):
         """The candidates in the order the method blames them (unscored ones last for the models)."""
         cs = r["candidates"]
@@ -211,7 +286,7 @@ def main():
         if how == "nearest":
             return sorted(cs, key=lambda c: c["dist"])
         out = list(cs)
-        rng.shuffle(out)
+        random.Random(f"{r['vid']}-{r['t_brake']}").shuffle(out)   # the same per event, every call
         return out
 
     def pick(r, how):
@@ -275,6 +350,9 @@ def main():
     md += ["", "By cause kind (all events with that kind among the causes):", "",
            "| method | " + " | ".join(kinds) + " |", "|---|" + "---|" * len(kinds)]
     md += [f"| {m} | " + " | ".join(fmt(by_kind[m][k]["hit"], by_kind[m][k]["n"]) for k in kinds) + " |" for m in methods]
+    sig_md, out["significance"] = significance(results, pick)
+    md += sig_md
+    out["truth"] = args.we_truth
     rep = config.sync_dir(args, f"why_eval_{args.we_truth}")
     utils_data.save_json({**out, "results": results}, rep / "why_eval.json")
     (rep / "why_eval.md").write_text("\n".join(md) + "\n")

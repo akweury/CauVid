@@ -219,3 +219,10 @@ screen -dmS boxinv2 bash -c "./run_roadpp_docker.sh --gpu 3 --box_invent -- --ex
 
 # Box predicates as atoms (2026-12-03, step 2): box_invent on the ego heads -> predicates.json -> box arm (data, rules bpbox, former) + sparse rules of base / box / world; summary with the share of the world predicates' gain recovered
 screen -dmS bpcmp bash -c "bash scripts/bp_compare.sh 3 4 /storage-01/ml-jsha/CauVid_output/roadpp/sumo_maps_v8/sync/20261203-120826_box_invent/predicates.json; exec bash"
+
+### Why eval: paired significance (2026-12-03)
+McNemar (exact) + 95% bootstrap CI of rules vs AtomFormer, overall / no lead cause / per cause kind, from the stored
+per-event drops (`--we_from_json`, no models):
+```
+bash scripts/why_sig.sh
+```
