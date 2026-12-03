@@ -254,3 +254,11 @@ summary (AP base vs role; per-event McNemar base vs role models, per cause kind)
 ```
 screen -dmS v8x bash -c "bash scripts/v8_xing.sh 3 4; exec bash"
 ```
+
+### Why the ego brakes in L0 (2026-12-03)
+Every ego AV-Brake onset of sumo_ped_l0 sorted into a scene category (R1 / R3 / red light / slower lead / pedestrian
+ahead without R1 / junction turning / approach / after / open road); charts + rendered examples per non-R1 category.
+CPU only, reads the synthetic dataset (NFS), any machine:
+```
+screen -dmS brakes bash -c "./run_roadpp_docker.sh --gpu none --brake_causes -- --exp sumo_ped_l0 --machine dgx-jing 2>&1 | tee logs/brake_causes.log; exec bash"
+```
