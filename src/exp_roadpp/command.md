@@ -247,3 +247,10 @@ rules with the role, tag pedl0x). hand_rules on av:AV-Brake, all train / val vid
 ```
 screen -dmS r1hand bash -c "bash scripts/r1_hand.sh 3; exec bash"
 ```
+
+### The xing_ped role on v8 (2026-12-03)
+Run 20261203-v8x_lab (--roles ahead,xing_ped): data, rules (tag v8x) + AtomFormer in parallel, why_eval both truths,
+summary (AP base vs role; per-event McNemar base vs role models, per cause kind).
+```
+screen -dmS v8x bash -c "bash scripts/v8_xing.sh 3 4; exec bash"
+```
