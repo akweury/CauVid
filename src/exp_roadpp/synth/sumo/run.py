@@ -453,6 +453,7 @@ def cf_dataset(args, src, out):
     for key in ("person_rate", "vehicle_rate"):
         if gen_args.get(key) is not None:
             traffic.DEFAULTS[key] = gen_args[key]
+    traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     print(f"[SUMO] source settings: person_rate {traffic.DEFAULTS.get('person_rate')}, vehicle_rate "
@@ -603,6 +604,7 @@ def why_dataset(args, src, out):
     for key in ("person_rate", "vehicle_rate"):
         if gen_args.get(key) is not None:
             traffic.DEFAULTS[key] = gen_args[key]
+    traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     vids = sorted(json.loads(Path(args.why_split_file).read_text())["splits"][args.why_split])[:args.why_max]
@@ -740,6 +742,8 @@ def main():
     parser.add_argument("--person_rate", type=float, default=None,
                         help=f"pedestrians per s (junction layout; default {traffic.DEFAULTS['person_rate']}): more "
                              "for the Ped heads' onsets")
+    parser.add_argument("--ego_straight", action="store_true",
+                        help="junction layout: the ego only drives straight (no turn slow-downs; L0 curriculum)")
     parser.add_argument("--vehicle_rate", type=float, default=None,
                         help=f"vehicles per s (junction layout; default {traffic.DEFAULTS['vehicle_rate']})")
     parser.add_argument("--head_target", type=int, default=0,
@@ -802,6 +806,9 @@ def main():
         if getattr(args, key) is not None:
             traffic.DEFAULTS[key] = getattr(args, key)          # before the pool forks: the workers inherit it
             print(f"[SUMO] {key} {traffic.DEFAULTS[key]}")
+    if args.ego_straight:
+        traffic.DEFAULTS["ego_straight"] = True                 # before the pool forks: the workers inherit it
+        print("[SUMO] the ego only drives straight through the junction")
     if args.class_shares:
         shares = {k: float(v) for k, v in (x.split("=") for x in args.class_shares.split(",") if x)}
         traffic.set_class_shares(shares)                 # before the pool forks: the workers inherit it

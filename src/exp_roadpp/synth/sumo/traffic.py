@@ -37,7 +37,20 @@ DEFAULTS = {
     "person_rate": 0.15,        # pedestrians per s
     "warmup": 60.0,             # s before the ego departs
     "duration": 60.0,           # s of traffic generated after the warm-up
+    "ego_straight": False,      # the ego only drives straight through the junction (L0 curriculum, 2026-12-03)
 }
+OPPOSITE = {"N": "S", "S": "N", "E": "W", "W": "E"}
+
+
+def ego_routes(all_routes, straight):
+    """The ego's candidate routes: every route, or (straight) the opposite-arm ones (a T junction keeps its main
+    road, so at least one pair stays)."""
+    if not straight:
+        return all_routes
+    out = [(a, b) for a, b in all_routes if OPPOSITE.get(a[:-2]) == b[2:]]
+    if not out:
+        raise RuntimeError(f"no straight ego route among {all_routes}")
+    return out
 
 
 def agent_class(type_id):
@@ -76,6 +89,8 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     junction) or grid spec (then clip_s: the long clip the ego's route must fill); returns
     {"ego_route": edges, "ego_depart": s}. The vehicle rate is per four arms (a T junction gets 3/4 of it)."""
     if scenario.is_grid(spec):
+        if DEFAULTS.get("ego_straight"):
+            raise ValueError("--ego_straight: junction layout only")
         return _write_grid_routes(route_file, rng, params, spec, clip_s)
     p = {**DEFAULTS, **(params or {})}
     arms = len((spec or scenario.DEFAULT_SPEC)["arms"])
@@ -99,7 +114,7 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
                          f'departSpeed="max"><route edges="{a} {b}"/></vehicle>'))
         k += 1
 
-    ego_route = rng.choice(all_routes)
+    ego_route = rng.choice(ego_routes(all_routes, p.get("ego_straight")))
     types.append(_vtype("Car__ego", "Car", rng))
     items.append((p["warmup"], f'<vehicle id="ego" type="Car__ego" depart="{p["warmup"]:.1f}" departLane="random" '
                                 f'departSpeed="max"><route edges="{ego_route[0]} {ego_route[1]}"/></vehicle>'))
