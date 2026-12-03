@@ -204,3 +204,6 @@ screen -dmS whyeval2 bash -c "bash scripts/why_eval.sh 3 4; exec bash"
 
 # Alarm-level evaluation (2026-12-03): rules vs former vs fusion at FA/min budgets (2-fold cross-fit thresholds), lead, chatter, calibration, ties
 screen -dmS alarm bash -c "./run_roadpp_docker.sh --gpu 3 --alarm_eval -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261202-v8wp_lab --world_preds True --num_epochs 100 --lab_former factor --ae_rules '*_wpworld' 2>&1 | tee logs/alarm_eval.log; exec bash"
+
+# Sparse confident rules (2026-12-03): <= 20 rules per head chosen on val (precision first, greedy cover), precision / recall on test vs full rules and former at the same number of alarms; unexplained onsets listed
+screen -dmS sparse bash -c "./run_roadpp_docker.sh --gpu 3 --sparse_rules -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261202-v8wp_lab --world_preds True --num_epochs 100 --lab_former factor --sp_rules '*_wpworld' --sp_heads av:AV-Brake,Car:Stop,Car:Jun,Ped:Xing 2>&1 | tee logs/sparse_rules.log; exec bash"
