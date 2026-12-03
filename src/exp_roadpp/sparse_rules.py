@@ -60,37 +60,42 @@ def greedy_cover(rows_of, y, ev, precision, min_onsets, max_rules, max_overlap=1
     A rule whose rows are more than `max_overlap` already flagged is a near copy of the chosen ones: skipped.
     allowed: a bool per rule (None: all)."""
     covered = np.zeros(len(y), bool)
-    got = set()
-    chosen = []
+    got = np.zeros(int(ev.max()) + 2 if len(ev) else 1, bool)      # onsets already flagged (index ev)
+    yb = y.astype(bool)
+    chosen, taken = [], set()
     for _ in range(max_rules):
         best = None
         for r, rows in enumerate(rows_of):
-            if any(c["rule"] == r for c in chosen) or not len(rows) or (allowed is not None and not allowed[r]):
+            if r in taken or not len(rows) or (allowed is not None and not allowed[r]):
                 continue
             new = rows[~covered[rows]]
             if not len(new) or 1 - len(new) / len(rows) > max_overlap:
                 continue
-            hits = int(y[new].sum())
-            p = hits / len(new)
-            if p < precision:
+            hits = int(yb[new].sum())
+            if hits < min_onsets or hits / len(new) < precision:      # fewer hit rows than onsets needed: skip
                 continue
-            new_ev = set(ev[new][ev[new] >= 0].tolist()) - got
-            if len(new_ev) < min_onsets:
+            e = ev[new]
+            e = e[e >= 0]
+            n_new = len(np.unique(e[~got[e]]))
+            if n_new < min_onsets:
                 continue
-            key = (wilson_lb(hits, len(new)), len(new_ev))
+            key = (wilson_lb(hits, len(new)), n_new)
             if best is None or key > best[0]:
-                best = (key, r, new, new_ev)
+                best = (key, r, new)
         if best is None:
             break
-        _key, r, new, new_ev = best
-        p = float(y[new].mean())
+        _key, r, new = best
+        e = ev[new]
+        e = np.unique(e[(e >= 0) & ~got[np.maximum(e, 0)]])
         rows = rows_of[r]
         covered[new] = True
-        got |= new_ev
-        chosen.append({"rule": r, "new_onsets": len(new_ev), "new_precision": p,
-                       "precision": float(y[rows].mean()), "onsets": int(len(np.unique(ev[rows][ev[rows] >= 0]))),
-                       "rows": int(len(rows)), "cum_onsets": len(got),
-                       "cum_precision": float(y[covered].mean())})
+        got[e] = True
+        taken.add(r)
+        er = ev[rows]
+        chosen.append({"rule": r, "new_onsets": int(len(e)), "new_precision": float(yb[new].mean()),
+                       "precision": float(yb[rows].mean()), "onsets": int(len(np.unique(er[er >= 0]))),
+                       "rows": int(len(rows)), "cum_onsets": int(got.sum()),
+                       "cum_precision": float(yb[covered].mean())})
     return chosen
 
 
