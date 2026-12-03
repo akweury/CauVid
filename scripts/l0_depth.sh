@@ -12,16 +12,20 @@
 #   regen: the L0 atoms again on this machine's local disk (the NFS symlink's target created here; gallus keeps its
 #   copy at the same path), and a fresh plain baseline (run 20261204-pedl0f_lab, tag pedl0f: rules, AtomFormer, sparse)
 #   so that every arm and the baseline use the same atoms.
+# straight-only L0 (after ped_l0s.sh):  screen -dmS l0depth bash scripts/l0_depth.sh [GPU_A] [GPU_B] l0s
+#   (dataset sumo_ped_l0s, baseline run 20261204-pedl0s_lab, tag pedl0s; its atoms on the machine that built them)
 # Logs: logs/lz_<step>.log; summary: sumo_ped_l0/sync/<time>_l0_depth/summary.md (sync_results.sh -e sumo_ped_l0).
 GA=${1:-0}
 GB=${2:-$GA}
+MODE=${3:-}
 NAME=sumo_ped_l0
+[ "$MODE" = "l0s" ] && NAME=sumo_ped_l0s
 ROOT=/storage-01/ml-jsha/CauVid_output/roadpp/$NAME
 LAB=$ROOT/rule_lab
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
 BASE="--exp $NAME --machine dgx-jing --shape_phases True --num_epochs 100"
-MODE=${3:-}
 BRUN=20261203-pedl0_lab; BTAG=pedl0
+[ "$MODE" = "l0s" ] && { BRUN=20261204-pedl0s_lab; BTAG=pedl0s; }
 [ "$MODE" = "regen" ] && { BRUN=20261204-pedl0f_lab; BTAG=pedl0f; }
 INVENT="$BASE --run_id $BRUN --lab_former factor --bi_heads $HEADS --bi_videos 300 --bi_ped_concepts True"
 mkdir -p logs
@@ -88,12 +92,13 @@ arm oracle "$D_oracle"
 
 OUT=$ROOT/sync/$(date '+%Y%m%d-%H%M%S')_l0_depth
 mkdir -p "$OUT"
-BTAG=$BTAG python3 - "$OUT" "$LAB" "$HEADS" "box=$D_box" "geo=$D_geo" "size=$D_size" "geosize=$D_geosize" "oracle=$D_oracle" \
+NAME=$NAME BTAG=$BTAG python3 - "$OUT" "$LAB" "$HEADS" "box=$D_box" "geo=$D_geo" "size=$D_size" "geosize=$D_geosize" "oracle=$D_oracle" \
     <<'EOF' | tee "$OUT/summary.md"
 import glob, json, os, re, subprocess, sys
 out, lab, heads, arms = sys.argv[1], sys.argv[2], sys.argv[3].split(","), [a.split("=", 1) for a in sys.argv[4:]]
 f3 = lambda x: "-" if x is None or x != x else f"{x:.2f}"
-md = ["# L0 depth ladder: Z sources for the box grammar (sumo_ped_l0)", "",
+md = [f"# L0 depth ladder: Z sources for the box grammar ({os.environ.get('NAME', 'sumo_ped_l0')}, baseline tag "
+      f"{os.environ.get('BTAG', 'pedl0')})", "",
       "geo = ground-plane geometry, size = class height prior (both observable on ROAD++); oracle = SUMO truth (upper "
       "bound only). Concept teacher on the ego rows: test F1 of the best box predicate, gain over the trivial F1 in "
       "brackets; the ped_* concepts are the ego's pedestrian concepts.", ""]
