@@ -1,29 +1,47 @@
 """Predicate invention from observable raw material (2026-12-03, the user: the world predicates are privileged SUMO
 state, partly the labels' own definitions; invent from what a real dataset has too: boxes, their size, motion and
-position, the classes, and their relations; train on SUMO, assume it transfers to ROAD++).
+position, the classes, and their relations; train on SUMO, assume it transfers to ROAD++; use SUMO's truth as a
+teacher: which box compositions come closest to the hidden concepts; and invent with the gestalt principles).
 
 Raw material: the box file of step_dataset (per tube: ROAD++ class, frames, normalized x1 y1 x2 y2), the same format
-for SUMO and ROAD++. The ego has no box (it is the camera). Quantities favour scale-free / image-relative forms (rates,
-ratios, offsets in the agent's own widths) so a camera change moves them less.
+for SUMO and ROAD++, and the ego flow cache (`ego_flow`, camera optical flow) where it exists. The ego has no box (it
+is the camera). Quantities favour scale-free / image-relative forms (rates, ratios, offsets in own widths).
 
-Grammar (`QUANTITIES`), per at-risk row (agent a at frame t; 10 fps):
-  self   (a's box)  position: cx, bottom, |offset from the image centre| in own widths; aspect; looming
-         ln(area_t / area_{t-k}) / s and lateral / vertical speed in own widths / s for k = 0.5, 1, 2 s; looming
-         acceleration; aspect change (turning); moving toward the centre line; track age; max looming of the last 3 s
-  scene  (ego view, per class group veh / ped / cyc, a itself left out) count; count in the ego corridor
-         (|cx - 0.5| < 0.15); the nearest (tallest) corridor agent's height, looming and lateral speed; max looming;
-         max speed toward the centre line
-  pair   (a's view, per group; needs a's box) the nearest other agent: distance in a's widths, vertical offset in
-         a's heights (< 0: farther away), size ratio, IoU, closing speed
-A predicate = "q < c" or "q > c" (c at the 5..95 % quantiles of the head's val rows); false where q is undefined.
+v2 (after the first quick run: no head predicate, concepts barely above the trivial F1): + ego motion (the camera
+moves, so box motion = own motion + ego motion), + ego-compensated motion, + each agent's own lead (along its motion),
++ gestalt quantities, concepts fitted per row type (ego / vehicle / pedestrian) against the trivial F1, head
+predicates at recall >= 0.7 and as ANDs of two.
 
-Selection per head on the val videos (the user: keep predicates with high recall, then see whether they help):
-  recall    share of the hit rows (onset within the clause window) where it holds   >= --bi_recall
-  coverage  share of the non-hit rows (weighted) where it holds                       <= --bi_coverage
-  Per quantity the cut with the best lift (recall / coverage); near copies (Jaccard >= 0.9 on the val rows) dropped;
-  at most --bi_keep per head by lift. Heads with none: the best few by recall at the coverage cap (diagnosis).
-Check on the test videos: recall, coverage, and the out-of-fold AP of a logistic regression on the AtomFormer's logit
-plus the predicate (gain over the logit alone), and plus all kept predicates of the head.
+Grammar (`QUANTITIES`), per at-risk row (agent a at frame t; 10 fps; "loom" = d ln(box area) / dt, > 0 approaching):
+  self    a's box: position (cx, bottom, |offset from the centre| in own widths), aspect, looming and lateral /
+          vertical speed (own widths / s) over 0.5, 1, 2 s, looming acceleration, aspect change, moving toward the
+          centre line, track age, max looming of the last 3 s
+  comp    a's motion minus the ego's: looming minus the scene's median looming; lateral image speed corrected by
+          the flow yaw (else by the traffic light's drift)
+  ego     the camera's motion: median looming of all boxes; the largest traffic light box (count, height,
+          looming and drift over 2 s: a static object, so its motion is the ego's); flow speed and yaw
+  scene   per class group veh / ped / cyc (a left out): count, count in the ego corridor (|cx - 0.5| < 0.15), the
+          nearest (tallest) corridor agent's height, looming and lateral speed, max looming, max speed toward the
+          centre line
+  pair    per group, a's nearest other agent: distance in a's widths, vertical offset in a's heights, size ratio,
+          IoU, closing speed
+  lead    a's own lead vehicle: along a's image motion if it moves, else in depth (nearer if a approaches, farther
+          otherwise) within its lane width; distance, size ratio, relative looming, closing speed, queue length
+          (leads followed up to 5); for the ego, the tallest corridor vehicle
+  gestalt groups per frame by proximity (centres closer than 1.5 x the larger height), similarity (same kind, size
+          ratio within 2) and common fate (lateral image speed within 0.03 / s, looming within 0.15 / s): a's group
+          size, its other members' mean looming and lateral speed, a's deviation from its near same-kind agents
+          (the one that differs), near agents of the same class, share of near ones moving, share of group mates
+          that started moving in the last second; scene: the corridor lead's group size and relative looming, the
+          share of moving vehicles going the majority way, the number of groups
+A predicate = "q < c" or "q > c" (c at the 5..95 % quantiles of the val rows); false where q is undefined.
+
+Per head on the val videos: predicates (single, or an AND of two) with recall on the hit rows >= --bi_recall and
+coverage of the non-hit rows <= --bi_coverage, by lift, near copies dropped, <= --bi_keep. Checked on test: recall,
+coverage, out-of-fold AP of a logistic regression on the AtomFormer's logit plus the predicate(s) minus the logit.
+Concept teacher (SUMO, --bi_concepts): per row type (ego rows: the ego's concepts; vehicle / pedestrian rows: the
+agent's) and per world concept (`world_preds`), the best box predicate or AND / OR of two by F1 on val; test F1 vs
+the trivial F1 (always true: 2p / (1 + p)) and a depth-3 tree on every quantity (how much the boxes hold).
 
     ./run_roadpp_docker.sh --gpu 3 --box_invent -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True \\
         --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor
@@ -37,29 +55,49 @@ import torch
 from tqdm import tqdm
 
 from src.exp_roadpp import config, rule_lab, step05, utils_data, utils_pipe
-from src.exp_roadpp import world_preds
+from src.exp_roadpp import ego_flow, world_preds
 from src.exp_roadpp.baselines import atom_former
 
+VERSION = "b2"
 FPS = 10
 GROUPS = {"veh": ("Car", "Bus", "MedVeh", "LarVeh", "EmVeh"), "ped": ("Ped",), "cyc": ("Cyc", "Mobike")}
+TL_LABELS = ("TL", "OthTL")
+KIND = {"veh": "vehicle", "cyc": "vehicle", "ped": "pedestrian"}      # gestalt kinds (two-wheelers are vehicles)
 CORRIDOR = 0.15
 KS = (5, 10, 20)
+NEAR = 1.5                 # gestalt proximity: centres closer than NEAR x the larger height
+SAME_VX, SAME_LOOM = 0.03, 0.15
+MOVING = 0.1               # |compensated looming| or |lateral speed in own widths / s| above this: moving
+STARTED = 0.2              # rise of that motion over 1 s: started moving
+NAN = float("nan")
 
 SELF_Q = (["self_cx", "self_bottom", "self_abs_off", "self_aspect"]
           + [f"self_loom_{k}" for k in KS] + [f"self_vx_{k}" for k in KS] + [f"self_vy_{k}" for k in KS]
           + ["self_loom_acc", "self_daspect_10", "self_toward_center", "self_age", "self_max_loom_30"])
+COMP_Q = ["comp_loom", "comp_vx"]
+EGO_Q = ["ego_scene_loom", "ego_tl_count", "ego_tl_h", "ego_tl_loom", "ego_tl_vx", "ego_tl_vy", "ego_flow_speed",
+         "ego_flow_yaw"]
 SCENE_Q = [f"{g}_{q}" for g in GROUPS for q in ("count", "corr_count", "corr_h", "corr_loom", "corr_vx",
                                                  "max_loom", "max_toward")]
 PAIR_Q = [f"near_{g}_{q}" for g in GROUPS for q in ("dist", "dy", "size", "iou", "closing")]
-QUANTITIES = SELF_Q + SCENE_Q + PAIR_Q
-NAN = float("nan")
+LEAD_Q = ["lead_dist", "lead_size", "lead_loom_rel", "lead_closing", "lead_queue"]
+GST_Q = ["gst_group_size", "gst_group_loom", "gst_group_vx", "gst_dev_loom", "gst_dev_vx", "gst_same_near",
+         "gst_near_moving", "gst_group_started", "gst_corr_group_size", "gst_corr_group_loom", "gst_flow_frac",
+         "gst_n_groups"]
+QUANTITIES = SELF_Q + COMP_Q + EGO_Q + SCENE_Q + PAIR_Q + LEAD_Q + GST_Q
+
+
+def _nanmean(xs):
+    xs = [x for x in xs if x == x]
+    return sum(xs) / len(xs) if xs else NAN
 
 
 # ---------------------------------------------------------------- box quantities (pure, numpy)
 class VideoBoxes:
-    """The boxes of one video: {uid: {"label", "frames" (K,), "boxes" (K, 4)}} -> quantities per (agent, frame)."""
+    """The boxes of one video: {uid: {"label", "frames" (K,), "boxes" (K, 4)}} -> quantities per (agent, frame).
+    flow: {"yaw": (grid, values), "speed": (grid, values)} of the ego flow, or None."""
 
-    def __init__(self, tubes):
+    def __init__(self, tubes, flow=None):
         self.tubes = {}
         self.at = defaultdict(list)                       # frame -> uids
         for uid, tb in tubes.items():
@@ -71,9 +109,14 @@ class VideoBoxes:
                 self.at[int(f)].append(uid)
         self.group = {uid: next((g for g, ls in GROUPS.items() if lab in ls), None)
                       for uid, (lab, _f, _b) in self.tubes.items()}
-        self._scene = {}
+        self.is_tl = {uid: lab in TL_LABELS for uid, (lab, _f, _b) in self.tubes.items()}
+        self.flow = flow
+        self._frames = {}
 
+    # ---- single boxes
     def box(self, uid, t):
+        if uid not in self.tubes:
+            return None
         _lab, fr, bx = self.tubes[uid]
         i = np.searchsorted(fr, t)
         return bx[i] if i < len(fr) and fr[i] == t else None
@@ -91,17 +134,92 @@ class VideoBoxes:
         w1, h1, _, _ = self._geo(b1)
         return math.log((w1 * h1) / (w0 * h0)) / (k / FPS)
 
-    def vel(self, uid, t, k):
-        """(lateral speed in own widths / s, vertical speed of the bottom in own heights / s)."""
+    def img_vel(self, uid, t, k):
+        """(centre x, bottom y) speed in image fractions / s."""
         b0, b1 = self.box(uid, t - k), self.box(uid, t)
         if b0 is None or b1 is None:
             return NAN, NAN
         _w0, _h0, cx0, y0 = self._geo(b0)
-        w1, h1, cx1, y1 = self._geo(b1)
-        return (cx1 - cx0) / (k / FPS) / w1, (y1 - y0) / (k / FPS) / h1
+        _w1, _h1, cx1, y1 = self._geo(b1)
+        return (cx1 - cx0) / (k / FPS), (y1 - y0) / (k / FPS)
 
+    def vel(self, uid, t, k):
+        """(lateral speed in own widths / s, vertical speed of the bottom in own heights / s)."""
+        b1 = self.box(uid, t)
+        vx, vy = self.img_vel(uid, t, k)
+        if b1 is None or vx != vx:
+            return NAN, NAN
+        w1, h1, _, _ = self._geo(b1)
+        return vx / w1, vy / h1
+
+    def _flow_at(self, name, t):
+        if not self.flow or name not in self.flow:
+            return NAN
+        grid, vals = self.flow[name]
+        i = np.searchsorted(grid, t, side="right") - 1
+        return float(vals[i]) if 0 <= i < len(vals) and t - grid[i] <= 4 else NAN
+
+    # ---- one frame: geometry, motion, ego motion, gestalt groups (cached)
+    def frame(self, t):
+        if t in self._frames:
+            return self._frames[t]
+        uids = [u for u in self.at.get(t, []) if self.group[u] is not None]
+        geo = {u: self._geo(self.box(u, t)) for u in uids}
+        loom = {u: self.loom(u, t, 10) for u in uids}
+        ivx = {u: self.img_vel(u, t, 10)[0] for u in uids}
+        scene_loom = float(np.nanmedian([loom[u] for u in uids])) if any(loom[u] == loom[u] for u in uids) else NAN
+        tls = [u for u in self.at.get(t, []) if self.is_tl[u]]
+        tl = max(tls, key=lambda u: self._geo(self.box(u, t))[1]) if tls else None
+        tl_v = self.img_vel(tl, t, 20) if tl else (NAN, NAN)
+        ego = {"ego_scene_loom": scene_loom, "ego_tl_count": float(len(tls)),
+               "ego_tl_h": self._geo(self.box(tl, t))[1] if tl else NAN,
+               "ego_tl_loom": self.loom(tl, t, 20) if tl else NAN, "ego_tl_vx": tl_v[0], "ego_tl_vy": tl_v[1],
+               "ego_flow_speed": self._flow_at("speed", t), "ego_flow_yaw": self._flow_at("yaw", t)}
+        # gestalt: union-find over proximity + similarity + common fate
+        parent = {u: u for u in uids}
+
+        def find(u):
+            while parent[u] != u:
+                parent[u] = parent[parent[u]]
+                u = parent[u]
+            return u
+        near = defaultdict(list)                           # proximity + same kind (for deviations)
+        for i, a in enumerate(uids):
+            wa, ha, cxa, ya = geo[a]
+            for b in uids[i + 1:]:
+                if KIND[self.group[a]] != KIND[self.group[b]]:
+                    continue
+                wb, hb, cxb, yb = geo[b]
+                if math.hypot(cxa - cxb, ya - yb) >= NEAR * max(ha, hb):
+                    continue
+                near[a].append(b)
+                near[b].append(a)
+                if not 0.5 <= ha / hb <= 2.0:
+                    continue
+                if (abs(ivx[a] - ivx[b]) < SAME_VX and abs(loom[a] - loom[b]) < SAME_LOOM):   # nan: no link
+                    parent[find(a)] = find(b)
+        comp = {u: find(u) for u in uids}
+        members = defaultdict(list)
+        for u in uids:
+            members[comp[u]].append(u)
+        out = {"uids": uids, "geo": geo, "loom": loom, "ivx": ivx, "ego": ego, "comp": comp, "members": members,
+               "near": near}
+        if len(self._frames) > 512:
+            self._frames.clear()
+        self._frames[t] = out
+        return out
+
+    def _motion(self, u, t, scene_loom):
+        """Own motion magnitude: |looming - the scene's| + |lateral speed| in own widths / s."""
+        lo = self.loom(u, t, 10)
+        vx, _ = self.vel(u, t, 10)
+        if lo != lo or vx != vx:
+            return NAN
+        return abs(lo - (scene_loom if scene_loom == scene_loom else 0.0)) + abs(vx)
+
+    # ---- quantity blocks
     def self_q(self, uid, t):
-        b = self.box(uid, t) if uid in self.tubes else None
+        b = self.box(uid, t)
         if b is None:
             return [NAN] * len(SELF_Q)
         w, h, cx, y2 = self._geo(b)
@@ -117,52 +235,52 @@ class VideoBoxes:
         else:
             q += [NAN, NAN]
         q.append((t - self.tubes[uid][1][0]) / FPS)
-        looms = [self.loom(uid, t - j, 5) for j in range(0, 31, 5)]
-        looms = [x for x in looms if x == x]
+        looms = [x for x in (self.loom(uid, t - j, 5) for j in range(0, 31, 5)) if x == x]
         q.append(max(looms) if looms else NAN)
         return q
 
-    def scene_q(self, t, exclude=None):
-        key = (t, exclude)
-        if key in self._scene:
-            return self._scene[key]
+    def comp_q(self, uid, t, F):
+        if self.box(uid, t) is None:
+            return [NAN, NAN]
+        e = F["ego"]
+        lo = self.loom(uid, t, 10)
+        vx, _ = self.img_vel(uid, t, 10)
+        shift = -e["ego_flow_yaw"] if e["ego_flow_yaw"] == e["ego_flow_yaw"] else e["ego_tl_vx"]
+        return [lo - e["ego_scene_loom"], vx - shift if shift == shift else NAN]
+
+    def scene_q(self, t, F, exclude=None):
         out = []
         for g in GROUPS:
-            uids = [u for u in self.at.get(t, []) if self.group[u] == g and u != exclude]
-            geo = {u: self._geo(self.box(u, t)) for u in uids}
+            uids = [u for u in F["uids"] if self.group[u] == g and u != exclude]
+            geo = F["geo"]
             corr = [u for u in uids if abs(geo[u][2] - 0.5) < CORRIDOR]
-            near = max(corr, key=lambda u: geo[u][1]) if corr else None
+            nr = max(corr, key=lambda u: geo[u][1]) if corr else None
             looms = [x for x in (self.loom(u, t, 5) for u in uids) if x == x]
             toward = []
             for u in uids:
                 b10 = self.box(u, t - 10)
                 if b10 is not None:
-                    w, _h, cx, _ = geo[u]
-                    toward.append((abs(self._geo(b10)[2] - 0.5) - abs(cx - 0.5)) / w)
-            out += [len(uids), len(corr), geo[near][1] if near else NAN, self.loom(near, t, 5) if near else NAN,
-                    self.vel(near, t, 10)[0] if near else NAN, max(looms) if looms else NAN,
+                    toward.append((abs(self._geo(b10)[2] - 0.5) - abs(geo[u][2] - 0.5)) / geo[u][0])
+            out += [len(uids), len(corr), geo[nr][1] if nr else NAN, self.loom(nr, t, 5) if nr else NAN,
+                    self.vel(nr, t, 10)[0] if nr else NAN, max(looms) if looms else NAN,
                     max(toward) if toward else NAN]
-        if len(self._scene) > 4096:
-            self._scene.clear()
-        self._scene[key] = out
         return out
 
-    def pair_q(self, uid, t):
-        b = self.box(uid, t) if uid in self.tubes else None
+    def pair_q(self, uid, t, F):
+        b = self.box(uid, t)
         if b is None:
             return [NAN] * len(PAIR_Q)
         w, h, cx, y2 = self._geo(b)
         out = []
         for g in GROUPS:
-            others = [u for u in self.at.get(t, []) if self.group[u] == g and u != uid]
+            others = [u for u in F["uids"] if self.group[u] == g and u != uid]
             if not others:
                 out += [NAN] * 5
                 continue
-            dist = {u: math.hypot(self._geo(self.box(u, t))[2] - cx, self._geo(self.box(u, t))[3] - y2) / w
-                    for u in others}
+            dist = {u: math.hypot(F["geo"][u][2] - cx, F["geo"][u][3] - y2) / w for u in others}
             u = min(others, key=dist.get)
             bo = self.box(u, t)
-            _wo, ho, _cxo, yo = self._geo(bo)
+            _wo, ho, _cxo, yo = F["geo"][u]
             ix = max(0.0, min(b[2], bo[2]) - max(b[0], bo[0]))
             iy = max(0.0, min(b[3], bo[3]) - max(b[1], bo[1]))
             inter = ix * iy
@@ -171,15 +289,119 @@ class VideoBoxes:
             if b_s is not None and b_o is not None:
                 ws, _hs, cxs, ys = self._geo(b_s)
                 _w, _h, cxo0, yo0 = self._geo(b_o)
-                closing = (math.hypot(cxo0 - cxs, yo0 - ys) / ws - dist[u]) / 1.0
+                closing = math.hypot(cxo0 - cxs, yo0 - ys) / ws - dist[u]
             else:
                 closing = NAN
             out += [dist[u], (yo - y2) / h, ho / h, iou, closing]
         return out
 
+    def lead_of(self, uid, t, F):
+        """a's own lead vehicle at t (None if none): along its image motion if it moves, else in depth."""
+        if uid not in F["geo"]:
+            return None
+        w, h, cx, y2 = F["geo"][uid]
+        cands = [u for u in F["uids"] if u != uid and KIND[self.group[u]] == "vehicle"]
+        if not cands:
+            return None
+        vx, vy = self.img_vel(uid, t, 10)
+        if vx == vx and math.hypot(vx, vy) / w > 0.3:
+            n = math.hypot(vx, vy)
+            ux, uy = vx / n, vy / n
+            best = None
+            for u in cands:
+                rx, ry = (F["geo"][u][2] - cx) / w, (F["geo"][u][3] - y2) / w
+                proj, perp = rx * ux + ry * uy, abs(rx * uy - ry * ux)
+                if proj > 0 and perp < 1.0 and (best is None or proj < best[0]):
+                    best = (proj, u)
+            return best[1] if best else None
+        approaching = F["loom"].get(uid, NAN) - F["ego"]["ego_scene_loom"] > 0.05
+        best = None
+        for u in cands:
+            wo, _ho, cxo, yo = F["geo"][u]
+            if abs(cxo - cx) >= 0.75 * max(w, wo) or (yo > y2) != approaching:
+                continue
+            if best is None or abs(yo - y2) < best[0]:
+                best = (abs(yo - y2), u)
+        return best[1] if best else None
+
+    def _ego_lead(self, F):
+        corr = [u for u in F["uids"] if KIND[self.group[u]] == "vehicle" and abs(F["geo"][u][2] - 0.5) < CORRIDOR]
+        return max(corr, key=lambda u: F["geo"][u][1]) if corr else None
+
+    def lead_q(self, uid, t, F):
+        lead = self.lead_of(uid, t, F) if uid is not None else self._ego_lead(F)
+        if lead is None:
+            return [NAN] * len(LEAD_Q)
+        queue, cur, seen = 1, lead, {uid, lead}
+        for _ in range(4):
+            nxt = self.lead_of(cur, t, F)
+            if nxt is None or nxt in seen:
+                break
+            seen.add(nxt)
+            queue, cur = queue + 1, nxt
+        wo, ho, cxo, yo = F["geo"][lead]
+        lo = F["loom"][lead]
+        if uid is None:                                  # the ego: image distance from the bottom, absolute size
+            return [1 - yo, ho, lo - F["ego"]["ego_scene_loom"], lo, float(queue)]
+        w, h, cx, y2 = F["geo"][uid]
+        dist = math.hypot(cxo - cx, yo - y2) / w
+        b_s, b_o = self.box(uid, t - 10), self.box(lead, t - 10)
+        closing = NAN
+        if b_s is not None and b_o is not None:
+            ws, _hs, cxs, ys = self._geo(b_s)
+            _w, _h, cxo0, yo0 = self._geo(b_o)
+            closing = math.hypot(cxo0 - cxs, yo0 - ys) / ws - dist
+        return [dist, ho / h, lo - F["loom"][uid], closing, float(queue)]
+
+    def gestalt_q(self, uid, t, F):
+        sl = F["ego"]["ego_scene_loom"]
+        out = [NAN] * 8
+        if uid in F["geo"]:
+            w = F["geo"][uid][0]
+            mates = [u for u in F["members"][F["comp"][uid]] if u != uid]
+            near = F["near"][uid]
+            label = self.tubes[uid][0]
+            out = [float(len(mates) + 1),
+                   _nanmean([F["loom"][u] for u in mates]),
+                   _nanmean([F["ivx"][u] for u in mates]) / w if mates else NAN,
+                   F["loom"][uid] - _nanmean([F["loom"][u] for u in near]) if near else NAN,
+                   (F["ivx"][uid] - _nanmean([F["ivx"][u] for u in near])) / w if near else NAN,
+                   float(sum(self.tubes[u][0] == label for u in near)),
+                   _nanmean([float(self._motion(u, t, sl) > MOVING) if self._motion(u, t, sl) == self._motion(u, t, sl)
+                             else NAN for u in near]) if near else NAN]
+            peers = mates or near
+            started = []
+            for u in peers:
+                m1, m0 = self._motion(u, t, sl), self._motion(u, t - 10, sl)
+                if m1 == m1 and m0 == m0:
+                    started.append(float(m1 - m0 > STARTED))
+            out.append(_nanmean(started) if started else NAN)
+        lead = self._ego_lead(F)
+        if lead is not None:
+            grp = F["members"][F["comp"][lead]]
+            out += [float(len(grp)), _nanmean([F["loom"][u] for u in grp]) - sl]
+        else:
+            out += [NAN, NAN]
+        moving = [F["ivx"][u] for u in F["uids"] if KIND[self.group[u]] == "vehicle" and F["ivx"][u] == F["ivx"][u]
+                  and abs(F["ivx"][u]) > 0.02]
+        right = sum(v > 0 for v in moving)
+        out.append(max(right, len(moving) - right) / len(moving) if moving else NAN)
+        out.append(float(sum(len(m) >= 2 for m in F["members"].values())))
+        return out
+
     def quantities(self, uid, t):
         """All quantities of agent uid (None: the ego) at frame t."""
-        return self.self_q(uid, t) + self.scene_q(t, uid) + self.pair_q(uid, t)
+        F = self.frame(t)
+        uid = uid if uid in self.tubes else None
+        ego = [F["ego"][k] for k in EGO_Q]
+        return (self.self_q(uid, t) + self.comp_q(uid, t, F) + ego + self.scene_q(t, F, uid)
+                + self.pair_q(uid, t, F) + self.lead_q(uid, t, F) + self.gestalt_q(uid, t, F))
+
+    def row_type(self, uid):
+        if uid not in self.tubes:
+            return "ego"
+        g = self.group[uid]
+        return "ped" if g == "ped" else "veh" if g in ("veh", "cyc") else "other"
 
 
 # ---------------------------------------------------------------- selection (pure, numpy)
@@ -192,6 +414,17 @@ def holds(x, cut, side):
     return ~np.isnan(x) & ((x < cut) if side == "<" else (x > cut))
 
 
+def mask_of(Q, parts):
+    m = np.ones(len(Q), bool)
+    for qi, side, cut in parts:
+        m &= holds(Q[:, qi], cut, side)
+    return m
+
+
+def text_of(parts):
+    return " AND ".join(f"{QUANTITIES[qi]} {side} {cut:.3g}" for qi, side, cut in parts)
+
+
 def recall_coverage(m, y, w):
     pos, neg = y == 1, y == 0
     rec = float((w[pos] * m[pos]).sum() / max(w[pos].sum(), 1e-9))
@@ -199,39 +432,49 @@ def recall_coverage(m, y, w):
     return rec, cov
 
 
-def select(Q, y, w, min_recall, max_coverage, keep):
-    """Kept predicates [(qi, side, cut, recall, coverage, lift)] by lift, one cut per quantity, near copies dropped;
-    and the best few by recall at the coverage cap (diagnosis)."""
-    per_q, near = [], []
+def select(Q, y, w, min_recall, max_coverage, keep, pool=30):
+    """Kept predicates [{"parts", "recall", "coverage", "lift"}] by lift: singles and ANDs of two from a pool of
+    high-recall single cuts (per quantity the cut with recall >= (1 + min_recall) / 2, so that an AND of two can
+    keep min_recall, and the lowest coverage); near copies (Jaccard >= 0.9) dropped. Also the best few by recall at
+    the coverage cap (diagnosis)."""
+    found, base = [], []
+    part_recall = (1 + min_recall) / 2
     for qi in range(Q.shape[1]):
-        best, best_near = None, None
+        best_pool = None
         for c in candidates(Q[:, qi]):
             for side in ("<", ">"):
                 m = holds(Q[:, qi], c, side)
                 rec, cov = recall_coverage(m, y, w)
-                if cov > max_coverage or rec <= 0:
+                if rec <= 0:
                     continue
-                lift = rec / max(cov, 1e-3)
-                if best_near is None or rec > best_near[3]:
-                    best_near = (qi, side, float(c), rec, cov, lift)
-                if rec >= min_recall and (best is None or lift > best[5]):
-                    best = (qi, side, float(c), rec, cov, lift)
-        if best:
-            per_q.append(best)
-        if best_near:
-            near.append(best_near)
-    per_q.sort(key=lambda p: -p[5])
-    kept, masks = [], []
-    for p in per_q:
-        m = holds(Q[:, p[0]], p[2], p[1])
-        if any((m & k).sum() / max((m | k).sum(), 1) >= 0.9 for k in masks):
+                p = {"parts": [(qi, side, float(c))], "recall": rec, "coverage": cov, "lift": rec / max(cov, 1e-3)}
+                if cov <= max_coverage:
+                    found.append(p)
+                if rec >= part_recall and (best_pool is None or cov < best_pool["coverage"]):
+                    best_pool = p
+        if best_pool:
+            base.append(best_pool)
+    base = sorted(base, key=lambda p: -p["lift"])[:pool]
+    masks = [mask_of(Q, p["parts"]) for p in base]
+    for a in range(len(base)):
+        for b in range(a + 1, len(base)):
+            m = masks[a] & masks[b]
+            rec, cov = recall_coverage(m, y, w)
+            if rec > 0 and cov <= max_coverage:
+                found.append({"parts": base[a]["parts"] + base[b]["parts"], "recall": rec, "coverage": cov,
+                              "lift": rec / max(cov, 1e-3)})
+    near = sorted(found, key=lambda p: -p["recall"])[:3]
+    ok = sorted([p for p in found if p["recall"] >= min_recall], key=lambda p: -p["lift"])
+    kept, km = [], []
+    for p in ok:
+        m = mask_of(Q, p["parts"])
+        if any((m & k).sum() / max((m | k).sum(), 1) >= 0.9 for k in km):
             continue
         kept.append(p)
-        masks.append(m)
+        km.append(m)
         if len(kept) >= keep:
             break
-    near.sort(key=lambda p: -p[3])
-    return kept, near[:3]
+    return kept, near
 
 
 def f1_stats(m, c):
@@ -240,9 +483,14 @@ def f1_stats(m, c):
     return (2 * prec * rec / max(prec + rec, 1e-9)), prec, rec
 
 
+def trivial_f1(c):
+    p = float(c.mean()) if len(c) else 0.0
+    return 2 * p / (1 + p) if p > 0 else 0.0
+
+
 def fit_concept(Qv, cv, Qt, ct, top=20):
     """The box approximation of one hidden concept (bool per row): the best single predicate and the best AND / OR
-    of two (by F1 on val), checked on test; and a depth-3 tree on every quantity (how much the boxes can recover)."""
+    of two (by F1 on val), checked on test against the trivial F1; and a depth-3 tree on every quantity."""
     singles = []
     for qi in range(Qv.shape[1]):
         for c in candidates(Qv[:, qi]):
@@ -278,14 +526,16 @@ def fit_concept(Qv, cv, Qt, ct, top=20):
         tree = f1_stats(clf.predict(np.nan_to_num(Qt, nan=-1e3)).astype(bool), ct)[0]
     except ImportError:
         pass
+    triv = trivial_f1(ct)
     return {"box_predicate": text, "parts": [{"quantity": QUANTITIES[p[1]], "side": p[2], "cut": p[3]} for p in parts],
             "op": op, "val_f1": best[0], "test_f1": f, "test_precision": pr, "test_recall": rc, "tree_f1": tree,
+            "trivial_f1": triv, "gain": f - triv, "tree_gain": (tree - triv) if tree is not None else None,
             "prevalence": float(ct.mean())}
 
 
 # ---------------------------------------------------------------- main (server)
 def main():
-    from src.exp_roadpp.former_errors import ap
+    from pathlib import Path
     from src.exp_roadpp.pred_invent import oof_ap
     parser = utils_pipe.get_parser()
     parser.add_argument("--lab_former", type=str, default="factor", choices=atom_former.ATTENTIONS)
@@ -295,12 +545,12 @@ def main():
     parser.add_argument("--former_dropout", type=float, default=0.1)
     parser.add_argument("--former_lr", type=float, default=5e-4)
     parser.add_argument("--bi_heads", type=str, default="", help="heads (default: every learned head with hits)")
-    parser.add_argument("--bi_min_hits", type=int, default=200, help="val hit rows a head needs")
+    parser.add_argument("--bi_min_hits", type=int, default=100, help="val hit rows a head needs")
     parser.add_argument("--bi_videos", type=int, default=600, help="val and test videos at most, each")
     parser.add_argument("--bi_hits", type=int, default=4000, help="hit rows per head and split at most (random)")
     parser.add_argument("--bi_negs", type=int, default=12000, help="non-hit rows per head and split at most")
     parser.add_argument("--bi_neg_chunk", type=int, default=8, help="non-hit rows sampled per head and frame chunk")
-    parser.add_argument("--bi_recall", type=float, default=0.9)
+    parser.add_argument("--bi_recall", type=float, default=0.7)
     parser.add_argument("--bi_coverage", type=float, default=0.3)
     parser.add_argument("--bi_keep", type=int, default=10)
     parser.add_argument("--bi_folds", type=int, default=4)
@@ -336,13 +586,14 @@ def main():
     atoms.update(utils_data.load_json(str(cfg["val_atom_file"]).replace("val_atoms_compressed", "test_atoms_compressed")))
     box_files = {"val": cfg["val_box_file"], "test": cfg.get("test_box_file") or
                  str(cfg["val_box_file"]).replace("val_boxes", "test_boxes")}
-    from pathlib import Path
     world_dir = Path(cfg.get("world_dir") or Path(args.dataset_path) / "meta" / "world")
     concepts = args.bi_concepts == "True" and world_dir.exists()
+    flow_dir = Path(cfg.get("ego_flow_cache_dir") or args.output_dir.parent / "ego_flow_cache" / ego_flow.VERSION)
     K = len(world_preds.NAMES)
     gen = torch.Generator(device="cpu").manual_seed(0)
     rng = np.random.default_rng(0)
     data = {}
+    flow_videos = 0
     for split, vids in splits.items():
         boxes = torch.load(box_files[split], map_location="cpu")
         rec = {i: defaultdict(list) for i in range(H)}
@@ -389,12 +640,18 @@ def main():
             w = np.r_[np.full(len(pos), n_hit / max(len(pos), 1)), np.full(len(neg), n_neg[i] / max(len(neg), 1))]
             data[(split, i)] = {**{k: v[sel] for k, v in d.items()}, "w": w,
                                 "Q": np.full((len(sel), len(QUANTITIES)), np.nan),
-                                "C": np.zeros((len(sel), K), bool)}
+                                "C": np.zeros((len(sel), K), bool), "type": np.full(len(sel), "other", dtype=object)}
             for r in range(len(sel)):
                 need[int(data[(split, i)]["vid"][r])].append((i, r))
         for vi, todo in tqdm(sorted(need.items()), desc=f"Box quantities ({split})"):
             video_id = vids[vi]
-            vb = VideoBoxes(boxes.get(video_id, {}))
+            flow = None
+            fc = ego_flow.load_cache(str(flow_dir), video_id) if flow_dir.exists() else None
+            if fc is not None and len(fc["frames"]):
+                ser = ego_flow.denoised_series({int(f): tuple(r) for f, r in zip(fc["frames"], fc["raw"])})
+                flow = {s: (ser[s][0], ser[s][2]) for s in ("yaw", "speed")}
+                flow_videos += 1
+            vb = VideoBoxes(boxes.get(video_id, {}), flow)
             ids = step05.video_agent_ids(atoms[video_id]) if video_id in atoms else {}
             uid_of = {n: uid for uid, n in ids.items()}
             wa = None
@@ -405,12 +662,16 @@ def main():
             for i, r in todo:
                 d = data[(split, i)]
                 t, n = int(d["t"][r]), int(d["n"][r])
-                d["Q"][r] = vb.quantities(uid_of.get(n), t)
+                uid = uid_of.get(n)
+                d["Q"][r] = vb.quantities(uid, t)
+                d["type"][r] = vb.row_type(uid)
                 if wa is not None:
                     d["C"][r] = wa[t, n, :K] | wa[t, n, K:]          # the agent's or (ego) the ego's concepts
         del boxes
+    print(f"[Box invent] ego flow cache: {flow_videos} videos ({flow_dir})")
 
     # selection on val, check on test
+    f3 = lambda x: "-" if x is None or x != x else f"{x:.3f}"
     out, md_heads, use = {}, [], defaultdict(list)
     spec = []
     for i in range(H):
@@ -421,30 +682,29 @@ def main():
             continue
         kept, near = select(v["Q"], v["y"], v["w"], args.bi_recall, args.bi_coverage, args.bi_keep)
         logit = np.log(np.clip(te["p"], 1e-6, 1 - 1e-6) / np.clip(1 - te["p"], 1e-6, 1))
-        vids_te = te["vid"]
-        uv = np.unique(vids_te)
+        uv = np.unique(te["vid"])
         fold_of = {u: k % args.bi_folds for k, u in enumerate(rng.permutation(uv))}
-        fid = np.array([fold_of[u] for u in vids_te])
+        fid = np.array([fold_of[u] for u in te["vid"]])
         folds = [(np.nonzero(fid != f)[0], np.nonzero(fid == f)[0]) for f in range(args.bi_folds)]
         base = oof_ap(logit[:, None], te["y"], te["w"], folds)
-        rows = []
-        cols = []
-        for qi, side, cut, r_v, c_v, lift in kept:
-            m = holds(te["Q"][:, qi], cut, side).astype(float)
+        rows, cols = [], []
+        name = names[cand[i]]
+        for p in kept:
+            m = mask_of(te["Q"], p["parts"]).astype(float)
             cols.append(m)
             r_t, c_t = recall_coverage(m > 0, te["y"], te["w"])
             gain = oof_ap(np.c_[logit, m], te["y"], te["w"], folds) - base
-            rows.append({"predicate": f"{QUANTITIES[qi]} {side} {cut:.3g}", "quantity": QUANTITIES[qi], "side": side,
-                         "cut": cut, "val_recall": r_v, "val_coverage": c_v, "lift": lift, "test_recall": r_t,
-                         "test_coverage": c_t, "ap_gain": gain})
-            use[QUANTITIES[qi]].append(names[cand[i]])
-            spec.append({"head": names[cand[i]], "quantity": QUANTITIES[qi], "side": side, "cut": cut})
+            rows.append({"predicate": text_of(p["parts"]), "parts": [list(x) for x in p["parts"]],
+                         "val_recall": p["recall"], "val_coverage": p["coverage"], "lift": p["lift"],
+                         "test_recall": r_t, "test_coverage": c_t, "ap_gain": gain})
+            for qi, _s, _c in p["parts"]:
+                use[QUANTITIES[qi]].append(name)
+            spec.append({"head": name, "parts": [{"quantity": QUANTITIES[qi], "side": s, "cut": c}
+                                                 for qi, s, c in p["parts"]]})
         all_gain = oof_ap(np.c_[logit, np.stack(cols, 1)], te["y"], te["w"], folds) - base if cols else 0.0
-        name = names[cand[i]]
-        out[name] = {"kept": rows, "near": [{"predicate": f"{QUANTITIES[q]} {s} {c:.3g}", "val_recall": r,
-                                             "val_coverage": cv} for q, s, c, r, cv, _l in near],
+        out[name] = {"kept": rows, "near": [{"predicate": text_of(n["parts"]), "val_recall": n["recall"],
+                                             "val_coverage": n["coverage"]} for n in near],
                      "base_ap": base, "all_gain": all_gain, "test_hits": int(te["y"].sum())}
-        f3 = lambda x: "-" if x is None or x != x else f"{x:.3f}"
         md_heads += ["", f"### {name}", "",
                      f"AtomFormer logit alone: out-of-fold AP {f3(base)}; + all kept predicates: {all_gain:+.3f}", ""]
         if rows:
@@ -457,12 +717,13 @@ def main():
                             + "; ".join(f"{n['predicate']} ({n['val_recall']:.2f} / {n['val_coverage']:.2f})"
                                         for n in out[name]["near"]))
         print(f"[Box invent] {name}: {len(rows)} predicates; AP gain of all {all_gain:+.3f} (base {f3(base)})")
-    # the concept teacher (SUMO): box predicates that approximate each hidden world concept, on the pooled rows
+
+    # the concept teacher (SUMO): per row type, box predicates that approximate each hidden world concept
     md_c, conc_out = [], {}
     if concepts:
         pooled = {}
         for split in ("val", "test"):
-            seen, Qs, Cs, ego = set(), [], [], []
+            seen, rows_by = set(), defaultdict(lambda: ([], []))
             for (sp, i), d in data.items():
                 if sp != split:
                     continue
@@ -471,39 +732,56 @@ def main():
                     if key in seen:
                         continue
                     seen.add(key)
-                    Qs.append(d["Q"][r]); Cs.append(d["C"][r]); ego.append(names[cand[i]].startswith("av:"))
-            pooled[split] = (np.array(Qs), np.array(Cs), np.array(ego))
-        (Qv, Cv, _ev), (Qt, Ct, _et) = pooled["val"], pooled["test"]
-        for k, cname in enumerate(world_preds.NAMES):
-            prev = Cv[:, k].mean() if len(Cv) else 0
-            if not 0.01 <= prev <= 0.99 or Ct[:, k].sum() < 20:
-                continue
-            res = fit_concept(Qv, Cv[:, k], Qt, Ct[:, k])
-            if res:
-                conc_out[cname] = res
-                spec.append({"concept": cname, **{k2: res[k2] for k2 in ("parts", "op", "test_f1")}})
-        f3 = lambda x: "-" if x is None or x != x else f"{x:.3f}"
+                    rows_by[d["type"][r]][0].append(d["Q"][r])
+                    rows_by[d["type"][r]][1].append(d["C"][r])
+            pooled[split] = {tp: (np.array(q), np.array(c)) for tp, (q, c) in rows_by.items()}
         md_c = ["", "## Concept teacher: box predicates for the hidden SUMO concepts", "",
-                f"Rows pooled over the heads (unique agent-frames: val {len(Qv)}, test {len(Qt)}). Best single box "
-                "predicate or AND / OR of two by F1 on val; test F1 / precision / recall; tree = a depth-3 tree on every "
-                "box quantity (how much of the concept the boxes hold).", "",
-                "| concept | prevalence | box predicate | test F1 | precision | recall | tree F1 |", "|---|---|---|---|---|---|---|"]
-        md_c += [f"| {c} | {r['prevalence']:.2f} | {r['box_predicate']} | {f3(r['test_f1'])} | {f3(r['test_precision'])} | "
-                 f"{f3(r['test_recall'])} | {f3(r['tree_f1'])} |"
-                 for c, r in sorted(conc_out.items(), key=lambda x: -x[1]["test_f1"])]
-    md = [f"# Predicate invention from boxes (run {args.run_id}; select on val, check on test)", "",
-          f"Kept: recall on hit rows >= {args.bi_recall}, coverage of non-hit rows <= {args.bi_coverage}; one cut per "
-          f"quantity, near copies dropped, <= {args.bi_keep} per head by lift. AP gain = out-of-fold AP of a logistic "
-          "regression on the AtomFormer's logit plus the predicate(s) minus the logit alone (test rows).", "",
+                "Per row type (ego rows: the ego's concepts; vehicle / pedestrian rows: the agent's). Best single box "
+                "predicate or AND / OR of two by F1 on val; test F1 vs the trivial F1 (always true); tree = a depth-3 "
+                "tree on every box quantity (how much of the concept the boxes hold). Sorted by the gain over trivial.", ""]
+        for tp in ("ego", "veh", "ped"):
+            if tp not in pooled["val"] or tp not in pooled["test"]:
+                continue
+            (Qv, Cv), (Qt, Ct) = pooled["val"][tp], pooled["test"][tp]
+            if len(Qv) < 200 or len(Qt) < 200:
+                continue
+            res_tp = {}
+            for k, cname in enumerate(world_preds.NAMES):
+                prev = Cv[:, k].mean()
+                if not 0.01 <= prev <= 0.99 or Ct[:, k].sum() < 20:
+                    continue
+                res = fit_concept(Qv, Cv[:, k], Qt, Ct[:, k])
+                if res:
+                    res_tp[cname] = res
+                    spec.append({"concept": cname, "row_type": tp, **{k2: res[k2] for k2 in ("parts", "op", "test_f1",
+                                                                                           "gain")}})
+            conc_out[tp] = res_tp
+            md_c += [f"### {tp} rows (val {len(Qv)}, test {len(Qt)})", "",
+                     "| concept | prevalence | box predicate | test F1 | trivial F1 | gain | precision | recall | "
+                     "tree F1 (gain) |", "|---|---|---|---|---|---|---|---|---|"]
+            md_c += [f"| {c} | {r['prevalence']:.2f} | {r['box_predicate']} | {f3(r['test_f1'])} | "
+                     f"{f3(r['trivial_f1'])} | {r['gain']:+.3f} | {f3(r['test_precision'])} | {f3(r['test_recall'])} | "
+                     f"{f3(r['tree_f1'])} ({r['tree_gain']:+.3f}) |" if r["tree_gain"] is not None else
+                     f"| {c} | {r['prevalence']:.2f} | {r['box_predicate']} | {f3(r['test_f1'])} | "
+                     f"{f3(r['trivial_f1'])} | {r['gain']:+.3f} | {f3(r['test_precision'])} | {f3(r['test_recall'])} | - |"
+                     for c, r in sorted(res_tp.items(), key=lambda x: -x[1]["gain"])]
+            md_c.append("")
+    md = [f"# Predicate invention from boxes {VERSION} (run {args.run_id}; select on val, check on test)", "",
+          f"Kept: recall on hit rows >= {args.bi_recall}, coverage of non-hit rows <= {args.bi_coverage}; singles and "
+          f"ANDs of two, near copies dropped, <= {args.bi_keep} per head by lift. AP gain = out-of-fold AP of a "
+          "logistic regression on the AtomFormer's logit plus the predicate(s) minus the logit alone (test rows). "
+          f"Ego flow cache found for {flow_videos} videos.", "",
           f"{sum(1 for o in out.values() if o['kept'])} / {len(out)} heads with predicates; mean AP gain of all kept: "
           f"{np.mean([o['all_gain'] for o in out.values()]) if out else 0:+.3f}", "",
           "## Quantities used by several heads", "", "| quantity | heads |", "|---|---|"]
-    md += [f"| {q} | {len(hs)}: {', '.join(hs)} |" for q, hs in sorted(use.items(), key=lambda x: -len(x[1]))]
+    md += [f"| {q} | {len(hs)}: {', '.join(sorted(set(hs)))} |"
+           for q, hs in sorted(use.items(), key=lambda x: -len(set(x[1])))]
     md += md_c + ["", "## Per head"] + md_heads
     rep = config.sync_dir(args, "box_invent")
     utils_data.save_json({"args": {k: getattr(args, k) for k in ("bi_recall", "bi_coverage", "bi_keep")},
-                          "quantities": QUANTITIES, "heads": out, "concepts": conc_out}, rep / "box_invent.json")
-    utils_data.save_json({"version": "b1", "quantities": QUANTITIES, "predicates": spec}, rep / "predicates.json")
+                          "version": VERSION, "quantities": QUANTITIES, "heads": out, "concepts": conc_out},
+                         rep / "box_invent.json")
+    utils_data.save_json({"version": VERSION, "quantities": QUANTITIES, "predicates": spec}, rep / "predicates.json")
     (rep / "box_invent.md").write_text("\n".join(md) + "\n")
     print("\n".join(md[:12 + len(use)] + md_c))
     print(f"[Box invent] {rep}/box_invent.md / .json / predicates.json")

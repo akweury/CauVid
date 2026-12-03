@@ -213,3 +213,6 @@ screen -dmS calsparse bash -c "bash scripts/calib_sparse.sh 2 3 4; exec bash"
 
 # Predicate invention from boxes (2026-12-03): observable raw material only (boxes, classes, relations); per head high-recall predicates (val) checked on test; concept teacher: box predicates fitted to the hidden SUMO world concepts
 screen -dmS boxinv bash -c "./run_roadpp_docker.sh --gpu 3 --box_invent -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor 2>&1 | tee logs/box_invent.log; exec bash"
+
+# Box predicate invention v2 (2026-12-03): + ego motion (TL boxes, scene looming, flow), compensated motion, own lead + queue, gestalt groups; concepts per row type vs trivial F1; head predicates recall >= 0.7, ANDs of two
+screen -dmS boxinv2 bash -c "./run_roadpp_docker.sh --gpu 3 --box_invent -- --exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100 --lab_former factor --bi_videos 300 2>&1 | tee logs/box_invent2.log; exec bash"
