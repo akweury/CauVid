@@ -219,10 +219,10 @@ def main():
         examples[c] = []
         for r in picks:
             case = out / "cases" / c.replace(" ", "_").replace("/", "") / f"{r['vid']}_{r['onset']}"
-            n = len(sumo_render._video(dataset, r["vid"])[2])
+            annotated = set(sumo_render._video(dataset, r["vid"])[1]["frames"])     # gt frames (fewer than world)
             for k, s in enumerate(TIMES):
                 f = r["onset"] + int(s * 10)
-                if 1 <= f <= n:
+                if str(f) in annotated and 1 <= f:
                     x = r["ctx"]
                     title = (f"{c}\nAV-Brake {'onset' if s == 0 else f'{s:+d} s'} | {x['dist_m']} m to stop line, "
                              f"turn {x['turn']}, v {x['speed_1s_before']:.1f} m/s, lead gap {x['leader_gap_m']}")
