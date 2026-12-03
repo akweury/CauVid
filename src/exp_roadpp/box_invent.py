@@ -54,9 +54,8 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from src.exp_roadpp import config, rtpt_utils, rule_lab, step05, utils_data, utils_pipe
-from src.exp_roadpp import ego_flow, world_preds
-from src.exp_roadpp.baselines import atom_former
+# The project modules are imported in main(): step05 imports `box_preds`, which imports this module's grammar, so a
+# top-level import of step05 / rule_lab here would be circular.
 
 VERSION = "b2"
 FPS = 10
@@ -536,6 +535,8 @@ def fit_concept(Qv, cv, Qt, ct, top=20):
 # ---------------------------------------------------------------- main (server)
 def main():
     from pathlib import Path
+    from src.exp_roadpp import config, ego_flow, rtpt_utils, rule_lab, step05, utils_data, utils_pipe, world_preds
+    from src.exp_roadpp.baselines import atom_former
     from src.exp_roadpp.pred_invent import oof_ap
     parser = utils_pipe.get_parser()
     parser.add_argument("--lab_former", type=str, default="factor", choices=atom_former.ATTENTIONS)
