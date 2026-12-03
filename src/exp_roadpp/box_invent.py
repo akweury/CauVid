@@ -536,7 +536,7 @@ def fit_concept(Qv, cv, Qt, ct, top=20):
 def main():
     global QUANTITIES
     from pathlib import Path
-    from src.exp_roadpp import box_oracle
+    from src.exp_roadpp import box_depth, box_oracle
     from src.exp_roadpp import config, ego_flow, rtpt_utils, rule_lab, step05, utils_data, utils_pipe, world_preds
     from src.exp_roadpp.baselines import atom_former
     from src.exp_roadpp.pred_invent import oof_ap
@@ -561,10 +561,17 @@ def main():
                         help="SUMO: fit box predicates to the hidden world concepts (world_preds) as a teacher")
     parser.add_argument("--bi_oracle", type=str, default="",
                         help="SUMO: oracle perception families added to the grammar (box_oracle: depth, lane, stop, all)")
+    parser.add_argument("--bi_depth", type=str, default="",
+                        help="depth sources added to the grammar (box_depth: geo, size (observable), oracle (truth))")
+    parser.add_argument("--bi_ped_concepts", type=str, default="False",
+                        help="SUMO: also teach the ego's pedestrian concepts (box_depth.PED_CONCEPTS)")
     args = utils_pipe.parse_args(parser)
     oracle = box_oracle.parse(args.bi_oracle)
-    QUANTITIES = QUANTITIES + box_oracle.names(oracle)
-    otag = ("_o" + "-".join(oracle)) if oracle else ""
+    depth = box_depth.parse(args.bi_depth)
+    QUANTITIES = QUANTITIES + box_oracle.names(oracle) + box_depth.names(depth)
+    ped_c = args.bi_ped_concepts == "True"
+    otag = (("_o" + "-".join(oracle)) if oracle else "") + (("_z" + "-".join(depth)) if depth else "") \
+        + ("_pc" if ped_c else "")
     args = config.machine_setup(args)
     args.run_dir = args.output_dir / "runs" / args.run_id
     cfg = step05.get_cfg(config.get_step_05_input(args))
@@ -596,10 +603,11 @@ def main():
                  str(cfg["val_box_file"]).replace("val_boxes", "test_boxes")}
     world_dir = Path(cfg.get("world_dir") or Path(args.dataset_path) / "meta" / "world")
     concepts = args.bi_concepts == "True" and world_dir.exists()
-    if oracle and not world_dir.exists():
-        raise FileNotFoundError(f"--bi_oracle: no world states at {world_dir} (a SUMO dataset)")
+    if (oracle or "oracle" in depth or ped_c) and not world_dir.exists():
+        raise FileNotFoundError(f"--bi_oracle / --bi_depth oracle / --bi_ped_concepts: no world states at {world_dir}")
     flow_dir = Path(cfg.get("ego_flow_cache_dir") or args.output_dir.parent / "ego_flow_cache" / ego_flow.VERSION)
     K = len(world_preds.NAMES)
+    CNAMES = list(world_preds.NAMES) + (list(box_depth.PED_CONCEPTS) if ped_c else [])
     gen = torch.Generator(device="cpu").manual_seed(0)
     rng = np.random.default_rng(0)
     data = {}
@@ -652,7 +660,7 @@ def main():
             w = np.r_[np.full(len(pos), n_hit / max(len(pos), 1)), np.full(len(neg), n_neg[i] / max(len(neg), 1))]
             data[(split, i)] = {**{k: v[sel] for k, v in d.items()}, "w": w,
                                 "Q": np.full((len(sel), len(QUANTITIES)), np.nan),
-                                "C": np.zeros((len(sel), K), bool), "type": np.full(len(sel), "other", dtype=object)}
+                                "C": np.zeros((len(sel), len(CNAMES)), bool), "type": np.full(len(sel), "other", dtype=object)}
             for r in range(len(sel)):
                 need[int(data[(split, i)]["vid"][r])].append((i, r))
         for _k in range(len(vids) - len(need)):          # videos without rows: their quantity pass is done
@@ -667,8 +675,14 @@ def main():
                 flow = {s: (ser[s][0], ser[s][2]) for s in ("yaw", "speed")}
                 flow_videos += 1
             vb = VideoBoxes(boxes.get(video_id, {}), flow)
-            vo = (box_oracle.VideoOracle(box_oracle.load_world(world_dir, video_id), vb, video_id, oracle)
-                  if oracle else None)
+            wframes = (box_oracle.load_world(world_dir, video_id)
+                       if oracle or "oracle" in depth or (ped_c and concepts) else None)
+            vo = box_oracle.VideoOracle(wframes, vb, video_id, oracle) if oracle else None
+            vd = box_depth.VideoDepth(vb, depth, wframes, video_id) if depth else None
+            pc = None
+            if ped_c and concepts:
+                T_pc = 1 + max(int(data[(split, i)]["t"][r]) for i, r in todo)
+                pc = box_depth.ped_concepts(wframes, T_pc).numpy()
             ids = step05.video_agent_ids(atoms[video_id]) if video_id in atoms else {}
             uid_of = {n: uid for uid, n in ids.items()}
             wa = None
@@ -680,10 +694,13 @@ def main():
                 d = data[(split, i)]
                 t, n = int(d["t"][r]), int(d["n"][r])
                 uid = uid_of.get(n)
-                d["Q"][r] = vb.quantities(uid, t) + (vo.quantities(uid, t) if vo else [])
+                d["Q"][r] = (vb.quantities(uid, t) + (vo.quantities(uid, t) if vo else [])
+                             + (vd.quantities(uid, t) if vd else []))
                 d["type"][r] = vb.row_type(uid)
                 if wa is not None:
-                    d["C"][r] = wa[t, n, :K] | wa[t, n, K:]          # the agent's or (ego) the ego's concepts
+                    d["C"][r][:K] = wa[t, n, :K] | wa[t, n, K:]      # the agent's or (ego) the ego's concepts
+                    if pc is not None and uid is None:
+                        d["C"][r][K:] = pc[t]
         del boxes
     print(f"[Box invent] ego flow cache: {flow_videos} videos ({flow_dir})")
 
@@ -763,7 +780,7 @@ def main():
             if len(Qv) < 200 or len(Qt) < 200:
                 continue
             res_tp = {}
-            for k, cname in enumerate(world_preds.NAMES):
+            for k, cname in enumerate(CNAMES):
                 prev = Cv[:, k].mean()
                 if not 0.01 <= prev <= 0.99 or Ct[:, k].sum() < 20:
                     continue
@@ -784,7 +801,8 @@ def main():
                      for c, r in sorted(res_tp.items(), key=lambda x: -x[1]["gain"])]
             md_c.append("")
     md = [f"# Predicate invention from boxes {VERSION}{otag} (run {args.run_id}; select on val, check on test)", "",
-          f"Oracle perception families (box_oracle, SUMO truth): {', '.join(oracle) or 'none'}", "",
+          f"Oracle perception families (box_oracle, SUMO truth): {', '.join(oracle) or 'none'}; depth sources "
+          f"(box_depth): {', '.join(depth) or 'none'}; pedestrian concepts: {ped_c}", "",
           f"Kept: recall on hit rows >= {args.bi_recall}, coverage of non-hit rows <= {args.bi_coverage}; singles and "
           f"ANDs of two, near copies dropped, <= {args.bi_keep} per head by lift. AP gain = out-of-fold AP of a "
           "logistic regression on the AtomFormer's logit plus the predicate(s) minus the logit alone (test rows). "
@@ -797,10 +815,11 @@ def main():
     md += md_c + ["", "## Per head"] + md_heads
     rep = config.sync_dir(args, "box_invent" + otag)
     utils_data.save_json({"args": {k: getattr(args, k) for k in ("bi_recall", "bi_coverage", "bi_keep")},
-                          "version": VERSION, "oracle": oracle, "quantities": QUANTITIES, "heads": out,
+                          "version": VERSION, "oracle": oracle, "depth": depth, "quantities": QUANTITIES, "heads": out,
                           "concepts": conc_out},
                          rep / "box_invent.json")
-    utils_data.save_json({"version": VERSION, "oracle": oracle, "quantities": QUANTITIES, "predicates": spec},
+    utils_data.save_json({"version": VERSION, "oracle": oracle, "depth": depth, "quantities": QUANTITIES,
+                          "predicates": spec},
                          rep / "predicates.json")
     (rep / "box_invent.md").write_text("\n".join(md) + "\n")
     print("\n".join(md[:12 + len(use)] + md_c))

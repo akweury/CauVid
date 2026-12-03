@@ -785,6 +785,7 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
               + ", ".join(f"{a} {world_on[i] / max(num_rows, 1):.3f}" for i, a in
                           enumerate([_atom_name(sig) for sig in agent_world.vocabulary()]) if world_on[i] > 0))
     if box_spec is not None:
+        print(f"[Box preds]\t tag {agent_boxp.tag(box_spec)}")
         print(f"[Box preds]\t {name}: share of visible agents (rows) holding each box predicate: "
               + ", ".join(f"{a} {boxp_on[i] / max(num_rows, 1):.3f}" for i, a in
                           enumerate([_atom_name(sig) for sig in agent_boxp.vocabulary(box_spec)])))

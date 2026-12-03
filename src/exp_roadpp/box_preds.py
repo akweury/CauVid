@@ -12,7 +12,7 @@ import json
 
 import torch
 
-from src.exp_roadpp import box_invent, box_oracle
+from src.exp_roadpp import box_depth, box_invent, box_oracle
 
 TYPES = ("ego",)             # the vehicle / pedestrian concepts barely beat the trivial F1 (quick run 2026-12-03)
 MIN_GAIN = 0.1
@@ -23,11 +23,12 @@ def load(path, world_dir=None):
     A spec with oracle families (box_invent --bi_oracle, `box_oracle`) reads the SUMO world states of world_dir."""
     spec = json.loads(open(path).read())
     oracle = list(spec.get("oracle") or [])
-    quantities = box_invent.QUANTITIES + box_oracle.names(oracle)
+    depth = list(spec.get("depth") or [])
+    quantities = box_invent.QUANTITIES + box_oracle.names(oracle) + box_depth.names(depth)
     if spec.get("quantities") != quantities:
         raise ValueError(f"{path}: made with another box_invent grammar ({spec.get('version')}); rerun box_invent")
-    if oracle and not world_dir:
-        raise ValueError(f"{path}: oracle families {oracle} need the SUMO world states (world_dir)")
+    if (oracle or "oracle" in depth) and not world_dir:
+        raise ValueError(f"{path}: oracle families {oracle} / depth {depth} need the SUMO world states (world_dir)")
     preds = []
     for p in spec["predicates"]:
         if "concept" not in p or p.get("row_type") not in TYPES or p.get("gain", 0) < MIN_GAIN:
@@ -38,13 +39,14 @@ def load(path, world_dir=None):
     preds.sort(key=lambda p: p["name"])
     if not preds:
         raise ValueError(f"{path}: no concept predicate of the types {TYPES} with gain >= {MIN_GAIN}")
-    return {"version": box_invent.VERSION, "path": str(path), "preds": preds, "oracle": oracle,
-            "world_dir": str(world_dir) if oracle else None}
+    return {"version": box_invent.VERSION, "path": str(path), "preds": preds, "oracle": oracle, "depth": depth,
+            "world_dir": str(world_dir) if oracle or "oracle" in depth else None}
 
 
 def tag(spec):
     """File tag: the version and a short hash of the kept predicates (other predicates, other data)."""
-    key = json.dumps([[p["name"], p["op"], p["parts"]] for p in spec["preds"]] + list(spec.get("oracle") or []))
+    key = json.dumps([[p["name"], p["op"], p["parts"]] for p in spec["preds"]] + list(spec.get("oracle") or [])
+                     + [f"z{d}" for d in spec.get("depth") or []])
     return f"_bp{spec['version']}{hashlib.md5(key.encode()).hexdigest()[:6]}"
 
 
@@ -72,11 +74,14 @@ def box_atoms(spec, tubes, agent_ids, T, N, video_id=None):
     of `step05.video_agent_ids` (None: the ego); video_id: needed by a spec with oracle families."""
     out = torch.zeros((T, N, num_atoms(spec)), dtype=torch.bool)
     vb = box_invent.VideoBoxes(tubes or {})
-    vo = None
-    if spec.get("oracle"):
+    vo = vd = None
+    oracle, depth = spec.get("oracle") or [], spec.get("depth") or []
+    if oracle or depth:
         if video_id is None:
-            raise ValueError("box_atoms: an oracle spec needs the video id")
-        vo = box_oracle.VideoOracle(box_oracle.load_world(spec["world_dir"], video_id), vb, video_id, spec["oracle"])
+            raise ValueError("box_atoms: an oracle / depth spec needs the video id")
+        frames = box_oracle.load_world(spec["world_dir"], video_id) if spec.get("world_dir") else None
+        vo = box_oracle.VideoOracle(frames, vb, video_id, oracle) if oracle else None
+        vd = box_depth.VideoDepth(vb, depth, frames, video_id) if depth else None
     by_type = {}
     for k, p in enumerate(spec["preds"]):
         by_type.setdefault(p["row_type"], []).append((k, p))
@@ -90,7 +95,8 @@ def box_atoms(spec, tubes, agent_ids, T, N, video_id=None):
         frames = range(T) if uid is None else [int(f) for f in vb.tubes[uid][1] if 0 <= f < T] \
             if uid in vb.tubes else []
         for t in frames:
-            q = vb.quantities(uid, t) + (vo.quantities(uid, t) if vo else [])
+            q = (vb.quantities(uid, t) + (vo.quantities(uid, t) if vo else [])
+                 + (vd.quantities(uid, t) if vd else []))
             for k, p in preds:
                 if holds(q, p):
                     out[t, n, k] = True

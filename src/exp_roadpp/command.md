@@ -269,3 +269,8 @@ screen -dmS bporacle bash -c "bash scripts/bp_oracle.sh v8 6 7; exec bash"
 L0 complexity check on gallus (plain box grammar on L0 vs v8):
 screen -dmS bpl0 bash -c "bash scripts/bp_oracle.sh l0 0; exec bash"
 Summaries: sumo_maps_v8/sync/<time>_bp_oracle/summary.md, sumo_ped_l0/sync/<time>_bp_oracle_l0/summary.md
+
+## l0_depth (2026-12-03): L0 depth ladder (geo / size observable Z, oracle upper bound) + pedestrian concepts
+gallus (L0 atoms there):
+screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 0 1; exec bash"
+Summary: sumo_ped_l0/sync/<time>_l0_depth/summary.md (./sync_results.sh -e sumo_ped_l0)
