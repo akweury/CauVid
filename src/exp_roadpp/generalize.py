@@ -24,6 +24,9 @@ it keeps precision >= p_ref - eps) is dropped first; 3. a substitute must be a s
 same rows in the context (Jaccard >= --gen_jaccard), else it is another condition and stays out; eps 0.1 -> 0.05;
 after the deduplication a generalized rule whose val onsets are >= 90% flagged by a more general one (at least as many
 onsets, precision >= its own - eps) is dropped (`drop_subsumed`).
+v3 (2026-12-04, v2 kept narrow val-optimistic rules and widened on few onsets): every change (drop, sibling or
+substitute merge, age range = the union of BIC segments chosen, subsumption) is kept only if the rule's `score`
+(Wilson lower bound over its onsets) does not fall; eps only labels the siblings / substitutes.
 The generalized rules (a conjunction of disjunctions) are deduplicated, selected again by the sparse greedy cover
 (`sparse_rules.greedy_cover`, the same settings) and evaluated on test next to the original sparse rules.
 
@@ -176,25 +179,6 @@ def ranges_of(units):
     return out
 
 
-def time_units(hits, rows, onsets_of, p_ref, base, eps, min_onsets):
-    """Segments and empty bins in bin order with their stats and state. onsets_of(a, b): onsets of bins a..b."""
-    units = []
-    segs = segment(hits, rows)
-    covered = {b for a, z in segs for b in range(a, z + 1)}
-    for b in range(len(rows)):
-        if b not in covered and rows[b] == 0:
-            units.append({"bins": (b, b), "rows": 0, "hits": 0, "precision": float("nan"), "onsets": 0,
-                          "state": "empty"})
-    for a, z in segs:
-        h, r = sum(hits[a:z + 1]), sum(rows[a:z + 1])
-        s = {"bins": (a, z), "rows": r, "hits": h, "precision": h / r, "onsets": onsets_of(a, z)}
-        s["state"] = status(s, p_ref, base, eps, min_onsets, test_below=False)
-        s["state"] = "out" if s["state"] == "base" else s["state"]
-        units.append(s)
-    units.sort(key=lambda u: u["bins"][0])
-    return units
-
-
 # ---------------------------------------------------------------- generalization of one rule (numpy columns)
 class Columns:
     """Literal columns of one head's rows: col(text) -> bool array or None (not in the vocabulary)."""
@@ -232,22 +216,47 @@ def jaccard(a, b):
     return int((a & b).sum()) / u if u else 0.0
 
 
+def score(s):
+    """v3 (2026-12-04): the Wilson lower bound of a rule's precision over its independent episodes, `onsets` hits
+    of onsets / precision firings (the episode count of `step05_mine.shrunk_confidence`; the rows of one onset are
+    not independent). Every change of a rule (drop, merge, widen, subsume) is kept only if it does not lower this:
+    a narrow rule's val precision of 1.00 on 23 onsets (bound ~0.86) loses to 0.957 on 108 (bound ~0.91), a widening
+    that adds 13 onsets at a lower precision loses."""
+    if not s["rows"] or not s["onsets"] or not s["precision"] > 0:
+        return 0.0
+    return float(sparse_rules.wilson_lb(s["onsets"], s["onsets"] / s["precision"]))
+
+
+def choose_segments(n_seg, union):
+    """The non-empty subset of range(n_seg) whose union(subset) -> stats scores best (ties: more onsets)."""
+    best, best_key = (), None
+    for m in range(1, 2 ** n_seg):
+        idx = tuple(k for k in range(n_seg) if m >> k & 1)
+        st = union(idx)
+        key = (score(st), st["onsets"])
+        if best_key is None or key > best_key:
+            best, best_key = idx, key
+    return best
+
+
 def generalize_rule(text, C, subs, eps, min_onsets, min_jaccard=0.5):
     """(groups [[literal texts]], report) of one rule (module doc): first the literals the rule does not need are
-    dropped (the rule without one keeps precision >= p_ref - eps), then the others widened in turn."""
+    dropped, then the others widened in turn; every step kept only if the rule's `score` does not fall (v3). The
+    states same / below / base / undet. (eps) only describe the siblings and substitutes."""
     y, ev = C.data["y"].astype(bool), C.data["ev"]
     lits = text.split(" & ")
     groups = [[t] for t in lits]
-    p_ref = stats(C.rule(groups), y, ev)["precision"]
-    rep = {"rule": text, "val": stats(C.rule(groups), y, ev), "literals": [], "dropped": []}
+    st0 = stats(C.rule(groups), y, ev)
+    p_ref = st0["precision"]
+    rep = {"rule": text, "val": st0, "val_score": score(st0), "literals": [], "dropped": []}
     live = lambda skip=None: [g for k, g in enumerate(groups) if g is not None and k != skip]
     for i in sorted(range(len(lits)), key=lambda i: parse(lits[i]) is not None):   # non-family literals first
         if len(live()) < 2:
             break
         s = stats(C.rule(live(i)), y, ev)
-        if s["precision"] >= p_ref - eps:
+        if score(s) >= score(stats(C.rule(live()), y, ev)):
             groups[i] = None
-            rep["dropped"].append({"literal": lits[i], "without": s})
+            rep["dropped"].append({"literal": lits[i], "without": s, "score": score(s)})
     order = sorted([i for i in range(len(lits)) if groups[i] is not None],
                    key=lambda i: parse(lits[i]) is None)                      # family / age literals first
     for i in order:
@@ -257,6 +266,7 @@ def generalize_rule(text, C, subs, eps, min_onsets, min_jaccard=0.5):
         lr = {"literal": t, "context": base}
         p = parse(t)
         members = [(p["cls"], p["label"])] if p else []
+        in_ctx = lambda texts: stats(ctx & C.group(texts), y, ev)
         if p and not p["neg"]:
             sib = []
             for c, l in siblings(p):
@@ -266,8 +276,16 @@ def generalize_rule(text, C, subs, eps, min_onsets, min_jaccard=0.5):
                 s = stats(ctx & col, y, ev)
                 s.update(literal=compose(p, c, l), state=status(s, p_ref, base["precision"], eps, min_onsets))
                 sib.append(s)
-                if s["state"] == "same":
+            for s in sorted(sib, key=lambda s: -(s["precision"] if s["rows"] else -1)):
+                if s["onsets"] < min_onsets:
+                    continue
+                cur = in_ctx([compose(p, c, l) for c, l in members])
+                c, l = parse(s["literal"])["cls"], parse(s["literal"])["label"]
+                trial = in_ctx([compose(p, a, b) for a, b in members + [(c, l)]])
+                s["merge_score"] = score(trial)
+                if score(trial) >= score(cur):
                     members.append((c, l))
+                    s["merged"] = True
             if sib:
                 lr["family"] = {"siblings": sib, "relation": relation([s["state"] for s in sib])}
         timed = p and not p["neg"] and any(C.col(compose(p, c, l, (0, 0))) is not None for c, l in members)
@@ -275,26 +293,32 @@ def generalize_rule(text, C, subs, eps, min_onsets, min_jaccard=0.5):
             masks = [ctx & C.group([compose(p, c, l, (b, b)) for c, l in members]) for b in range(NB)]
             hits = [int(y[m].sum()) for m in masks]
             rows = [int(m.sum()) for m in masks]
-
-            def onsets_of(a, z):
-                m = np.any(masks[a:z + 1], axis=0)
-                e = ev[m]
-                return int(len(np.unique(e[e >= 0])))
-            bins = [{"bin": duration.range_name(b, b), "rows": rows[b], "precision": hits[b] / rows[b] if rows[b]
-                     else float("nan"), "onsets": onsets_of(b, b)} for b in range(NB)]
-            units = time_units(hits, rows, onsets_of, p_ref, base["precision"], eps, min_onsets)
+            bins = [{"bin": duration.range_name(b, b), **stats(masks[b], y, ev)} for b in range(NB)]
+            segs = segment(hits, rows)
+            seg_mask = lambda idx: np.any([masks[b] for k in idx for b in range(segs[k][0], segs[k][1] + 1)], axis=0)
+            chosen = choose_segments(len(segs), lambda idx: stats(seg_mask(idx), y, ev)) if segs else ()
+            units = []
+            covered = {b for a, z in segs for b in range(a, z + 1)}
+            for b in range(NB):
+                if b not in covered:
+                    units.append({"bins": (b, b), **stats(masks[b], y, ev), "state": "empty"})
+            for k, (a, z) in enumerate(segs):
+                st = stats(seg_mask((k,)), y, ev)
+                units.append({"bins": (a, z), **st, "score": score(st), "state": "same" if k in chosen else "out"})
+            units.sort(key=lambda u: u["bins"][0])
             rngs = ranges_of([(u["bins"][0], u["bins"][1], u["state"]) for u in units])
             lr["time"] = {"bins": bins, "segments": units, "ranges": [duration.range_name(a, b) if (a, b) != WHOLE
-                                                                      else "any age" for a, b in rngs]}
+                                                                      else "any age" for a, b in rngs],
+                          "score": score(stats(seg_mask(chosen), y, ev)) if chosen else 0.0}
             new = [compose(p, c, l, r) for c, l in members for r in rngs] if rngs else []
             new = [x for x in new if C.col(x) is not None]
             groups[i] = new or [compose(p, c, l) for c, l in members if C.col(compose(p, c, l)) is not None]
         elif p and members[1:]:
             groups[i] = [compose(p, c, l) for c, l in members if C.col(compose(p, c, l)) is not None]
         else:
-            # Substitutes: synonyms only (2026-12-04 v2): the same scope, about the same rows in the context
-            # (Jaccard >= min_jaccard) and about the same precision; an equally precise literal on other rows is
-            # another condition, not a synonym (`Car:Brake(other)` for `av:speed_medium`), and stays out.
+            # Substitutes: synonyms only (v2): the same scope and about the same rows in the context (Jaccard >=
+            # min_jaccard); an equally precise literal on other rows is another condition (`Car:Brake(other)` for
+            # `av:speed_medium`) and stays out. v3: merged only if the rule's score does not fall.
             others = frozenset(lits[:i] + lits[i + 1:])
             cand = sorted({s for body in subs for s in body - others if body - {s} == others and s != t})[:12]
             sub = []
@@ -306,12 +330,20 @@ def generalize_rule(text, C, subs, eps, min_onsets, min_jaccard=0.5):
                 s = stats(ctx & col, y, ev)
                 j = jaccard(own_rows, ctx & col)
                 st = status(s, p_ref, base["precision"], eps, min_onsets)
-                if st == "same" and (scope_of(s_t) != scope_of(t) or j < min_jaccard):
-                    st = "other rows" if j < min_jaccard else "other scope"
+                if scope_of(s_t) != scope_of(t):
+                    st = "other scope"
+                elif j < min_jaccard:
+                    st = "other rows"
                 s.update(literal=s_t, state=st, jaccard=j)
                 sub.append(s)
-                if st == "same":
-                    groups[i].append(s_t)
+            for s in sorted(sub, key=lambda s: -s["precision"] if s["rows"] else 1):
+                if s["state"] in ("other scope", "other rows") or s["onsets"] < min_onsets:
+                    continue
+                trial = in_ctx(groups[i] + [s["literal"]])
+                s["merge_score"] = score(trial)
+                if score(trial) >= score(in_ctx(groups[i])):
+                    groups[i].append(s["literal"])
+                    s["merged"] = True
             if sub:
                 lr["substitutes"] = sub
         lr["group"] = list(groups[i])
@@ -319,25 +351,26 @@ def generalize_rule(text, C, subs, eps, min_onsets, min_jaccard=0.5):
     groups = live()
     rep["generalized"] = " & ".join("(" + " | ".join(g) + ")" if len(g) > 1 else g[0] for g in groups)
     rep["val_generalized"] = stats(C.rule(groups), y, ev)
+    rep["val_generalized_score"] = score(rep["val_generalized"])
     return groups, rep
 
 
 def drop_subsumed(gl, C, eps, share=0.9):
-    """The generalized rules but those subsumed by another one (2026-12-04 v2): rule A goes if >= share of its val
-    onsets are flagged by a rule B with at least as many onsets and precision >= A's - eps (ties: fewer literals
-    stay). Returns (kept, [(A text, B text)])."""
+    """The generalized rules but those subsumed by another one (2026-12-04 v2; v3: by `score`): rule A goes if
+    >= share of its val onsets are flagged by a rule B with at least as many onsets and a score >= A's (ties: fewer
+    literals stay). Returns (kept, [(A text, B text)])."""
     y, ev = C.data["y"].astype(bool), C.data["ev"]
     info = []
     for g in gl:
         m = C.rule(g["groups"])
         e = ev[m]
-        info.append((set(np.unique(e[e >= 0]).tolist()), stats(m, y, ev)["precision"], len(g["groups"])))
+        info.append((set(np.unique(e[e >= 0]).tolist()), score(stats(m, y, ev)), len(g["groups"])))
     gone, pairs = set(), []
     for a, (oa, pa, la) in enumerate(info):
         for b, (ob, pb, lb) in enumerate(info):
             if a == b or b in gone or not oa:
                 continue
-            if len(oa & ob) >= share * len(oa) and len(ob) >= len(oa) and pb >= pa - eps and \
+            if len(oa & ob) >= share * len(oa) and len(ob) >= len(oa) and pb >= pa and \
                     (len(ob) > len(oa) or lb < la or (lb == la and b < a)):
                 gone.add(a)
                 pairs.append((gl[a]["text"], gl[b]["text"]))
@@ -505,6 +538,8 @@ def main():
           f"{args.gen_min_onsets} onsets; the age profile over the bins {', '.join(duration.range_name(b, b) for b in range(NB))} "
           "frames (10 fps) segmented by BIC, the ranges = runs of such segments; synonym substitutes from the candidate rules (same scope, Jaccard >= "
           f"{args.gen_jaccard} of the rows); unneeded literals dropped first (v2); subsumed rules dropped. "
+          "v3: every drop / merge / widening / subsumption kept only if the rule's Wilson lower bound over its onsets "
+          "(onsets of onsets / precision) does not fall; the states same / base / below only describe. "
           "Then the sparse greedy cover again over the generalized rules. Test reports.", ""]
     summary, out = [], {}
     for h in heads:
@@ -561,17 +596,20 @@ def main():
                 if "family" in lr:
                     sec.append(f"  - siblings ({lr['family']['relation']}): " + "; ".join(
                         f"{s['literal']} {f3(s['precision'])} ({s['onsets']} onsets, {s['rows']} rows) {s['state']}"
+                        f"{' MERGED' if s.get('merged') else ''}"
                         for s in lr["family"]["siblings"]))
                 if "time" in lr:
                     tm = lr["time"]
                     sec.append("  - age bins: " + "; ".join(f"{b['bin']} {f3(b['precision'])} ({b['onsets']})"
                                                          for b in tm["bins"]))
                     sec.append("  - segments: " + "; ".join(
-                        f"{duration.range_name(*u['bins'])} {f3(u['precision'])} ({u['onsets']}) {u['state']}"
+                        f"{duration.range_name(*u['bins'])} {f3(u['precision'])} ({u['onsets']}) "
+                        f"{'in' if u['state'] == 'same' else u['state']}"
                         for u in tm["segments"]) + f" -> ranges: {', '.join(tm['ranges']) or 'none'}")
                 if "substitutes" in lr:
                     sec.append("  - substitutes: " + "; ".join(
                         f"{s['literal']} {f3(s['precision'])} ({s['onsets']}, J {s['jaccard']:.2f}) {s['state']}"
+                        f"{' MERGED' if s.get('merged') else ''}"
                         for s in lr["substitutes"]))
             sec.append("")
         if subsumed:
@@ -584,7 +622,7 @@ def main():
         md += md_head
     md = md[:4] + ["| head | sparse rules | test P / R | generalized (dedup.) | test P / R | selected again | "
                    "test P / R |", "|---|---|---|---|---|---|---|"] + summary + md[4:]
-    rep_dir = config.sync_dir(args, "generalize_v2")
+    rep_dir = config.sync_dir(args, "generalize_v3")
     utils_data.save_json({"args": {k: getattr(args, k) for k in ("gen_rules", "gen_eps", "gen_min_onsets",
                                                                   "gen_jaccard")},
                           "sparse_file": sparse_file, "heads": out}, rep_dir / "generalize.json")
