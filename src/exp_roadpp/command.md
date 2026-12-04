@@ -306,3 +306,8 @@ Summary: sumo_ped_l1/sync/<time>_generalize_onset/summary.md (./sync_results.sh 
 on the machine with the atoms:   bash scripts/atoms_share.sh push sumo_ped_l0s sumo_ped_l1
 on the other machine:            bash scripts/atoms_share.sh pull sumo_ped_l0s sumo_ped_l1
 afterwards (optional):           bash scripts/atoms_share.sh clean sumo_ped_l0s sumo_ped_l1
+
+## unexplained_causes (2026-12-04): which brake causes the sparse rules leave unexplained (base / onset / unified)
+on a machine with the atoms of sumo_ped_l0s / l1 (needs their split.json), no GPU, no docker:
+python3 scripts/unexplained_causes.py
+Summary: sumo_ped_l1/sync/<time>_unexplained_causes/summary.md (./sync_results.sh -e sumo_ped_l1)
