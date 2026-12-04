@@ -291,3 +291,8 @@ screen -dmS pedl1 bash -c "bash scripts/ped_l1.sh 4; exec bash"
 gallus:
 screen -dmS onset bash -c "bash scripts/onset_dur.sh 1 3 4 6; exec bash"
 Summary: sumo_ped_l1/sync/<time>_onset_dur/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## unified_why (2026-12-04): L0s + L1 with roles ahead,xing_ped + onset (duration) atoms, incl. why_eval
+gallus:
+screen -dmS unified bash -c "bash scripts/unified_why.sh 0; exec bash"
+Summary: sumo_ped_l1/sync/<time>_unified_why/summary.md (./sync_results.sh -e sumo_ped_l1)

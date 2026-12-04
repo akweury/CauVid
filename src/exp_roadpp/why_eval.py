@@ -29,6 +29,7 @@ import gzip
 import json
 import math
 import random
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -189,9 +190,11 @@ def significance(results, pick):
     return md, out
 
 
-def occluded(video, agent, tl_swap=None):
+def occluded(video, agent, tl_swap=None, tl_drop=()):
     """A copy of a stored video (`_video_cells` + roles / groups) without agent n (its cells; roles pointing to it
-    cleared), or with tl_swap = (agent, {from atom: to atom}) applied to that agent's cells instead."""
+    cleared), or with tl_swap = (agent, {from atom: to atom}) applied to that agent's cells instead; tl_drop: atoms
+    of that agent removed with the swap (its Red / Amber duration atoms, `duration.py`: the light is green, so no
+    "red for 0-0.5 s" either)."""
     cells = video["cells"]
     out = dict(video)
     if tl_swap is not None:
@@ -200,6 +203,8 @@ def occluded(video, agent, tl_swap=None):
         mine = c[:, 1] == n
         for a_from, a_to in swap.items():
             c[mine & (c[:, 2] == a_from), 2] = a_to
+        if len(tl_drop):
+            c = c[~(mine & torch.isin(c[:, 2], torch.as_tensor(list(tl_drop), dtype=c.dtype)))]
         out["cells"] = c
         return out
     out["cells"] = cells[cells[:, 1] != agent]
@@ -269,6 +274,7 @@ def main():
     tl_atoms = {n.split(":", 1)[1].lower(): i for i, n in enumerate(names[:A_lab]) if n.startswith("TL:")}
     green = tl_atoms.get("green")
     swap = {tl_atoms[k]: green for k in ("red", "amber") if k in tl_atoms and green is not None}
+    tl_drop = [i for i, n in enumerate(names) if i >= A_lab and re.match(r"TL:(Red|Amber)\[", n)]   # duration atoms
     atoms = utils_data.load_json(str(cfg["val_atom_file"]).replace("val_atoms_compressed", "test_atoms_compressed"))
 
     def probs(vid_key, frames, ego):
@@ -323,7 +329,7 @@ def main():
                 entry = {"kind": c["kind"], "id": c["id"], "cause": bool(c["cause"]), "seen": n is not None}
                 if n is not None:
                     if c["kind"] == "red_light":
-                        training_data["videos"][TMP] = occluded(video, None, (n, swap))
+                        training_data["videos"][TMP] = occluded(video, None, (n, swap), tl_drop)
                     else:
                         training_data["videos"][TMP] = occluded(video, n)
                     p = probs(TMP, frames, ego)
