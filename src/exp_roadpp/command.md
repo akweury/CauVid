@@ -316,3 +316,8 @@ Summary: sumo_ped_l1/sync/<time>_unexplained_causes/summary.md (./sync_results.s
 a machine with both atoms (felis after atoms_share.sh pull):
 screen -dmS onsetgeo bash -c "bash scripts/onset_geo.sh 0 1 2 3; exec bash"
 Summary: sumo_ped_l1/sync/<time>_onset_geo/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## brake_random (2026-12-04): which ego brakes are random? predictability ceiling per brake cause from the SUMO state
+a machine with both atoms, CPU only:
+screen -dmS brandom bash -c "bash scripts/brake_random.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_brake_random/summary.md (./sync_results.sh -e sumo_ped_l1)
