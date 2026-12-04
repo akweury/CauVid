@@ -19,6 +19,19 @@ onsets, the verdict (predictable: CI low > 0.65; random: CI covers 0.55; weak ot
 permutation (AUC drop on that cause), and the onset rate per minute of driving in the matching state (the background
 rate lambda of a random class).
 
+v2 (2026-12-04): v1 scored every cause against all negatives, so the state alone (stopped / slow frames never brake)
+made every class "predictable" (open road AUC 0.98): it mixed eligibility (in which state a brake can happen) with
+timing (when it happens). Now also:
+  car following: an "open road" onset with a lead ahead that decelerates or closes in the 2 s before it (LEAD_FOLLOW_M,
+    brake_causes' slower lead only looks 1 s back within 25 m) is its own cause;
+  state-matched AUC: a cause's onsets against the negatives of its own state (STATE_OF) with the ego moving
+    (>= MOVING m/s): can the state predict *when* within the state;
+  within-video timing: per onset, its score 0.5-1.5 s before vs the mean score of the same video's frames of the same
+    state 3-8 s before (TIMING_EARLY), moving; paired win rate (0.5: timing unpredictable), bootstrap CI;
+  open road / car following: the distance to the stop line of their onsets vs the moving open-road negatives (an
+    early junction approach filed as open road), and the rate lambda per minute of moving driving in the state.
+Verdict v2 from the state-matched CI and the timing win rate (random: both near 0.5).
+
     ./run_roadpp_docker.sh --gpu none --brake_random -- --exp sumo_ped_l1 --machine dgx-jing
 Writes <output_dir>/sync/<time>_brake_random/brake_random.md / .json.
 """
@@ -34,6 +47,16 @@ NEG_BEFORE, NEG_AFTER = 10, 20      # negatives: no onset in [t - NEG_BEFORE, t 
 NEG_STRIDE = 2                      # every 2nd negative frame
 PED_RANGE, PED_LATERAL = 50.0, 8.0
 CAP_S = 10.0                        # "long ago / never" for the seconds-since features
+MOVING = 1.5                        # m/s: the ego counts as moving (R1's min speed)
+LEAD_FOLLOW_M, LEAD_FOLLOW_ACC, LEAD_FOLLOW_DV = 60.0, -0.5, -0.5   # car following: lead gap, its acc, closing speed
+FOLLOW_LOOK = 20                    # frames before the onset searched for a decelerating / closing lead
+TIMING_EARLY = (80, 30)             # frames before the onset of the early (control) window
+CAUSE_STATE = {"car following": "following", "open road": "open road", "approach, straight": "approach",
+               "approach, turning": "approach", "in junction, straight": "in junction",
+               "in junction, turning": "in junction", "after junction": "after junction",
+               "red / amber light": "red / amber light", "slower lead": "following",
+               "pedestrian ahead (no R1)": "pedestrian ahead (no R1)", "R1 pedestrian (injected)": "*",
+               "R3 lead brakes (injected)": "following"}
 FEATURES = ("speed", "dspeed_1s", "stop_line_m", "inside", "after", "lane_index",
             "tl_none", "tl_red", "tl_amber", "tl_green", "tl_m", "tl_age_s",
             "lead_gap_m", "lead_dv", "lead_acc",
@@ -86,13 +109,8 @@ def frame_features(world, i, route_last, runs, triggers):
     age = 0
     while i - age - 1 >= 0 and tl_class(world[i - age - 1].get("tl")) == cls and age < CAP_S * 10:
         age += 1
-    gap, dv, acc = 200.0, 0.0, 0.0
-    for vid, v in fr["veh"].items():
-        if vid == "ego" or v["lane"] != e["lane"] or v["lane_pos"] <= e["lane_pos"]:
-            continue
-        g = v["lane_pos"] - v["length"] - e["lane_pos"]
-        if g < gap:
-            gap, dv, acc = g, v["speed"] - e["speed"], v.get("acc", 0.0)
+    ld = lead_of(fr)
+    gap, dv, acc = ld if ld and ld[0] < 200.0 else (200.0, 0.0, 0.0)
     hx, hy = heading(e["angle"])
     n, along_min, lat_min, on_s = 0, PED_RANGE, PED_LATERAL * 4, CAP_S
     for pid, p in fr.get("ped", {}).items():
@@ -115,6 +133,50 @@ def frame_features(world, i, route_last, runs, triggers):
             float(tl.get("dist", 200.0)) if tl else 200.0, age / 10.0,
             gap, dv, acc, float(n), along_min, lat_min, on_s,
             since(triggers.get("R1", ())), since(triggers.get("R3", ()))]
+
+
+def lead_of(fr):
+    """(free gap m, speed difference lead - ego, lead acceleration) of the nearest vehicle ahead on the ego's lane,
+    None without one (or without the ego)."""
+    e = fr["veh"].get("ego")
+    if e is None:
+        return None
+    best = None
+    for vid, v in fr["veh"].items():
+        if vid == "ego" or v["lane"] != e["lane"] or v["lane_pos"] <= e["lane_pos"]:
+            continue
+        g = v["lane_pos"] - v["length"] - e["lane_pos"]
+        if best is None or g < best[0]:
+            best = (g, v["speed"] - e["speed"], v.get("acc", 0.0))
+    return best
+
+
+def car_following(world, w_on, look=FOLLOW_LOOK):
+    """A lead within LEAD_FOLLOW_M that decelerates (acc <= LEAD_FOLLOW_ACC) or closes in (lead - ego speed <=
+    LEAD_FOLLOW_DV) in any of the `look` frames up to w_on."""
+    for i in range(max(w_on - look, 0), w_on + 1):
+        ld = lead_of(world[i])
+        if ld and ld[0] <= LEAD_FOLLOW_M and (ld[2] <= LEAD_FOLLOW_ACC or ld[1] <= LEAD_FOLLOW_DV):
+            return True
+    return False
+
+
+def state_of(red, slower, ped, inside, after, stop_m, lead_gap):
+    """The state class of a frame (as brake_causes' order, plus "following": a lead within LEAD_FOLLOW_M)."""
+    return ("red / amber light" if red else "following" if slower else "pedestrian ahead (no R1)" if ped else
+            "in junction" if inside else "after junction" if after else "approach" if stop_m <= 30.0 else
+            "following" if lead_gap <= LEAD_FOLLOW_M else "open road")
+
+
+def paired_win(pos, early, n=1000, seed=0):
+    """Win rate of pos[i] > early[i] (ties half) and its bootstrap 95% CI over pairs."""
+    pos, early = np.asarray(pos, float), np.asarray(early, float)
+    if not len(pos):
+        return float("nan"), float("nan"), float("nan")
+    w = (pos > early) + 0.5 * (pos == early)
+    rng = np.random.default_rng(seed)
+    bs = [w[rng.integers(0, len(w), len(w))].mean() for _ in range(n)]
+    return float(w.mean()), float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))
 
 
 def frame_labels(n_frames, onsets):
@@ -200,7 +262,7 @@ def main():
     test = set(split["test"])
     vids = sorted(p.name[:-len("_gt.json")] for p in (dataset / "gt").glob("*_gt.json"))[:args.br_videos or None]
     print(f"[Brake random] {dataset}: {len(vids)} videos ({sum(v in test for v in vids)} test)")
-    X, Y, V, O, T = [], [], [], [], []
+    X, Y, V, O, T, ST, FR = [], [], [], [], [], [], []
     cat_of, state_frames = {}, Counter()
     rtpt = rtpt_utils.start("brake-random", len(vids))
     for vid in vids:
@@ -218,7 +280,8 @@ def main():
             red = brake_causes.red_ahead(world, w_on)
             lead = brake_causes.slower_lead(world[w_b])
             ped = brake_causes.ped_ahead(world[w_b]) or brake_causes.ped_ahead(world[w_on])
-            cat_of[(vid, o)] = brake_causes.classify(ctx, red, lead, ped)
+            c = brake_causes.classify(ctx, red, lead, ped)
+            cat_of[(vid, o)] = "car following" if c == "open road" and car_following(world, w_on) else c
         runs = ped_starts(world)
         triggers = defaultdict(list)
         for f in firings:
@@ -232,15 +295,15 @@ def main():
             x = frame_features(world, t - 1, route_last, runs, triggers)
             if x is None:
                 continue
-            X.append(x); Y.append(int(lab[t])); V.append(vid); O.append(int(which[t])); T.append(vid in test)
-            if lab[t] == 0 and vid in test:
+            st = ""
+            if vid in test:
                 fr = world[t - 1]
-                st = ("red / amber light" if brake_causes.red_ahead(world, t - 1, 0) else
-                      "slower lead" if brake_causes.slower_lead(fr) else
-                      "pedestrian ahead (no R1)" if brake_causes.ped_ahead(fr) else
-                      "in junction" if x[3] else "after junction" if x[4] else
-                      "approach" if x[2] <= 30.0 else "open road")
-                state_frames[st] += NEG_STRIDE
+                st = state_of(brake_causes.red_ahead(world, t - 1, 0), brake_causes.slower_lead(fr),
+                              brake_causes.ped_ahead(fr), x[3], x[4], x[2], x[12])
+                if lab[t] == 0 and x[0] >= MOVING:
+                    state_frames[st] += NEG_STRIDE
+            X.append(x); Y.append(int(lab[t])); V.append(vid); O.append(int(which[t])); T.append(vid in test)
+            ST.append(st); FR.append(t)
     X, Y, T = np.asarray(X, float), np.asarray(Y), np.asarray(T, bool)
     O = np.asarray(O)
     print(f"[Brake random] {len(X)} frames ({int(Y.sum())} positive), train {int((~T).sum())}, test {int(T.sum())}")
@@ -248,6 +311,9 @@ def main():
                                          class_weight="balanced", random_state=0)
     clf.fit(X[~T], Y[~T])
     Xt, Yt, Vt, Ot = X[T], Y[T], [v for v, t in zip(V, T) if t], O[T]
+    STt = np.asarray([st for st, t in zip(ST, T) if t])
+    FRt = np.asarray([f for f, t in zip(FR, T) if t])
+    moving = Xt[:, 0] >= MOVING
     s = clf.predict_proba(Xt)[:, 1]
     neg = s[Yt == 0]
 
@@ -281,7 +347,7 @@ def main():
             imp.sort(reverse=True)
         st_name = {"approach, straight": "approach", "approach, turning": "approach", "in junction, straight":
                    "in junction", "in junction, turning": "in junction"}.get(c, c)
-        minutes = state_frames.get(st_name, 0) / 600.0
+        minutes = state_frames.get(CAUSE_STATE.get(c, st_name), 0) / 600.0
         rate = len(pos) / minutes if minutes else float("nan")
         v = verdict(lo, hi)
         out[c] = {"onsets": len(pos), "auc": a, "ci": [lo, hi], "verdict": v, "rate_per_min": rate,
@@ -290,6 +356,66 @@ def main():
         rows.append(f"| {c} | {len(pos)} | {a:.3f} | [{lo:.2f}, {hi:.2f}] | **{v}** | "
                     f"{rate:.2f} / {minutes:.0f} min | {top} |" if minutes else
                     f"| {c} | {len(pos)} | {a:.3f} | [{lo:.2f}, {hi:.2f}] | **{v}** | - | {top} |")
+    # ---- v2: state-matched AUC, within-video timing, stop-line distances
+    neg_idx = np.nonzero((Yt == 0) & moving)[0]
+    by_vid = defaultdict(list)
+    for k in neg_idx:
+        by_vid[Vt[k]].append(k)
+    rows2, out2 = [], {}
+    for c in order:
+        stc = CAUSE_STATE.get(c)
+        keys = [k for k, _v in by_cat[c]]
+        if stc is None or not keys:
+            continue
+        nm = s[neg_idx] if stc == "*" else s[neg_idx][STt[neg_idx] == stc]
+        pos = [sc[k] for k in keys]
+        a = auc(pos, nm)
+        lo, hi = bootstrap_auc(pos, nm)
+        pw, early = [], []
+        for (vid, o) in keys:
+            cand = [k for k in by_vid.get(vid, ()) if o - TIMING_EARLY[0] <= FRt[k] <= o - TIMING_EARLY[1]
+                    and (stc == "*" or STt[k] == stc)]
+            if cand:
+                pw.append(sc[(vid, o)])
+                early.append(float(s[cand].mean()))
+        w, wlo, whi = paired_win(pw, early)
+        v2 = ("too few" if len(pos) < 5 else
+              "random" if lo <= 0.55 and hi < 0.7 and (wlo != wlo or wlo <= 0.5) else
+              "timing predictable" if lo > 0.65 and wlo == wlo and wlo > 0.6 else
+              "state-level only" if lo > 0.65 else "weak / undetermined")
+        out2[c] = {"state": stc, "onsets": len(pos), "neg_frames": int(len(nm)), "auc_matched": a, "ci": [lo, hi],
+                   "timing_pairs": len(pw), "timing_win": w, "timing_ci": [wlo, whi], "verdict": v2}
+        rows2.append(f"| {c} | {stc} | {len(pos)} | {len(nm)} | {a:.3f} [{lo:.2f}, {hi:.2f}] | "
+                     + (f"{w:.2f} [{wlo:.2f}, {whi:.2f}] ({len(pw)})" if pw else "-") + f" | **{v2}** |")
+    # distance to the stop line: open road / car following onsets vs moving open-road negatives
+    bins = [0, 30, 60, 100, 200, 1e9]
+    names_b = ["<30", "30-60", "60-100", "100-200", ">=200"]
+    def hist(vals):
+        h = np.histogram(np.asarray(vals, float), bins=bins)[0]
+        return " | ".join(f"{x / max(h.sum(), 1):.2f}" for x in h) + f" | {int(h.sum())}"
+    pos_idx = {}
+    for k in np.nonzero(Yt == 1)[0]:
+        pos_idx.setdefault((Vt[k], int(Ot[k])), k)          # the first (earliest) positive frame of each onset
+    dist_rows = []
+    for c in ("open road", "car following"):
+        ks = [pos_idx[k] for k, _v in by_cat.get(c, []) if k in pos_idx]
+        if ks:
+            dist_rows.append(f"| {c} onsets | {hist(Xt[ks, 2])} |")
+    nk = neg_idx[STt[neg_idx] == "open road"]
+    dist_rows.append(f"| open-road negatives (moving) | {hist(Xt[nk, 2])} |")
+    v2md = ["", "## v2: state-matched and within-video timing tests", "",
+            f"Negatives: test frames with no onset nearby, ego moving (>= {MOVING} m/s), of the cause's state "
+            "(state classes: red / amber light, following (a lead within "
+            f"{LEAD_FOLLOW_M:g} m or brake_causes' slower lead), pedestrian ahead, in / after junction, approach "
+            "(<= 30 m to the stop line), open road; R1: all moving frames). Timing: the onset's score 0.5-1.5 s "
+            f"before vs the mean score of the same video's moving frames of that state {TIMING_EARLY[1] / 10:g}-"
+            f"{TIMING_EARLY[0] / 10:g} s before; win rate 0.5 = the state cannot tell when. 'car following' = an "
+            f"open-road onset with a lead within {LEAD_FOLLOW_M:g} m decelerating (<= {LEAD_FOLLOW_ACC} m/s2) or "
+            f"closing (<= {LEAD_FOLLOW_DV} m/s) in the {FOLLOW_LOOK / 10:g} s before.", "",
+            "| cause | state | test onsets | negatives (state, moving) | AUC matched [CI] | timing win [CI] (pairs) "
+            "| verdict v2 |", "|---|---|---|---|---|---|---|"] + rows2 + \
+           ["", "Distance to the stop line (m) at the first positive frame, shares:", "",
+            "| set | " + " | ".join(names_b) + " | n |", "|---|" + "---|" * (len(names_b) + 1)] + dist_rows
     md = [f"# Which ego brakes are random? Predictability from the SUMO state ({dataset.name})", "",
           f"Gradient-boosted classifier on the world state at frame t (tier C, analysis only; features: "
           f"{', '.join(FEATURES)}), label: an AV-Brake onset {LEAD_MIN / 10:g}-{LEAD_MAX / 10:g} s ahead; train + val "
@@ -300,10 +426,10 @@ def main():
           f"(AUC drop). Overall test AUC {overall:.3f}.", "",
           "| cause | test onsets | AUC | 95% CI | verdict | rate / state time | top features (AUC drop) |",
           "|---|---|---|---|---|---|---|"] + rows
-    md += ["", "Minutes of test driving per state (negative frames): " +
-           ", ".join(f"{k} {v / 600:.0f}" for k, v in state_frames.most_common())]
+    md += ["", "Minutes of moving test driving per state (negative frames): " +
+           ", ".join(f"{k} {v / 600:.0f}" for k, v in state_frames.most_common())] + v2md
     rep = config.sync_dir(args, "brake_random")
-    (rep / "brake_random.json").write_text(json.dumps({"overall_auc": overall, "causes": out,
+    (rep / "brake_random.json").write_text(json.dumps({"overall_auc": overall, "causes": out, "v2": out2,
                                                        "features": FEATURES}, indent=1))
     (rep / "brake_random.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))
