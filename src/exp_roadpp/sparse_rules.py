@@ -295,8 +295,17 @@ def main():
             rules.append({**c, "text": txt, "literals": nlit,
                           "test_precision": float(yt[rows].mean()) if len(rows) else float("nan"),
                           "test_onsets": int(len(np.unique(t_ev[rows][t_ev[rows] >= 0]))) if len(rows) else 0})
+        # Per explained test onset: the selected rules (1-based, in selection order) that flag one of its rows
+        # (2026-12-04: rule x cause matrix, `scripts/unexplained_causes.py`).
+        by_onset = defaultdict(set)
+        for i, c in enumerate(chosen):
+            e = t_ev[t_rows[c["rule"]]]
+            for o in np.unique(e[e >= 0]).tolist():
+                by_onset[o].add(i + 1)
+        explained = [{"video": test_ids[int(t_keys[o][0])], "agent": int(t_keys[o][1]), "onset": int(t_keys[o][2]),
+                      "rules": sorted(r)} for o, r in sorted(by_onset.items())]
         name = names[h]
-        out[name] = {"candidates": nr, "definitional": int(defin.sum()), "rules": rules, "test_rows": n_rows, "test_onsets": n_onsets,
+        out[name] = {"candidates": nr, "explained": explained, "definitional": int(defin.sum()), "rules": rules, "test_rows": n_rows, "test_onsets": n_onsets,
                      "flagged": k, "coverage": k / max(n_rows, 1), "precision": prec, "recall": rec,
                      "base_rate": float(yt.mean()),
                      "holding_mean": float(cnt[flag].mean()) if k else float("nan"),

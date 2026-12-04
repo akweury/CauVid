@@ -20,8 +20,14 @@ from collections import Counter, defaultdict
 ROOT = sys.argv[1] if len(sys.argv) > 1 else "/storage-01/ml-jsha/CauVid_output/roadpp"
 TOL = 5                 # frames between the sparse run's onset frame and brake_causes' onset
 HEAD = "av:AV-Brake"
-DATASETS = [("L0s", "sumo_ped_l0s", [("base", "*_pedl0s"), ("onset", "*_l0sdur"), ("unified", "*_l0su")]),
-            ("L1", "sumo_ped_l1", [("base", "*_pedl1"), ("onset", "*_l1dur"), ("unified", "*_l1u")])]
+DATASETS = [("L0s", "sumo_ped_l0s", [("base", "*_pedl0s"), ("onset", "*_l0sdur"), ("unified", "*_l0su"),
+                                    ("onset+geosize", "*_l0sdz")]),
+            ("L1", "sumo_ped_l1", [("base", "*_pedl1"), ("onset", "*_l1dur"), ("unified", "*_l1u"),
+                                  ("onset+geosize", "*_l1dz")])]
+SHORT = {"R1 pedestrian (injected)": "R1", "R3 lead brakes (injected)": "R3", "other injected rule": "other inj.",
+         "red / amber light": "red", "slower lead": "lead", "pedestrian ahead (no R1)": "ped (no R1)",
+         "in junction, turning": "in jun. turn", "in junction, straight": "in jun. str.", "approach, turning":
+         "appr. turn", "approach, straight": "appr. str.", "after junction": "after jun.", "open road": "open road"}
 ORDER = ("R1 pedestrian (injected)", "R3 lead brakes (injected)", "other injected rule", "red / amber light",
          "slower lead", "pedestrian ahead (no R1)", "in junction, turning", "in junction, straight",
          "approach, turning", "approach, straight", "after junction", "open road")
@@ -68,7 +74,7 @@ def main():
         test = test_videos(exp)
         rows = [r for r in json.load(open(bc))["rows"] if r["vid"] in test]
         cats = Counter(r["category"] for r in rows)
-        cols, notes = [], []
+        cols, notes, mats = [], [], []
         for name, rules in sets:
             f, h = sparse_of(exp, rules)
             if h is None:
@@ -83,6 +89,8 @@ def main():
                           for o in os_)
             n_un = sum(len(v) for v in un.values())
             cols.append((name, missed))
+            if "explained" in h:
+                mats.append((name, h))
             notes.append(f"{name} (`{rules}`, {len(h['rules'])} rules, test P {h['precision']:.3f}, R {h['recall']:.3f}): "
                          f"{h['test_onsets']} sparse test onsets, {len(rows)} brake_causes test onsets; "
                          f"{matched}/{n_un} unexplained onsets matched a brake_causes onset "
@@ -105,6 +113,29 @@ def main():
             n = max(sum(c.values()), 1)
             md.append(f"- {name}, unexplained by cause: " + ", ".join(f"{k} {v / n:.0%}" for k, v in c.most_common()))
         md += [""] + [f"- {n}" for n in notes] + [f"- brake_causes: `{bc}`", ""]
+        # Rule x cause: per selected rule, the causes of the test onsets it flags (does the rule mean what it says?).
+        for name, h in mats:
+            cat_of = {}
+            for r in rows:
+                cat_of.setdefault(r["vid"], []).append((int(r["onset"]), r["category"]))
+            per_rule = defaultdict(Counter)
+            for e in h["explained"]:
+                if int(e["agent"]) != 0:
+                    continue
+                near = [c for o, c in cat_of.get(e["video"], ()) if abs(o - int(e["onset"])) <= TOL]
+                for k in e["rules"]:
+                    per_rule[k][near[0] if near else "no category"] += 1
+            used = [c for c in ORDER if any(per_rule[k][c] for k in per_rule)]
+            md += [f"### {label}, {name}: rule x cause (test onsets each selected rule flags)", "",
+                   "| # | rule | " + " | ".join(SHORT.get(c, c) for c in used) + " | main cause |",
+                   "|---|---|" + "---|" * len(used) + "---|"]
+            for k, rule in enumerate(h["rules"], 1):
+                c = per_rule[k]
+                n = max(sum(c.values()), 1)
+                top = c.most_common(1)[0] if c else ("-", 0)
+                md.append(f"| {k} | {rule['text']} | " + " | ".join(str(c[x]) if c[x] else "" for x in used) +
+                          f" | {SHORT.get(top[0], top[0])} {top[1] / n:.0%} |")
+            md.append("")
     out = os.path.join(ROOT, "sumo_ped_l1", "sync", time.strftime("%Y%m%d-%H%M%S") + "_unexplained_causes")
     os.makedirs(out, exist_ok=True)
     text = "\n".join(md) + "\n"

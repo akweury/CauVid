@@ -311,3 +311,8 @@ afterwards (optional):           bash scripts/atoms_share.sh clean sumo_ped_l0s 
 on a machine with the atoms of sumo_ped_l0s / l1 (needs their split.json), no GPU, no docker:
 python3 scripts/unexplained_causes.py
 Summary: sumo_ped_l1/sync/<time>_unexplained_causes/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## onset_geo (2026-12-04): onset atoms + geo/size box distance predicates on L0s and L1, unexplained causes, rule x cause
+a machine with both atoms (felis after atoms_share.sh pull):
+screen -dmS onsetgeo bash -c "bash scripts/onset_geo.sh 0 1 2 3; exec bash"
+Summary: sumo_ped_l1/sync/<time>_onset_geo/summary.md (./sync_results.sh -e sumo_ped_l1)
