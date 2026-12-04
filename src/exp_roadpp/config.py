@@ -407,6 +407,7 @@ def get_step_05_input(args):
         "world_dir": args.dataset_path / "meta" / "world",
         # Box predicate atoms (`box_preds.py`): a box_invent predicates.json; empty: off.
         "box_preds": str(getattr(args, "box_preds", "") or ""),
+        "box_pred_onsets": str(getattr(args, "box_pred_onsets", "False")) == "True",
         # Duration atoms (`duration.py`): how long a label has held (log-scale age bins and their unions).
         "durations": str(getattr(args, "durations", "False")) == "True",
         "duration_labels": str(getattr(args, "duration_labels", "") or ""),

@@ -21,9 +21,9 @@ ROOT = sys.argv[1] if len(sys.argv) > 1 else "/storage-01/ml-jsha/CauVid_output/
 TOL = 5                 # frames between the sparse run's onset frame and brake_causes' onset
 HEAD = "av:AV-Brake"
 DATASETS = [("L0s", "sumo_ped_l0s", [("base", "*_pedl0s"), ("onset", "*_l0sdur"), ("unified", "*_l0su"),
-                                    ("onset+geosize", "*_l0sdz")]),
+                                    ("onset+geosize", "*_l0sdz"), ("unified+bp onsets", "*_l0suo")]),
             ("L1", "sumo_ped_l1", [("base", "*_pedl1"), ("onset", "*_l1dur"), ("unified", "*_l1u"),
-                                  ("onset+geosize", "*_l1dz")])]
+                                  ("onset+geosize", "*_l1dz"), ("unified+bp onsets", "*_l1uo")])]
 SHORT = {"R1 pedestrian (injected)": "R1", "R3 lead brakes (injected)": "R3", "other injected rule": "other inj.",
          "red / amber light": "red", "slower lead": "lead", "pedestrian ahead (no R1)": "ped (no R1)",
          "in junction, turning": "in jun. turn", "in junction, straight": "in jun. str.", "approach, turning":

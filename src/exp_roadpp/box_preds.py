@@ -6,19 +6,32 @@ Source: a box_invent predicates.json (--box_preds <path>). Kept: the concept ent
 test F1 beats the trivial F1 by >= MIN_GAIN. Atom "bp:<row type>_<concept>" holds on the agent of that row type at
 frame t when the box predicate (one part, or an AND / OR of two) holds on its box quantities (`box_invent.VideoBoxes`).
 The ego's atoms go on the ego agent (it has no box: its quantities are the scene's, read from the other boxes).
+
+Onsets (--box_pred_onsets True, 2026-12-04): for the scene / distance concepts (ONSET_CONCEPTS: the junction, the
+lead, the pedestrians in the path; not the ego's own speed / acceleration, which would restate the brake), how long
+the predicate has held, in the age bins of `duration.py` (ONSET_RANGES): "bp:ego_to_junction_lt_15[0-10)" = the ego
+came within ~15 m of the junction less than 1 s ago. The onset atoms made R1 learnable (a crossing that just began);
+the distance-bound brakes (approach, car following, a pedestrian in the path) need the same "just became" form.
 """
 import hashlib
 import json
 
 import torch
 
-from src.exp_roadpp import box_depth, box_invent, box_oracle
+from src.exp_roadpp import box_depth, box_invent, box_oracle, duration
 
 TYPES = ("ego",)             # the vehicle / pedestrian concepts barely beat the trivial F1 (quick run 2026-12-03)
 MIN_GAIN = 0.1
+ONSET_CONCEPTS = ("to_junction", "in_junction", "after_junction", "lead_", "ped_")
+ONSET_RANGES = [(0, 0), (0, 1), (0, 2), (2, 3), (4, 5)]     # bins of duration.BINS: [0-5) [0-10) [0-20) [10-40) [40+)
 
 
-def load(path, world_dir=None):
+def _onset_concept(name):
+    concept = name.split("_", 1)[1]
+    return concept.startswith(ONSET_CONCEPTS)
+
+
+def load(path, world_dir=None, onsets=False):
     """The kept predicates of a predicates.json: [{"name", "row_type", "parts", "op", "gain"}], sorted by name.
     A spec with oracle families (box_invent --bi_oracle, `box_oracle`) or oracle depth reads the SUMO world states of
     world_dir in `box_atoms` (the tag needs none: `step05.grid_tag` loads the spec without world_dir)."""
@@ -39,6 +52,7 @@ def load(path, world_dir=None):
     if not preds:
         raise ValueError(f"{path}: no concept predicate of the types {TYPES} with gain >= {MIN_GAIN}")
     return {"version": box_invent.VERSION, "path": str(path), "preds": preds, "oracle": oracle, "depth": depth,
+            "onsets": [k for k, p in enumerate(preds) if _onset_concept(p["name"])] if onsets else [],
             "world_dir": str(world_dir) if (oracle or "oracle" in depth) and world_dir else None}
 
 
@@ -46,15 +60,20 @@ def tag(spec):
     """File tag: the version and a short hash of the kept predicates (other predicates, other data)."""
     key = json.dumps([[p["name"], p["op"], p["parts"]] for p in spec["preds"]] + list(spec.get("oracle") or [])
                      + [f"z{d}" for d in spec.get("depth") or []])
-    return f"_bp{spec['version']}{hashlib.md5(key.encode()).hexdigest()[:6]}"
+    return f"_bp{spec['version']}{hashlib.md5(key.encode()).hexdigest()[:6]}" + ("o" if spec.get("onsets") else "")
 
 
 def vocabulary(spec):
-    return [["pred", "boxp", "boxp_label", p["name"], "agent_class_label", "bp"] for p in spec["preds"]]
+    """The predicates, then their onset atoms (predicate by predicate, range by range)."""
+    out = [["pred", "boxp", "boxp_label", p["name"], "agent_class_label", "bp"] for p in spec["preds"]]
+    for k in spec.get("onsets") or []:
+        out += [["pred", "boxp", "boxp_label", spec["preds"][k]["name"] + duration.range_name(i, j),
+                 "agent_class_label", "bp"] for i, j in ONSET_RANGES]
+    return out
 
 
 def num_atoms(spec):
-    return len(spec["preds"])
+    return len(spec["preds"]) + len(spec.get("onsets") or []) * len(ONSET_RANGES)
 
 
 def holds(q, pred):
@@ -71,7 +90,7 @@ def holds(q, pred):
 def box_atoms(spec, tubes, agent_ids, T, N, video_id=None):
     """(T, N, num_atoms) bool box predicate atoms of one video: tubes = its box file entry, agent_ids {tube_uid: n}
     of `step05.video_agent_ids` (None: the ego); video_id: needed by a spec with oracle families."""
-    out = torch.zeros((T, N, num_atoms(spec)), dtype=torch.bool)
+    out = torch.zeros((T, N, len(spec["preds"])), dtype=torch.bool)
     vb = box_invent.VideoBoxes(tubes or {})
     vo = vd = None
     oracle, depth = spec.get("oracle") or [], spec.get("depth") or []
@@ -102,4 +121,6 @@ def box_atoms(spec, tubes, agent_ids, T, N, video_id=None):
             for k, p in preds:
                 if holds(q, p):
                     out[t, n, k] = True
+    if spec.get("onsets"):
+        out = torch.cat([out, duration.age_atoms(out[:, :, spec["onsets"]], ONSET_RANGES)], dim=2)
     return out

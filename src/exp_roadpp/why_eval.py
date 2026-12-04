@@ -14,7 +14,9 @@ brake is gone in the simulation without it). Main set: events with exactly one c
 Attribution, the same for every model (the models trained on the source exp, never on this task): the model's
 P(AV-Brake within 2 s) on the ego's rows of the --we_frames frames before the onset, with the candidate taken out
 of the input (a vehicle / pedestrian: every atom of that agent removed and the roles pointing to it cleared; the red
-light: its Red / Amber atoms turned Green, as the simulation's intervention): the blamed object = the largest drop of
+light: its Red / Amber atoms turned Green, as the simulation's intervention; with box predicate atoms, `box_preds`,
+the ego's are recomputed from the boxes without the removed agent's box, 2026-12-04: "the gap to the lead closes"
+is the lead's evidence): the blamed object = the largest drop of
 the mean probability. For the rules this is exact: the drop is the rules whose bodies the object made true.
 Baselines: the lead if there is one (else the nearest), the nearest candidate, a random one.
 Reported: top-1 accuracy per model and baseline, by cause kind; the share of causes the models can see (the agent is
@@ -215,6 +217,22 @@ def occluded(video, agent, tl_swap=None, tl_drop=()):
     return out
 
 
+def with_box_preds(video, ego, B, lo, hi):
+    """A copy of a stored video whose ego box predicate atoms (atom indices lo..hi) are B (T, hi - lo) bool,
+    on the frames the ego is seen (it holds a cell)."""
+    c = video["cells"]
+    T = video["shape"][0]
+    mine = c[:, 1] == ego
+    seen = torch.zeros(T, dtype=torch.bool)
+    seen[c[mine][:, 0].long()] = True
+    t, k = torch.nonzero(B & seen[:, None], as_tuple=True)
+    new = torch.stack([t, torch.full_like(t, ego), k + lo], dim=1).to(c.dtype)
+    c = torch.cat([c[~(mine & (c[:, 2] >= lo) & (c[:, 2] < hi))], new])
+    out = dict(video)
+    out["cells"] = c[torch.argsort((c[:, 0].long() * (1 << 20) + c[:, 1].long()) * (1 << 20) + c[:, 2].long())]
+    return out
+
+
 def main():
     parser = utils_pipe.get_parser()
     parser.add_argument("--lab_former", type=str, default="factor", choices=atom_former.ATTENTIONS)
@@ -276,6 +294,19 @@ def main():
     swap = {tl_atoms[k]: green for k in ("red", "amber") if k in tl_atoms and green is not None}
     tl_drop = [i for i, n in enumerate(names) if i >= A_lab and re.match(r"TL:(Red|Amber)\[", n)]   # duration atoms
     atoms = utils_data.load_json(str(cfg["val_atom_file"]).replace("val_atoms_compressed", "test_atoms_compressed"))
+    box_spec = step05.load_box_preds(cfg)
+    bp_idx = [i for i, n in enumerate(names) if n.startswith("bp:")]
+    test_boxes = None
+    if box_spec is not None and bp_idx:
+        bp_lo, bp_hi = bp_idx[0], bp_idx[-1] + 1
+        assert bp_hi - bp_lo == step05.agent_boxp.num_atoms(box_spec), (bp_lo, bp_hi)
+        test_boxes = torch.load(str(cfg["val_box_file"]).replace("val_boxes", "test_boxes"), map_location="cpu")
+        print(f"[Why] box predicates: the ego's {bp_hi - bp_lo} atoms recomputed without each removed agent")
+
+    def ego_box_preds(vid, video, ego, drop=None):
+        tubes = {k: v for k, v in ((test_boxes or {}).get(vid) or {}).items() if k != drop}
+        T, N = video["shape"]
+        return step05.agent_boxp.box_atoms(box_spec, tubes, {None: ego}, T, N, vid)[:, ego]
 
     def probs(vid_key, frames, ego):
         rows = step05._video_rows(former, training_data, vid_key, frames.to(device), device)
@@ -332,6 +363,9 @@ def main():
                         training_data["videos"][TMP] = occluded(video, None, (n, swap), tl_drop)
                     else:
                         training_data["videos"][TMP] = occluded(video, n)
+                        if test_boxes is not None:
+                            training_data["videos"][TMP] = with_box_preds(
+                                training_data["videos"][TMP], ego, ego_box_preds(vid, video, ego, tube), bp_lo, bp_hi)
                     p = probs(TMP, frames, ego)
                     entry["drop"] = {m: base[m] - p[m] for m in base} if p is not None else None
                 cands.append(entry)

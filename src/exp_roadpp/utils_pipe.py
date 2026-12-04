@@ -72,6 +72,9 @@ def get_parser():
     parser.add_argument("--box_preds", type=str, default="",
                         help="Step 05: box predicate atoms (box_preds.py): a box_invent predicates.json; its concept "
                              "approximations (computed from the boxes) become input atoms; default off")
+    parser.add_argument("--box_pred_onsets", type=str, default="False",
+                        help="Step 05: onset atoms of the distance box predicates (box_preds.ONSET_CONCEPTS): how long "
+                             "each has held, in the duration.py age bins; default False")
     parser.add_argument("--predict", type=str, default="False",
                         help="Step 05: prediction atoms (predict.py): when the ego reaches a pedestrian / cyclist "
                              "and whether their paths cross, from the boxes; default False")

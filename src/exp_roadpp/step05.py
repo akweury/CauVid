@@ -121,7 +121,7 @@ def grid_tag(cfg):
     if cfg.get("world_preds"):
         tag += agent_world.tag()
     if cfg.get("box_preds"):
-        tag += agent_boxp.tag(agent_boxp.load(cfg["box_preds"], cfg.get("world_dir")))
+        tag += agent_boxp.tag(agent_boxp.load(cfg["box_preds"], cfg.get("world_dir"), bool(cfg.get("box_pred_onsets"))))
     return tag
 
 
@@ -261,7 +261,7 @@ def load_box_preds(cfg):
     None without them."""
     if not cfg.get("box_preds"):
         return None
-    return agent_boxp.load(cfg["box_preds"], cfg.get("world_dir"))
+    return agent_boxp.load(cfg["box_preds"], cfg.get("world_dir"), bool(cfg.get("box_pred_onsets")))
 
 
 def load_gestalt(cfg):
@@ -2257,6 +2257,8 @@ def get_cfg(input_data):
     # Box predicate atoms (`box_preds.py`, 2026-12-03): box_invent's observable approximations of the hidden SUMO
     # concepts, computed from the boxes. A box_invent predicates.json path; empty: off.
     box_preds = input_data.get("box_preds", "") or ""         # --box_preds (default off)
+    # Their onsets (`box_preds.ONSET_CONCEPTS`, 2026-12-04): how long a distance predicate has held.
+    box_pred_onsets = bool(input_data.get("box_pred_onsets", False))    # --box_pred_onsets (default False)
     # Every rule must hold an own-agent atom (`TemporalRuleNet` require_self): without it, 75% of the
     # rules read only the other agents and fire for every agent of a scene alike (medium, grid 3x3).
     require_self = input_data.get("require_self", True)       # --require_self (default True)
@@ -2332,13 +2334,15 @@ def get_cfg(input_data):
         base_tag += "_g" + "-".join(geometry)
     base_tag += grid_tag({"grid": grid, "motion": motion, "ego_motion": ego_motion, "ego_flow": ego_flow,
                           "durations": durations, "duration_labels": dur_labels, "predict": predict, "shape": shape,
-                          "gestalt": gestalt, "world_preds": world_preds, "box_preds": box_preds})
+                          "gestalt": gestalt, "world_preds": world_preds, "box_preds": box_preds,
+                          "box_pred_onsets": box_pred_onsets})
     # The prepared datasets depend only on these settings (`shared_data_file`).
     min_off_frames = 10
     data_key = (f"m{min_off_frames}" + ("_r" + "-".join(roles) if roles else "") + ("_g" + "-".join(geometry) if geometry else "")
                 + grid_tag({"grid": grid, "motion": motion, "ego_motion": ego_motion, "ego_flow": ego_flow,
                           "durations": durations, "duration_labels": dur_labels, "predict": predict, "shape": shape,
-                          "gestalt": gestalt, "world_preds": world_preds, "box_preds": box_preds}))
+                          "gestalt": gestalt, "world_preds": world_preds, "box_preds": box_preds,
+                          "box_pred_onsets": box_pred_onsets}))
     # The main rule net (and what is derived from it: its clauses, cascade, pruning, rule set)
     # carries the type balance; the unweighted models (the MLP) keep base_tag.
     # Rule mining (`step05_mine`): the non-default settings go into the seed file and model names.
@@ -2530,6 +2534,7 @@ def get_cfg(input_data):
             'world_preds': world_preds,
             'world_dir': input_data.get("world_dir"),
             'box_preds': box_preds,
+            'box_pred_onsets': box_pred_onsets,
             # The shape thresholds fitted on the train split (`fit_shape`).
             'shape_file': input_data["output_dir"] / f"shape_spec{agent_shape.tag()}.json",
             # The raw flow samples per video (`ego_flow.ensure_cache`), shared by every exp and run.

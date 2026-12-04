@@ -316,6 +316,13 @@ Summary: sumo_ped_l1/sync/<time>_unexplained_causes/summary.md (./sync_results.s
 a machine with both atoms (felis after atoms_share.sh pull):
 screen -dmS onsetgeo bash -c "bash scripts/onset_geo.sh 0 1 2 3; exec bash"
 Summary: sumo_ped_l1/sync/<time>_onset_geo/summary.md (./sync_results.sh -e sumo_ped_l1)
+Resume after the L1 rules OOM (fixed in rule_lab._fit_logit_big): RESUME=l1 bash scripts/onset_geo.sh 0 1 2 3
+
+## bp_onset (2026-12-04): onsets of the distance box predicates (--box_pred_onsets True) on the unified representation
+Car following / junction approach / pedestrian in the path as "the distance predicate just became true"; why_eval
+recomputes the ego's box predicates without the removed agent's box. gallus (needs both predicates_*z_geosize.json):
+screen -dmS bponset bash -c "bash scripts/bp_onset.sh 0 1 2 3; exec bash"
+Summary: sumo_ped_l1/sync/<time>_bp_onset/summary.md (./sync_results.sh -e sumo_ped_l1)
 
 ## brake_random (2026-12-04): which ego brakes are random? predictability ceiling per brake cause from the SUMO state
 a machine with both atoms, CPU only:

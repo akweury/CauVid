@@ -74,14 +74,22 @@ def duration_atoms(X, unique_atoms, labels=LABELS):
     vocabulary, in its order), D = len(base atoms) * len(ranges)."""
     base = base_atoms(unique_atoms, labels)
     T, N = X.shape[:2]
-    R = ranges()
-    out = torch.zeros((T, N, len(base), len(R)), dtype=torch.bool)
     if not base or T == 0:
+        return torch.zeros((T, N, len(base) * len(ranges())), dtype=torch.bool)
+    return age_atoms(X[:, :, [a for a, _c, _l in base]].cpu(), ranges())
+
+
+def age_atoms(on, R):
+    """(T, N, B * len(R)) bool: for each of the B (T, N) atoms of on and each range (first bin, last bin) of R,
+    the atom holds and its current run (gaps <= MIN_OFF_FRAMES joined) began a..b frames ago (BINS). Shared by
+    the duration atoms and the box predicate onsets (`box_preds`)."""
+    T, N, B = on.shape
+    out = torch.zeros((T, N, B, len(R)), dtype=torch.bool)
+    if T == 0 or B == 0 or not R:
         return out.view(T, N, -1)
-    on = X[:, :, [a for a, _c, _l in base]].cpu()                      # (T, N, B)
     edges = torch.tensor([b for _a, b in BINS[:-1]])                   # 5, 10, 20, 40, 80
-    start = torch.zeros((N, len(base)), dtype=torch.long)
-    last_on = torch.full((N, len(base)), -10 ** 6, dtype=torch.long)
+    start = torch.zeros((N, B), dtype=torch.long)
+    last_on = torch.full((N, B), -10 ** 6, dtype=torch.long)
     lo = torch.tensor([i for i, _j in R])
     hi = torch.tensor([j for _i, j in R])
     for t in range(T):
