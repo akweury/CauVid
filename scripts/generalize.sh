@@ -5,8 +5,8 @@
 # Question: does R1 collapse to 1-2 rules ("ego moving & a pedestrian began crossing < 2 s ago"), R3 likewise, at
 # the same test precision, and do the age ranges match the injected lags (R1 1-2 s, R3 0.5-1.5 s)?
 # Needs the onset_dur.sh outputs (rules *_l0sdur / *_l1dur and their sparse runs). gallus:
-#   screen -dmS gen bash -c "bash scripts/generalize.sh 1 3; exec bash"
-# Logs: logs/gen_<ds>.log; summary: sumo_ped_l1/sync/<time>_generalize_onset/ (sync_results.sh -e sumo_ped_l1).
+#   screen -dmS gen bash -c "bash scripts/generalize.sh 1 3; exec bash"   (v2 since 2026-12-04 afternoon)
+# Logs: logs/gen_<ds>.log; summary: sumo_ped_l1/sync/<time>_generalize_onset_v2/ (sync_results.sh -e sumo_ped_l1).
 GA=${1:-1}; GB=${2:-3}
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 DUR="--durations True --duration_labels Brake,Stop,MovAway,Xing,XingFmLft,XingFmRht,Wait2X,Red,Amber"
@@ -24,10 +24,10 @@ one l0s sumo_ped_l0s "$GA" &
 one l1 sumo_ped_l1 "$GB" &
 wait
 
-OUT=$OUT_ROOT/sumo_ped_l1/sync/$(date '+%Y%m%d-%H%M%S')_generalize_onset
+OUT=$OUT_ROOT/sumo_ped_l1/sync/$(date '+%Y%m%d-%H%M%S')_generalize_onset_v2
 mkdir -p "$OUT"
 {
-  echo "# Rule generalization of the onset sparse rules (L0s, L1)"
+  echo "# Rule generalization v2 of the onset sparse rules (L0s, L1): unneeded literals dropped, synonym substitutes only, subsumed rules dropped"
   for ds in l0s l1; do
     f=$(grep -o "\[Gen\] \S*generalize.md" "logs/gen_${ds}.log" | tail -1 | sed 's/\[Gen\] //')
     echo; echo "## $ds"; echo
@@ -41,6 +41,7 @@ mkdir -p "$OUT"
   done
   echo
   echo "Base (onset sparse): L0s 9 rules, test P 0.848, R 0.554; L1 11 rules, test P 0.869, R 0.517."
+  echo "v1 (13:22): L0s 9 -> 5 rules, test P 0.873, R 0.558; L1 11 -> 8 rules, test P 0.810, R 0.570 (unrelated substitutes merged)."
   echo "Injected: R1 brake 1-2 s (10-20 frames) after a crossing starts, ego >= 1.5 m/s; R3 0.5-1.5 s (5-15 frames)."
   echo "Per-literal details (siblings, age bins, segments, substitutes): generalize_<ds>.md"
 } | tee "$OUT/summary.md"
