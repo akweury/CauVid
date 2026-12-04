@@ -301,3 +301,8 @@ Summary: sumo_ped_l1/sync/<time>_unified_why/summary.md (./sync_results.sh -e su
 gallus (after onset_dur):
 screen -dmS gen bash -c "bash scripts/generalize.sh 1 3; exec bash"
 Summary: sumo_ped_l1/sync/<time>_generalize_onset/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## atoms_share (2026-12-04): move an experiment's local-disk atoms to another DGX through /storage-01
+on the machine with the atoms:   bash scripts/atoms_share.sh push sumo_ped_l0s sumo_ped_l1
+on the other machine:            bash scripts/atoms_share.sh pull sumo_ped_l0s sumo_ped_l1
+afterwards (optional):           bash scripts/atoms_share.sh clean sumo_ped_l0s sumo_ped_l1
