@@ -356,7 +356,7 @@ def extend_rows(data, derived, L, device, chunk=50000, desc="Derived literals"):
     """A `collect` sample with the derived literal bits appended to every row."""
     packed = []
     for i in tqdm(range(0, len(data["packed"]), chunk), desc=desc):
-        bits = step05_mine._unpack(data["packed"][i:i + chunk], L, device) > 0.5
+        bits = step05_mine._unpack_bits(data["packed"][i:i + chunk], L, device)
         packed.append(step05_mine._pack(derived.extend(bits)).cpu())
     return {**data, "packed": torch.cat(packed) if packed else data["packed"]}
 

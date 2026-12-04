@@ -60,11 +60,17 @@ def _pack(bits):
     return out
 
 
+def _unpack_bits(packed, L, device):
+    """(n, ceil(L / 8)) uint8 -> (n, L) bool on device, in uint8 throughout (2026-12-04: the int64 version took
+    8 bytes per bit, ~18 GB transient for 50k rows x 23k literals)."""
+    shifts = torch.arange(8, device=device, dtype=torch.uint8)
+    bits = (packed.to(device)[..., None] >> shifts) & 1
+    return bits.view(len(packed), -1)[:, :L].bool()
+
+
 def _unpack(packed, L, device):
     """(n, ceil(L / 8)) uint8 -> (n, L) float on device."""
-    shifts = torch.arange(8, device=device)
-    bits = (packed.to(device).long()[..., None] >> shifts) & 1
-    return bits.view(len(packed), -1)[:, :L].float()
+    return _unpack_bits(packed, L, device).float()
 
 
 def _head_rows(rows, can, head_mask, S, w):
