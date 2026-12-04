@@ -14,9 +14,11 @@
 #   screen -dmS bponset bash -c "bash scripts/bp_onset.sh 0 1 2 3; exec bash"
 # Resume (the prepared data is cached; rules OOM in _pack and the former's 255-char file name fixed 2026-12-04):
 #   screen -dmS bponset bash -c "RESUME=1 bash scripts/bp_onset.sh 0 0 1 1; exec bash"
+# one dataset only (e.g. L0s on GPUs 0 and 2 while L1 still runs): ONLY=l0s RESUME=1 bash scripts/bp_onset.sh 0 2
 # Logs: logs/bo_<ds>_<step>.log; summary: sumo_ped_l1/sync/<time>_bp_onset/summary.md (sync_results.sh -e sumo_ped_l1).
 GA=${1:-0}; GB=${2:-1}; GC=${3:-2}; GD=${4:-3}
 RESUME=${RESUME:-}
+ONLY=${ONLY:-}      # l0s / l1: that dataset only (its summary section; the other one's from the latest logs)
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
 DUR="--durations True --duration_labels Brake,Stop,MovAway,Xing,XingFmLft,XingFmRht,Wait2X,Red,Amber"
@@ -63,8 +65,8 @@ one() {     # one <ds label> <exp> <predicates> <gpu A> <gpu B>
 }
 
 echo "[bo] start ($(date '+%F %T'))"
-one l0s sumo_ped_l0s "$OUT_ROOT/sumo_ped_l0s/box_preds/predicates_l0z_geosize.json" "$GA" "$GB" &
-one l1 sumo_ped_l1 "$OUT_ROOT/sumo_ped_l1/box_preds/predicates_l1z_geosize.json" "$GC" "$GD" &
+[ -z "$ONLY" ] || [ "$ONLY" = l0s ] && one l0s sumo_ped_l0s "$OUT_ROOT/sumo_ped_l0s/box_preds/predicates_l0z_geosize.json" "$GA" "$GB" &
+[ -z "$ONLY" ] || [ "$ONLY" = l1 ] && one l1 sumo_ped_l1 "$OUT_ROOT/sumo_ped_l1/box_preds/predicates_l1z_geosize.json" "$GC" "$GD" &
 wait
 
 OUT=$OUT_ROOT/sumo_ped_l1/sync/$(date '+%Y%m%d-%H%M%S')_bp_onset
