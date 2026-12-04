@@ -21,6 +21,9 @@ RESUME=${RESUME:-}
 ONLY=${ONLY:-}      # l0s / l1: that dataset only (its summary section; the other one's from the latest logs)
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
+# L1 rules: AV-Brake only (2026-12-04: with the box predicate onsets the exhaustive miner kept 967k rules over the three
+# heads and step 7 was killed; every analysis here reads AV-Brake only). Override: RULE_HEADS_L1=$HEADS
+RULE_HEADS_L1=${RULE_HEADS_L1:-av:AV-Brake}
 DUR="--durations True --duration_labels Brake,Stop,MovAway,Xing,XingFmLft,XingFmRht,Wait2X,Red,Amber"
 BASE="--machine dgx-jing --shape_phases True --num_epochs 100"
 mkdir -p logs
@@ -40,6 +43,7 @@ one() {     # one <ds label> <exp> <predicates> <gpu A> <gpu B>
   [ -f "$atoms/split.json" ] && [ -f "$atoms/unique_atoms.json" ] \
     || { echo "[bo] $ds: the atoms of $exp are not readable here ($atoms); atoms_share.sh pull first"; return 1; }
   [ -f "$pred" ] || { echo "[bo] $ds: no predicates $pred (onset_geo.sh makes them)"; return 1; }
+  local rheads=$HEADS; [ "$ds" = l1 ] && rheads=$RULE_HEADS_L1
   local c="--exp $exp $BASE --run_id 20261204-${tag}_lab --roles ahead,xing_ped $DUR --box_preds $pred --box_pred_onsets True"
   if [ -z "$RESUME" ]; then
     run "${ds}_prepare" "$g1" --rule_lab -- $c --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || return 1
@@ -49,7 +53,7 @@ one() {     # one <ds label> <exp> <predicates> <gpu A> <gpu B>
   # each); two GPUs: the rules and the AtomFormer in parallel
   local par=""; [ "$g1" != "$g2" ] && par=1
   run "${ds}_rules" "$g1" --rule_lab -- $c --lab_mlp False --lab_fast True --lab_variants relaxed+exh_nn --lab_check True \
-      --lab_heads $HEADS --lab_tag "$tag" &
+      --lab_heads "$rheads" --lab_tag "$tag" &
   [ -z "$par" ] && wait
   run "${ds}_former" "$g2" --rule_lab -- $c --lab_mlp_only True --lab_former factor --lab_heads $HEADS
   wait

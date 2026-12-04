@@ -13,10 +13,16 @@
 #   4. unexplained_causes.py (column "+junction reach") and one summary
 # felis (both atoms there), L0s on GPUs A/B, L1 on C/D:
 #   screen -dmS jreach bash -c "bash scripts/junction_reach.sh 2 3 4 5; exec bash"
+# Rerun one dataset after a failure (prepared data cached): ONLY=l1 RESUME=1 bash scripts/junction_reach.sh x x 4 5
 # Logs: logs/jr_<ds>_<step>.log; summary: sumo_ped_l1/sync/<time>_junction_reach/summary.md (sync_results.sh -e sumo_ped_l1).
 GA=${1:-0}; GB=${2:-1}; GC=${3:-2}; GD=${4:-3}
+RESUME=${RESUME:-}  # 1: skip brake_causes and prepare (cached)
+ONLY=${ONLY:-}      # l0s / l1: that dataset only
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
+# L1 rules: AV-Brake only (2026-12-04: with the box predicate onsets the exhaustive miner kept 967k rules over the three
+# heads and step 7 was killed; every analysis here reads AV-Brake only). Override: RULE_HEADS_L1=$HEADS
+RULE_HEADS_L1=${RULE_HEADS_L1:-av:AV-Brake}
 DUR="--durations True --duration_labels Brake,Stop,MovAway,Xing,XingFmLft,XingFmRht,Wait2X,Red,Amber"
 BASE="--machine dgx-jing --shape_phases True --num_epochs 100"
 mkdir -p logs
@@ -35,7 +41,7 @@ one() {     # one <ds label> <exp> <base run> <gpu A> <gpu B>
   local root=$OUT_ROOT/$exp atoms=$OUT_ROOT/$exp/step_dataset_output/atoms
   [ -f "$atoms/split.json" ] && [ -f "$atoms/unique_atoms.json" ] \
     || { echo "[jr] $ds: the atoms of $exp are not readable here ($atoms); atoms_share.sh pull first"; return 1; }
-  run "${ds}_causes" none --brake_causes -- --exp $exp --machine dgx-jing &
+  [ -z "$RESUME" ] && run "${ds}_causes" none --brake_causes -- --exp $exp --machine dgx-jing &
   local pred=$root/box_preds/predicates_${ds}z_geosize_jr.json
   mkdir -p "$root/box_preds"
   if [ ! -f "$pred" ]; then
@@ -54,10 +60,13 @@ for p in json.load(open(sys.argv[1]))["predicates"]:
               f"{'' if p.get('gain', 0) >= 0.1 else ' (dropped: gain < 0.1)'}; "
               + f" {p.get('op')} ".join(f"{q['quantity']} {q['side']} {q['cut']:.3g}" for q in p["parts"]))
 PY
+  local rheads=$HEADS; [ "$ds" = l1 ] && rheads=$RULE_HEADS_L1
   local c="--exp $exp $BASE --run_id 20261204-${tag}_lab --roles ahead,xing_ped $DUR --box_preds $pred --box_pred_onsets True"
-  run "${ds}_prepare" "$g1" --rule_lab -- $c --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || return 1
+  if [ -z "$RESUME" ]; then
+    run "${ds}_prepare" "$g1" --rule_lab -- $c --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || return 1
+  fi
   run "${ds}_rules" "$g1" --rule_lab -- $c --lab_mlp False --lab_fast True --lab_variants relaxed+exh_nn --lab_check True \
-      --lab_heads $HEADS --lab_tag "$tag" &
+      --lab_heads "$rheads" --lab_tag "$tag" &
   run "${ds}_former" "$g2" --rule_lab -- $c --lab_mlp_only True --lab_former factor --lab_heads $HEADS &
   wait
   run "${ds}_sparse" "$g1" --sparse_rules -- $c --lab_former factor --sp_heads av:AV-Brake --sp_definitional exclude \
@@ -69,8 +78,8 @@ PY
 }
 
 echo "[jr] start ($(date '+%F %T'))"
-one l0s sumo_ped_l0s 20261204-pedl0s_lab "$GA" "$GB" &
-one l1 sumo_ped_l1 20261204-pedl1_lab "$GC" "$GD" &
+[ -z "$ONLY" ] || [ "$ONLY" = l0s ] && one l0s sumo_ped_l0s 20261204-pedl0s_lab "$GA" "$GB" &
+[ -z "$ONLY" ] || [ "$ONLY" = l1 ] && one l1 sumo_ped_l1 20261204-pedl1_lab "$GC" "$GD" &
 wait
 
 OUT=$OUT_ROOT/sumo_ped_l1/sync/$(date '+%Y%m%d-%H%M%S')_junction_reach
