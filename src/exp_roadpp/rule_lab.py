@@ -59,6 +59,7 @@ Run (server, with the run's MLP and training data):
 Writes <output_dir>/rule_lab/rule_lab_<tag>.json.
 """
 import hashlib
+import itertools
 import math
 import time
 import os
@@ -1242,8 +1243,11 @@ def finalize(rules, counts, min_events):
     for r in out:
         lits = frozenset(r["literals"])
         same = by_head[r["head"]]
-        dominated = any(len(k) < len(lits) and k <= lits and s["precision"] >= r["precision"]
-                        for k, s in same.items())
+        # the proper sub-rules looked up by their literal sets (2026-12-04: the scan over every rule of the head was
+        # quadratic, hours with ~1M exhaustive rules; a rule has few literals, so its subsets are few)
+        dominated = any(s is not None and s["precision"] >= r["precision"]
+                        for n in range(len(lits)) for k in itertools.combinations(sorted(lits), n)
+                        for s in (same.get(frozenset(k)),))
         if not dominated or r.get("root"):
             keep.append(r)
     return keep
