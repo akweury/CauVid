@@ -1634,6 +1634,36 @@ def confidence(rules, base, k):
     return (e + k * b) / (e / p.clamp(min=1e-9) + k)
 
 
+LOGIT_CELLS = 5e8           # rows x rules of one head above which `fit_logit` keeps X as bool (`_fit_logit_big`)
+LOGIT_CHUNK_CELLS = 2.5e8   # rows x rules converted to float at once there (~1 GB)
+
+
+def _fit_logit_big(Xb, y, w, p0, steps, l2):
+    """`fit_logit` for one head with many rules (2026-12-04: L1 + box predicates, ~570k exhaustive rules, the
+    float X 15.6 GB): X stays bool (B, R) and the weighted logistic loss gradient is computed by hand, column
+    chunk by chunk (g_w = X^T (w (sigmoid(z) - y)) + 2 l2 w_t, g_b = sum w (sigmoid(z) - y)), same Adam steps.
+    Returns the (R,) weights and the bias."""
+    B, R = Xb.shape
+    step = max(1, int(LOGIT_CHUNK_CELLS // max(B, 1)))
+    wt = torch.zeros(R, device=Xb.device, requires_grad=True)
+    b0 = torch.tensor(math.log(p0 / max(1 - p0, 1e-6)), device=Xb.device, requires_grad=True)
+    opt = torch.optim.Adam([wt, b0], lr=0.1)
+    for _ in range(steps):
+        with torch.no_grad():
+            z = b0.expand(B).clone()
+            for i in range(0, R, step):
+                z += Xb[:, i:i + step].float() @ wt[i:i + step]
+            r = w * (torch.sigmoid(z) - y)
+            g = torch.empty_like(wt)
+            for i in range(0, R, step):
+                g[i:i + step] = r @ Xb[:, i:i + step].float()
+            g += 2 * l2 * wt
+        opt.zero_grad()
+        wt.grad, b0.grad = g, r.sum()
+        opt.step()
+    return wt.detach(), float(b0.detach())
+
+
 def fit_logit(rules, train, model, heads, device, steps=500, l2=1e-5):
     """Per head, a logistic regression on the rules that hold (weighted train sample): (R,) weights, (A,) bias."""
     L = model.num_literals
@@ -1649,10 +1679,17 @@ def fit_logit(rules, train, model, heads, device, steps=500, l2=1e-5):
         if not bool(pool["y"].any()):
             continue
         idx = by.get(h, [])
-        X = (_holds_all(_with_true(pool["F"] > 0.5), _pad([rules[i]["literals"] for i in idx], L).to(device)).float()
-             if idx else torch.zeros((len(pool["y"]), 0), device=device))
         y, w = pool["y"].float(), pool["w"] / pool["w"].sum()
         p0 = max(float((w * y).sum()), 1e-6)
+        if idx and len(y) * len(idx) > LOGIT_CELLS:
+            Xb = _holds_all(_with_true(pool["F"] > 0.5), _pad([rules[i]["literals"] for i in idx], L).to(device))
+            wt, b = _fit_logit_big(Xb, y, w, p0, steps, l2)
+            del Xb
+            weight[idx] = wt.cpu()
+            bias[h] = b
+            continue
+        X = (_holds_all(_with_true(pool["F"] > 0.5), _pad([rules[i]["literals"] for i in idx], L).to(device)).float()
+             if idx else torch.zeros((len(pool["y"]), 0), device=device))
         wt = torch.zeros(X.shape[1], device=device, requires_grad=True)
         b0 = torch.tensor(math.log(p0 / max(1 - p0, 1e-6)), device=device, requires_grad=True)
         opt = torch.optim.Adam([wt, b0], lr=0.1)

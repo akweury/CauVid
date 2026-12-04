@@ -10,8 +10,11 @@
 #   then unexplained_causes.py (base / onset / unified / onset+geosize, rule x cause matrices) and the AP table
 # a machine with the atoms of sumo_ped_l0s and sumo_ped_l1 (felis after atoms_share.sh pull, or gallus):
 #   screen -dmS onsetgeo bash -c "bash scripts/onset_geo.sh 0 1 2 3; exec bash"
+# Resume after the L1 rules OOM (fixed 2026-12-04, `rule_lab._fit_logit_big`): L1 rules + sparse only, then the summary:
+#   screen -dmS onsetgeo bash -c "RESUME=l1 bash scripts/onset_geo.sh 0 1 2 3; exec bash"
 # Logs: logs/og_<ds>_<step>.log; summary: sumo_ped_l1/sync/<time>_onset_geo/summary.md (sync_results.sh -e sumo_ped_l1).
 GA=${1:-0}; GB=${2:-1}; GC=${3:-2}; GD=${4:-3}
+RESUME=${RESUME:-}
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
 DUR="--durations True --duration_labels Brake,Stop,MovAway,Xing,XingFmLft,XingFmRht,Wait2X,Red,Amber"
@@ -47,6 +50,13 @@ one() {     # one <ds label> <exp> <base run> <gpu rules> <gpu former>
     echo "[og] $ds: predicates from $d"
   fi
   local c="--exp $exp $BASE --run_id 20261204-${ds}dz_lab $DUR --box_preds $pred"
+  if [ "$RESUME" = "$ds" ]; then
+    run "${ds}_rules" "$g1" --rule_lab -- $c --lab_mlp False --lab_fast True --lab_variants relaxed+exh_nn \
+        --lab_check True --lab_heads $HEADS --lab_tag "${ds}dz" || return 1
+    run "${ds}_sparse" "$g1" --sparse_rules -- $c --lab_former factor --sp_heads av:AV-Brake \
+        --sp_definitional exclude --sp_rules "*_${ds}dz"
+    return
+  fi
   run "${ds}_prepare" "$g1" --rule_lab -- $c --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || return 1
   grep -E "\[Box preds\]|\[Durations\]" "logs/og_${ds}_prepare.log" | head -3
   run "${ds}_rules" "$g1" --rule_lab -- $c --lab_mlp False --lab_fast True --lab_variants relaxed+exh_nn --lab_check True \
@@ -60,8 +70,8 @@ one() {     # one <ds label> <exp> <base run> <gpu rules> <gpu former>
 }
 
 echo "[og] start ($(date '+%F %T'))"
-one l0s sumo_ped_l0s 20261204-pedl0s_lab "$GA" "$GB" &
-one l1 sumo_ped_l1 20261204-pedl1_lab "$GC" "$GD" &
+[ -z "$RESUME" ] || [ "$RESUME" = l0s ] && one l0s sumo_ped_l0s 20261204-pedl0s_lab "$GA" "$GB" &
+[ -z "$RESUME" ] || [ "$RESUME" = l1 ] && one l1 sumo_ped_l1 20261204-pedl1_lab "$GC" "$GD" &
 wait
 
 OUT=$OUT_ROOT/sumo_ped_l1/sync/$(date '+%Y%m%d-%H%M%S')_onset_geo
