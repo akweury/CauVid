@@ -286,3 +286,8 @@ screen -dmS l0depth bash -c "bash scripts/l0_depth.sh 1 3 l0s; exec bash"
 
 ## ped_l1 (2026-12-04): L0s + traffic (vehicle_rate 0.2) + lead rule R3, straight-only ego, whole pipeline + brake_causes
 screen -dmS pedl1 bash -c "bash scripts/ped_l1.sh 4; exec bash"
+
+## onset_dur (2026-12-04): onset (duration) atoms on L0s and L1, do R1 / R3 collapse to 1-2 rules each?
+gallus:
+screen -dmS onset bash -c "bash scripts/onset_dur.sh 1 3 4 6; exec bash"
+Summary: sumo_ped_l1/sync/<time>_onset_dur/summary.md (./sync_results.sh -e sumo_ped_l1)
