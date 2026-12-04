@@ -161,10 +161,10 @@ def car_following(world, w_on, look=FOLLOW_LOOK):
     return False
 
 
-def state_of(red, slower, ped, inside, after, stop_m, lead_gap):
+def state_of(red, slower, ped, inside, after, stop_m, lead_gap, near_m=30.0):
     """The state class of a frame (as brake_causes' order, plus "following": a lead within LEAD_FOLLOW_M)."""
     return ("red / amber light" if red else "following" if slower else "pedestrian ahead (no R1)" if ped else
-            "in junction" if inside else "after junction" if after else "approach" if stop_m <= 30.0 else
+            "in junction" if inside else "after junction" if after else "approach" if stop_m <= near_m else
             "following" if lead_gap <= LEAD_FOLLOW_M else "open road")
 
 
@@ -253,6 +253,12 @@ def main():
     parser = utils_pipe.get_parser()
     parser.add_argument("--br_videos", type=int, default=0, help="the first videos (sorted; 0: all)")
     parser.add_argument("--br_perm", type=int, default=8, help="top features listed per cause (permutation)")
+    parser.add_argument("--br_near_m", type=float, default=30.0,
+                        help="m to the junction / stop line below which a brake / frame counts as 'approach' "
+                             "(brake_causes default 30; v2: the open-road onsets all lie at 30-60 m)")
+    parser.add_argument("--br_drop", type=str, default="",
+                        help="comma-separated FEATURES left out of the classifier (e.g. speed,dspeed_1s: the ego's "
+                             "own kinematics may show the deceleration that begins before the brake label)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     dataset = Path(args.dataset_path)
@@ -280,7 +286,7 @@ def main():
             red = brake_causes.red_ahead(world, w_on)
             lead = brake_causes.slower_lead(world[w_b])
             ped = brake_causes.ped_ahead(world[w_b]) or brake_causes.ped_ahead(world[w_on])
-            c = brake_causes.classify(ctx, red, lead, ped)
+            c = brake_causes.classify(ctx, red, lead, ped, near_m=args.br_near_m)
             cat_of[(vid, o)] = "car following" if c == "open road" and car_following(world, w_on) else c
         runs = ped_starts(world)
         triggers = defaultdict(list)
@@ -299,7 +305,7 @@ def main():
             if vid in test:
                 fr = world[t - 1]
                 st = state_of(brake_causes.red_ahead(world, t - 1, 0), brake_causes.slower_lead(fr),
-                              brake_causes.ped_ahead(fr), x[3], x[4], x[2], x[12])
+                              brake_causes.ped_ahead(fr), x[3], x[4], x[2], x[12], args.br_near_m)
                 if lab[t] == 0 and x[0] >= MOVING:
                     state_frames[st] += NEG_STRIDE
             X.append(x); Y.append(int(lab[t])); V.append(vid); O.append(int(which[t])); T.append(vid in test)
@@ -309,12 +315,17 @@ def main():
     print(f"[Brake random] {len(X)} frames ({int(Y.sum())} positive), train {int((~T).sum())}, test {int(T.sum())}")
     clf = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.08, max_leaf_nodes=31,
                                          class_weight="balanced", random_state=0)
-    clf.fit(X[~T], Y[~T])
+    drop = [f for f in args.br_drop.split(",") if f]
+    unknown = set(drop) - set(FEATURES)
+    if unknown:
+        raise ValueError(f"--br_drop: unknown features {sorted(unknown)}")
+    keep = [i for i, f in enumerate(FEATURES) if f not in drop]
+    clf.fit(X[~T][:, keep], Y[~T])
     Xt, Yt, Vt, Ot = X[T], Y[T], [v for v, t in zip(V, T) if t], O[T]
     STt = np.asarray([st for st, t in zip(ST, T) if t])
     FRt = np.asarray([f for f, t in zip(FR, T) if t])
     moving = Xt[:, 0] >= MOVING
-    s = clf.predict_proba(Xt)[:, 1]
+    s = clf.predict_proba(Xt[:, keep])[:, 1]
     neg = s[Yt == 0]
 
     def onset_scores(score):
@@ -338,10 +349,11 @@ def main():
         keys = {k for k, _v in by_cat[c]}
         imp = []
         if len(pos) >= 5:
-            for fi, name in enumerate(FEATURES):
+            for fi in keep:
+                name = FEATURES[fi]
                 Xp = Xt.copy()
                 Xp[:, fi] = rng.permutation(Xp[:, fi])
-                sp = clf.predict_proba(Xp)[:, 1]
+                sp = clf.predict_proba(Xp[:, keep])[:, 1]
                 scp = onset_scores(sp)
                 imp.append((a - auc([scp[k] for k in keys], sp[Yt == 0]), name))
             imp.sort(reverse=True)
@@ -407,7 +419,7 @@ def main():
             f"Negatives: test frames with no onset nearby, ego moving (>= {MOVING} m/s), of the cause's state "
             "(state classes: red / amber light, following (a lead within "
             f"{LEAD_FOLLOW_M:g} m or brake_causes' slower lead), pedestrian ahead, in / after junction, approach "
-            "(<= 30 m to the stop line), open road; R1: all moving frames). Timing: the onset's score 0.5-1.5 s "
+            f"(<= {args.br_near_m:g} m to the stop line), open road; R1: all moving frames). Timing: the onset's score 0.5-1.5 s "
             f"before vs the mean score of the same video's moving frames of that state {TIMING_EARLY[1] / 10:g}-"
             f"{TIMING_EARLY[0] / 10:g} s before; win rate 0.5 = the state cannot tell when. 'car following' = an "
             f"open-road onset with a lead within {LEAD_FOLLOW_M:g} m decelerating (<= {LEAD_FOLLOW_ACC} m/s2) or "
@@ -428,7 +440,9 @@ def main():
           "|---|---|---|---|---|---|---|"] + rows
     md += ["", "Minutes of moving test driving per state (negative frames): " +
            ", ".join(f"{k} {v / 600:.0f}" for k, v in state_frames.most_common())] + v2md
-    rep = config.sync_dir(args, "brake_random")
+    tag = f"brake_random_near{args.br_near_m:g}" + (f"_no-{'-'.join(drop)}" if drop else "")
+    md[0] += f" [approach <= {args.br_near_m:g} m" + (f"; without {', '.join(drop)}]" if drop else "]")
+    rep = config.sync_dir(args, tag)
     (rep / "brake_random.json").write_text(json.dumps({"overall_auc": overall, "causes": out, "v2": out2,
                                                        "features": FEATURES}, indent=1))
     (rep / "brake_random.md").write_text("\n".join(md) + "\n")
