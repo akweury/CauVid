@@ -12,8 +12,11 @@
 #   then unexplained_causes.py (+ column "unified+bp onsets") and one summary
 # a machine with the atoms of sumo_ped_l0s and sumo_ped_l1 and both predicate files (gallus):
 #   screen -dmS bponset bash -c "bash scripts/bp_onset.sh 0 1 2 3; exec bash"
+# Resume (the prepared data is cached; rules OOM in _pack and the former's 255-char file name fixed 2026-12-04):
+#   screen -dmS bponset bash -c "RESUME=1 bash scripts/bp_onset.sh 0 0 1 1; exec bash"
 # Logs: logs/bo_<ds>_<step>.log; summary: sumo_ped_l1/sync/<time>_bp_onset/summary.md (sync_results.sh -e sumo_ped_l1).
 GA=${1:-0}; GB=${2:-1}; GC=${3:-2}; GD=${4:-3}
+RESUME=${RESUME:-}
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 HEADS="av:AV-Brake,av:AV-Stop,av:AV-Mov"
 DUR="--durations True --duration_labels Brake,Stop,MovAway,Xing,XingFmLft,XingFmRht,Wait2X,Red,Amber"
@@ -36,8 +39,10 @@ one() {     # one <ds label> <exp> <predicates> <gpu A> <gpu B>
     || { echo "[bo] $ds: the atoms of $exp are not readable here ($atoms); atoms_share.sh pull first"; return 1; }
   [ -f "$pred" ] || { echo "[bo] $ds: no predicates $pred (onset_geo.sh makes them)"; return 1; }
   local c="--exp $exp $BASE --run_id 20261204-${tag}_lab --roles ahead,xing_ped $DUR --box_preds $pred --box_pred_onsets True"
-  run "${ds}_prepare" "$g1" --rule_lab -- $c --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || return 1
-  grep -E "\[Box preds\]|\[Durations\]" "logs/bo_${ds}_prepare.log" | head -3
+  if [ -z "$RESUME" ]; then
+    run "${ds}_prepare" "$g1" --rule_lab -- $c --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || return 1
+    grep -E "\[Box preds\]|\[Durations\]" "logs/bo_${ds}_prepare.log" | head -3
+  fi
   run "${ds}_rules" "$g1" --rule_lab -- $c --lab_mlp False --lab_fast True --lab_variants relaxed+exh_nn --lab_check True \
       --lab_heads $HEADS --lab_tag "$tag" &
   run "${ds}_former" "$g2" --rule_lab -- $c --lab_mlp_only True --lab_former factor --lab_heads $HEADS &

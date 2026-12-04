@@ -14,7 +14,9 @@ def save_json(data, file_path):
     JSONDecodeError in all_atoms.json while another run still wrote it)."""
     import os
     file_path = Path(file_path)
-    tmp = file_path.with_name(f".{file_path.name}.{os.getpid()}.tmp")
+    # a short temporary name: long result names (~250 chars, every input tag) plus ".<pid>.tmp" passed the 255-char
+    # limit (2026-12-04, box predicate onsets)
+    tmp = file_path.with_name(f".{file_path.name[:120]}.{os.getpid()}.tmp")
     try:
         with open(tmp, 'w') as f:
             json.dump(data, f, indent=2)

@@ -58,6 +58,7 @@ Run (server, with the run's MLP and training data):
       --run_id 20261121-173934_dgx-jing_1ca554
 Writes <output_dir>/rule_lab/rule_lab_<tag>.json.
 """
+import hashlib
 import math
 import time
 import os
@@ -2891,6 +2892,10 @@ def main():
         mtag = os.path.basename(str(cfg["mlp_model_file"])).replace(".pt", "")
         path = out_dir / (f"mlp_only_{mtag}_{args.lab_eval_split}{cfg['toy']['tag'] if cfg.get('toy') else ''}"
                           + (f"_{args.lab_tag}" if args.lab_tag else "") + ".json")
+        if len(path.name) > 250:        # the file system limit is 255: the duration label list -> a short hash
+            path = path.with_name(re.sub(r"(_dur_v1)((?:-[A-Za-z0-9]+)+)",
+                                         lambda m: m.group(1) + "-h" + hashlib.md5(m.group(2).encode()).hexdigest()[:6],
+                                         path.name))
         utils_data.save_json({"mlp_model_file": str(cfg["mlp_model_file"]), "eval_videos": len(eval_ids),
                               "per_head": per_head}, path)
         print(f"[Rule lab] --lab_mlp_only: {len(heads)} heads, macro AP "

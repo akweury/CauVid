@@ -51,8 +51,13 @@ def _pack(bits):
     pad = (-L) % 8
     if pad:
         bits = torch.cat([bits, bits.new_zeros((B, pad))], dim=1)
-    weights = (2 ** torch.arange(8, device=bits.device)).view(1, 1, 8)
-    return (bits.view(B, -1, 8).long() * weights).sum(dim=2).to(torch.uint8)
+    # bit by bit in uint8 (2026-12-04: the int64 product of all bits at once was 8 bytes per bit, 14 GB with the
+    # box predicate onsets)
+    bits = bits.view(B, -1, 8)
+    out = torch.zeros(bits.shape[:2], dtype=torch.uint8, device=bits.device)
+    for k in range(8):
+        out |= bits[:, :, k].to(torch.uint8) << k
+    return out
 
 
 def _unpack(packed, L, device):
