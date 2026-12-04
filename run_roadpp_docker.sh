@@ -141,6 +141,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.alarm_eval"
     elif [[ "$arg" == "--sparse_rules" ]]; then
         ENTRY_MODULE="src.exp_roadpp.sparse_rules"
+    elif [[ "$arg" == "--generalize" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.generalize"
     elif [[ "$arg" == "--box_invent" ]]; then
         ENTRY_MODULE="src.exp_roadpp.box_invent"
     elif [[ "$arg" == "--brake_causes" ]]; then

@@ -296,3 +296,8 @@ Summary: sumo_ped_l1/sync/<time>_onset_dur/summary.md (./sync_results.sh -e sumo
 gallus:
 screen -dmS unified bash -c "bash scripts/unified_why.sh 0; exec bash"
 Summary: sumo_ped_l1/sync/<time>_unified_why/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## generalize (2026-12-04): generalization layer over the onset sparse rules (siblings, age ranges, substitutes)
+gallus (after onset_dur):
+screen -dmS gen bash -c "bash scripts/generalize.sh 1 3; exec bash"
+Summary: sumo_ped_l1/sync/<time>_generalize_onset/summary.md (./sync_results.sh -e sumo_ped_l1)
