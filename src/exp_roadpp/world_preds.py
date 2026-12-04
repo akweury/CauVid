@@ -21,7 +21,7 @@ from pathlib import Path
 
 import torch
 
-VERSION = "w1"
+VERSION = "w2"      # w2 (2026-12-04): + junction_reach (time to the junction)
 FPS = 10
 # (name, quantity, op, cut)
 PREDICATES = [
@@ -31,6 +31,8 @@ PREDICATES = [
     ("dspeed1s_lt_m1", "dspeed_1s", "<", -1.0), ("dspeed1s_gt_1", "dspeed_1s", ">", 1.0),
     ("to_junction_lt_5", "to_junction", "<", 5.0), ("to_junction_lt_15", "to_junction", "<", 15.0),
     ("to_junction_lt_30", "to_junction", "<", 30.0), ("to_junction_lt_60", "to_junction", "<", 60.0),
+    ("junction_reach_lt_2", "junction_reach", "<", 2.0), ("junction_reach_lt_4", "junction_reach", "<", 4.0),
+    ("junction_reach_lt_6", "junction_reach", "<", 6.0),
     ("in_junction", "in_junction", ">", 0.5), ("after_junction", "after_junction", ">", 0.5),
     ("turning_right", "yaw_rate_1s", ">", 5.0), ("turning_left", "yaw_rate_1s", "<", -5.0),
     ("lead_gap_lt_10", "lead_gap", "<", 10.0), ("lead_gap_lt_25", "lead_gap", "<", 25.0),
@@ -95,6 +97,10 @@ def frame_quantities(frames):
                 row[qi["acc"]] = a["acc"]
                 tj, inj, aft = _to_junction(a["road"], a["lane_len"], a["lane_pos"])
                 row[qi["to_junction"]], row[qi["in_junction"]], row[qi["after_junction"]] = tj, inj, aft
+                # time to the junction at the current speed (2026-12-04, brake_random v2b: the junction slow-down
+                # begins 30-60 m before the stop line and the speed adds to the distance: a time, not a distance;
+                # observable as the looming of the junction's landmarks, tau = size / growth rate)
+                row[qi["junction_reach"]] = tj / max(a["speed"], 0.5)
                 if aid in lead:
                     gap, nxt = lead[aid]
                     o = fr["veh"][nxt]

@@ -22,7 +22,7 @@ from src.exp_roadpp import box_depth, box_invent, box_oracle, duration
 
 TYPES = ("ego",)             # the vehicle / pedestrian concepts barely beat the trivial F1 (quick run 2026-12-03)
 MIN_GAIN = 0.1
-ONSET_CONCEPTS = ("to_junction", "in_junction", "after_junction", "lead_", "ped_")
+ONSET_CONCEPTS = ("to_junction", "junction_reach", "in_junction", "after_junction", "lead_", "ped_")
 ONSET_RANGES = [(0, 0), (0, 1), (0, 2), (2, 3), (4, 5)]     # bins of duration.BINS: [0-5) [0-10) [0-20) [10-40) [40+)
 
 

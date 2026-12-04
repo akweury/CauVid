@@ -21,21 +21,25 @@ ROOT = sys.argv[1] if len(sys.argv) > 1 else "/storage-01/ml-jsha/CauVid_output/
 TOL = 5                 # frames between the sparse run's onset frame and brake_causes' onset
 HEAD = "av:AV-Brake"
 DATASETS = [("L0s", "sumo_ped_l0s", [("base", "*_pedl0s"), ("onset", "*_l0sdur"), ("unified", "*_l0su"),
-                                    ("onset+geosize", "*_l0sdz"), ("unified+bp onsets", "*_l0suo")]),
+                                    ("onset+geosize", "*_l0sdz"), ("unified+bp onsets", "*_l0suo"),
+                                    ("+junction reach", "*_l0sur")]),
             ("L1", "sumo_ped_l1", [("base", "*_pedl1"), ("onset", "*_l1dur"), ("unified", "*_l1u"),
-                                  ("onset+geosize", "*_l1dz"), ("unified+bp onsets", "*_l1uo")])]
+                                  ("onset+geosize", "*_l1dz"), ("unified+bp onsets", "*_l1uo"),
+                                  ("+junction reach", "*_l1ur")])]
 SHORT = {"R1 pedestrian (injected)": "R1", "R3 lead brakes (injected)": "R3", "other injected rule": "other inj.",
          "red / amber light": "red", "slower lead": "lead", "pedestrian ahead (no R1)": "ped (no R1)",
          "in junction, turning": "in jun. turn", "in junction, straight": "in jun. str.", "approach, turning":
-         "appr. turn", "approach, straight": "appr. str.", "after junction": "after jun.", "open road": "open road"}
+         "appr. turn", "approach, straight": "appr. str.", "after junction": "after jun.", "car following": "follow",
+         "open road": "open road"}
 ORDER = ("R1 pedestrian (injected)", "R3 lead brakes (injected)", "other injected rule", "red / amber light",
          "slower lead", "pedestrian ahead (no R1)", "in junction, turning", "in junction, straight",
-         "approach, turning", "approach, straight", "after junction", "open road")
+         "approach, turning", "approach, straight", "after junction", "car following", "open road")
 NEEDS = {"R1 pedestrian (injected)": "injected rule", "R3 lead brakes (injected)": "injected rule",
          "red / amber light": "distance to the stop line + light", "slower lead": "lead gap / closing speed",
          "pedestrian ahead (no R1)": "pedestrian in the path, distance", "approach, straight": "distance to the junction + speed",
          "approach, turning": "distance to the junction + turn", "in junction, straight": "junction geometry",
-         "in junction, turning": "junction geometry", "after junction": "-", "open road": "none (random dawdling)"}
+         "in junction, turning": "junction geometry", "after junction": "-",
+         "car following": "lead gap / closing (decelerating lead)", "open road": "none (random dawdling)"}
 
 
 def newest(pattern, keep=lambda f: True):

@@ -30,7 +30,9 @@ LOOK_FRAMES = 20         # frames before the onset checked for the light
 TIMES = (-2, -1, 0, 1)   # s from the onset of the example frames
 ORDER = ("R1 pedestrian (injected)", "R3 lead brakes (injected)", "other injected rule", "red / amber light",
          "slower lead", "pedestrian ahead (no R1)", "in junction, turning", "in junction, straight",
-         "approach, turning", "approach, straight", "after junction", "open road")
+         "approach, turning", "approach, straight", "after junction", "car following", "open road")
+NEAR_M = 60.0       # m to the junction for "approach" (2026-12-04: 30 m left SUMO's junction slow-down that begins
+                    # 30-60 m before the stop line as "open road"; brake_random v2b: at 60 m no open-road brake remains)
 
 
 def heading(angle):
@@ -79,9 +81,10 @@ def ped_ahead(frame):
     return False
 
 
-def classify(ctx, red, lead, ped, near_m=30.0):
+def classify(ctx, red, lead, ped, near_m=NEAR_M, follow=False):
     """The first category of ORDER that holds for an onset's context (`residual_clips.event_context`) and the
-    light / lead / pedestrian checks."""
+    light / lead / pedestrian checks; follow: a lead decelerating / closing in the 2 s before
+    (`brake_random.car_following`) turns "open road" into "car following"."""
     rules = set(ctx.get("rules_fired") or [])
     if "R1" in rules:
         return ORDER[0]
@@ -102,7 +105,7 @@ def classify(ctx, red, lead, ped, near_m=30.0):
         return ORDER[8] if turning else ORDER[9]
     if ctx.get("after"):
         return ORDER[10]
-    return ORDER[11]
+    return ORDER[11] if follow else ORDER[12]
 
 
 def charts(rows, counts, out):
@@ -177,10 +180,12 @@ def main():
     from src.exp_roadpp import config, residual_clips, rtpt_utils, utils_pipe
     from src.exp_roadpp.synth.sumo import render as sumo_render
     from src.exp_roadpp.synth.sumo.run import ego_brake_onsets
+    from src.exp_roadpp.brake_random import car_following
     parser = utils_pipe.get_parser()
     parser.add_argument("--bc_videos", type=int, default=0, help="the first videos (sorted; 0: all)")
     parser.add_argument("--bc_examples", type=int, default=3, help="rendered example onsets per non-R1 category")
     parser.add_argument("--bc_seed", type=int, default=0)
+    parser.add_argument("--bc_near_m", type=float, default=NEAR_M, help="m to the junction for 'approach'")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     dataset = Path(args.dataset_path)
@@ -203,8 +208,10 @@ def main():
             red = red_ahead(world, w_on)
             lead = slower_lead(world[w_before])
             ped = ped_ahead(world[w_before]) or ped_ahead(world[w_on])
-            rows.append({"vid": vid, "onset": onset, "category": classify(ctx, red, lead, ped),
-                         "red": red, "slower_lead": lead, "ped_ahead": ped, "ctx": ctx})
+            follow = car_following(world, w_on)
+            rows.append({"vid": vid, "onset": onset,
+                         "category": classify(ctx, red, lead, ped, args.bc_near_m, follow),
+                         "red": red, "slower_lead": lead, "ped_ahead": ped, "car_following": follow, "ctx": ctx})
     counts = Counter(r["category"] for r in rows)
     out = config.sync_dir(args, "brake_causes")
     charts(rows, counts, out)

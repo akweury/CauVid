@@ -253,7 +253,7 @@ def main():
     parser = utils_pipe.get_parser()
     parser.add_argument("--br_videos", type=int, default=0, help="the first videos (sorted; 0: all)")
     parser.add_argument("--br_perm", type=int, default=8, help="top features listed per cause (permutation)")
-    parser.add_argument("--br_near_m", type=float, default=30.0,
+    parser.add_argument("--br_near_m", type=float, default=60.0,
                         help="m to the junction / stop line below which a brake / frame counts as 'approach' "
                              "(brake_causes default 30; v2: the open-road onsets all lie at 30-60 m)")
     parser.add_argument("--br_drop", type=str, default="",
@@ -286,8 +286,7 @@ def main():
             red = brake_causes.red_ahead(world, w_on)
             lead = brake_causes.slower_lead(world[w_b])
             ped = brake_causes.ped_ahead(world[w_b]) or brake_causes.ped_ahead(world[w_on])
-            c = brake_causes.classify(ctx, red, lead, ped, near_m=args.br_near_m)
-            cat_of[(vid, o)] = "car following" if c == "open road" and car_following(world, w_on) else c
+            cat_of[(vid, o)] = brake_causes.classify(ctx, red, lead, ped, args.br_near_m, car_following(world, w_on))
         runs = ped_starts(world)
         triggers = defaultdict(list)
         for f in firings:

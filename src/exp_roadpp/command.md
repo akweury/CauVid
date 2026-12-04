@@ -328,3 +328,9 @@ Summary: sumo_ped_l1/sync/<time>_bp_onset/summary.md (./sync_results.sh -e sumo_
 a machine with both atoms, CPU only:
 screen -dmS brandom bash -c "bash scripts/brake_random.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_brake_random/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## junction_reach (2026-12-04): time to the junction as a concept; brake_causes with approach <= 60 m + car following
+box_invent (geo/size) with the new world_preds w2 concepts junction_reach_lt_2/4/6, then the bp_onset representation
+(tag <ds>ur), sparse, why_eval, unexplained_causes (re-categorised). felis:
+screen -dmS jreach bash -c "bash scripts/junction_reach.sh 2 3 4 5; exec bash"
+Summary: sumo_ped_l1/sync/<time>_junction_reach/summary.md (./sync_results.sh -e sumo_ped_l1)
