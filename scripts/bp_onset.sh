@@ -43,16 +43,22 @@ one() {     # one <ds label> <exp> <predicates> <gpu A> <gpu B>
     run "${ds}_prepare" "$g1" --rule_lab -- $c --lab_prepare_only True --lab_mlp False --lab_eval_split valtest || return 1
     grep -E "\[Box preds\]|\[Durations\]" "logs/bo_${ds}_prepare.log" | head -3
   fi
+  # one GPU per dataset (g1 = g2): one job at a time on it (2026-12-04: rules mining OOM next to the AtomFormer, 20 GB
+  # each); two GPUs: the rules and the AtomFormer in parallel
+  local par=""; [ "$g1" != "$g2" ] && par=1
   run "${ds}_rules" "$g1" --rule_lab -- $c --lab_mlp False --lab_fast True --lab_variants relaxed+exh_nn --lab_check True \
       --lab_heads $HEADS --lab_tag "$tag" &
-  run "${ds}_former" "$g2" --rule_lab -- $c --lab_mlp_only True --lab_former factor --lab_heads $HEADS &
+  [ -z "$par" ] && wait
+  run "${ds}_former" "$g2" --rule_lab -- $c --lab_mlp_only True --lab_former factor --lab_heads $HEADS
   wait
   run "${ds}_sparse" "$g1" --sparse_rules -- $c --lab_former factor --sp_heads av:AV-Brake --sp_definitional exclude \
       --sp_rules "*_$tag" || return 1
   local why="--lab_former factor --we_dataset ${exp}_why --we_source $exp --we_rules *_$tag"
   run "${ds}_why_injected" "$g1" --why_eval -- $c $why --we_truth injected &
+  [ -z "$par" ] && wait
   run "${ds}_why_butfor" "$g2" --why_eval -- $c $why --we_truth butfor &
-  run "${ds}_gen" "$g1" --generalize -- $c --lab_former factor --gen_rules "*_$tag" &
+  [ -z "$par" ] && wait
+  run "${ds}_gen" "$g1" --generalize -- $c --lab_former factor --gen_rules "*_$tag"
   wait
 }
 
