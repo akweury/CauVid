@@ -1,0 +1,191 @@
+{
+ "note": "Diagnosis only (2026-12-06): batches 2 (right of way) + 4 (queue before the junction) in one file for new levels (L2); SUMO truth (wq:, tier C); never part of the learned model.",
+ "hypotheses": [
+  {
+   "name": "approach alone 3 s",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "approach, all-way stop",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:jc_allway>0.5"
+   ]
+  },
+  {
+   "name": "approach, priority junction, side road",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:jc_priority>0.5",
+    "wq:ego_main_road<0.5"
+   ]
+  },
+  {
+   "name": "approach, priority junction, main road",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:jc_priority>0.5",
+    "wq:ego_main_road>0.5"
+   ]
+  },
+  {
+   "name": "approach, signal, not red",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:jc_tl>0.5",
+    "!wq:tl_red>0.5"
+   ]
+  },
+  {
+   "name": "approach, signal, red / amber",
+   "rule": [
+    "wq:t_junction<4",
+    "ego:AV-Mov",
+    "wq:jc_tl>0.5",
+    "wq:tl_red>0.5"
+   ]
+  },
+  {
+   "name": "approach, all-way stop, 5 s",
+   "rule": [
+    "wq:t_junction<5",
+    "ego:AV-Mov",
+    "wq:jc_allway>0.5"
+   ]
+  },
+  {
+   "name": "approach, side road, 5 s",
+   "rule": [
+    "wq:t_junction<5",
+    "ego:AV-Mov",
+    "wq:jc_priority>0.5",
+    "wq:ego_main_road<0.5"
+   ]
+  },
+  {
+   "name": "approach, side road, vehicle in junction",
+   "rule": [
+    "wq:t_junction<4",
+    "wq:jc_priority>0.5",
+    "wq:ego_main_road<0.5",
+    "wq:vinj_d<30"
+   ]
+  },
+  {
+   "name": "approach, main road, pedestrian on crossing",
+   "rule": [
+    "wq:t_junction<4",
+    "wq:jc_priority>0.5",
+    "wq:ego_main_road>0.5",
+    "wq:pcross_d<25"
+   ]
+  },
+  {
+   "name": "approach & lead before the stop line",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:lead_before_stopline>0.5"
+   ]
+  },
+  {
+   "name": "approach & lead before the stop line & closing",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:lead_before_stopline>0.5",
+    "wq:lead_closing>1"
+   ]
+  },
+  {
+   "name": "approach & lead before the stop line & ttc < 4",
+   "rule": [
+    "wq:t_junction<4",
+    "ego:AV-Mov",
+    "wq:lead_before_stopline>0.5",
+    "wq:lead_ttc<4"
+   ]
+  },
+  {
+   "name": "lead before the stop line & closing (no timing)",
+   "rule": [
+    "ego:AV-Mov",
+    "wq:lead_before_stopline>0.5",
+    "wq:lead_closing>1"
+   ]
+  },
+  {
+   "name": "lead before the stop line & ttc < 4 (no timing)",
+   "rule": [
+    "ego:AV-Mov",
+    "wq:lead_before_stopline>0.5",
+    "wq:lead_ttc<4"
+   ]
+  },
+  {
+   "name": "approach & queue of 2+",
+   "rule": [
+    "wq:t_junction<4",
+    "ego:AV-Mov",
+    "wq:queue_n>1.5"
+   ]
+  },
+  {
+   "name": "approach & no lead before the stop line (control)",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "!wq:lead_before_stopline>0.5"
+   ]
+  },
+  {
+   "name": "approach & lead entered, vehicle in junction (control)",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "!wq:lead_before_stopline>0.5",
+    "wq:vinj_d<30"
+   ]
+  },
+  {
+   "name": "approach & must yield or queue: side road",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:jc_priority>0.5",
+    "wq:ego_main_road<0.5"
+   ]
+  },
+  {
+   "name": "approach & must yield or queue: all-way",
+   "rule": [
+    "wq:t_junction<3",
+    "ego:AV-Mov",
+    "wq:jc_allway>0.5"
+   ]
+  },
+  {
+   "name": "lead closing seen in the boxes & approach",
+   "rule": [
+    "wq:t_junction<3",
+    "veh.centre:grows>0.05",
+    "veh.centre:tau<4"
+   ]
+  },
+  {
+   "name": "lead closing seen in the boxes (no timing)",
+   "rule": [
+    "ego:AV-Mov",
+    "veh.centre:grows>0.05",
+    "veh.centre:tau<4"
+   ]
+  }
+ ]
+}

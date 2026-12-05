@@ -398,3 +398,9 @@ Summary: sumo_ped_l1/sync/<time>_agent_concepts_all/summary.md (./sync_results.s
 prediction horizon report (recall / event P / FA at 0.5..5 s; warning time per cause). felis:
 screen -dmS horizon bash -c "bash scripts/horizon.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_horizon_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## ped_l2 (2026-12-06): curriculum L2 overnight: ego may turn, vehicles 0.4 / s, pedestrians 0.08 / s, R1 + R3
+gen -> atoms -> brake_causes -> approach_profile, prim base W5/W20, truth + hypotheses h24, concept_loop forced ->
+prim bk+inv -> agent_concepts -> prim full W5/W20 -> fail_viz. felis:
+screen -dmS pedl2 bash -c "bash scripts/ped_l2.sh 3; exec bash"
+Summary: sumo_ped_l2/sync/<time>_l2_all/summary.md (./sync_results.sh -e sumo_ped_l2)

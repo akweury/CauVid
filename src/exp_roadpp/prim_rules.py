@@ -94,6 +94,8 @@ MIN_OFF = 10                        # = duration.MIN_OFF_FRAMES
 WINDOW = int(os.environ.get("PR_WINDOW", 5))          # --pr_window (frames predicted ahead; via the environment so
 NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW), 2      # spawned workers see it too)
 LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
+BUDGETS = (0.25, 0.5, 1.0, 1.5)                       # false alarms per minute of the fixed-budget comparison
+TARGET_CAUSES = ("approach, straight", "pedestrian ahead (no R1)", "approach, turning")
 BEAM_PER_ONSET = 3
 MIN_LABEL_FRAMES = 20
 CANONICAL = {"R1 (injected)": [("ego:AV-Mov", "ped.any:Xing*@[10-20)"), ("ego:AV-Mov", "ped.any:Xing*@[5-20)"),
@@ -1428,7 +1430,7 @@ def main():
             j = max(c, key=lambda j: prec_b[j])
             for form in ("A", "B"):
                 invented[form].append({**conj(base[j]), "carried": True, "cluster": -1})
-        sets = {"p1": [conj([("x", a) for a in sorted(rules[i])]) for i in kept],
+        sets = {"p1": [{**conj([("x", a) for a in sorted(rules[i])]), "val_precision": float(vprec[i])} for i in kept],
                 "M": [conj(b) for b in base]}
         for form in ("A", "B"):
             rs = []
@@ -1557,6 +1559,34 @@ def main():
         leads = [int(round(x * FPS)) for x in LEADS_S]
         hz = {nm_: {"ev": {L: [0, 0, 0] for L in leads}, "warn": [], "risk": 0, "n": 0} for nm_ in ("A", "R", "gbm")}
 
+        # fixed false-alarm budgets: the rules of p1 / R added by val precision (prefixes on a geometric grid)
+        bud = {}
+        for key in ("p1", "R"):
+            rs_ = sets.get(key, [])
+            order_ = sorted(range(len(rs_)), key=lambda j: -rs_[j].get("val_precision", 0.0))
+            ks_ = sorted({min(len(order_), int(round(1.3 ** e))) for e in range(0, 60)} - {0})
+            bud[key] = {"order": order_, "ks": ks_, "acc": {k: [0, 0, 0, 0, 0] for k in ks_},
+                        "cz": {k: Counter() for k in ks_}, "n_cz": Counter()}
+
+        def bud_add(key, fs_, onsets, active, vid):
+            b_ = bud[key]
+            u = np.zeros(len(active), bool)
+            done = 0
+            for k in b_["ks"]:
+                for j in b_["order"][done:k]:
+                    u |= fs_[j]
+                done = k
+                c_ = event_counts(u, onsets, active, args.pr_episode_gap, args.pr_event_lead)
+                b_["acc"][k] = [x + y for x, y in zip(b_["acc"][k], c_)]
+                ua = u & ~active
+                for o in onsets:
+                    if ua[max(0, o - args.pr_event_lead):o].any():
+                        b_["cz"][k][cause((vid, o))] += 1
+            if key == "R":
+                for o in onsets:
+                    bud["n_cz"] = bud.get("n_cz", Counter())
+                    bud["n_cz"][cause((vid, o))] += 1
+
         def hz_add(key, f, onsets, active, vid):
             st_, wn_ = lead_stats(f, onsets, active, args.pr_episode_gap, leads)
             for L in leads:
@@ -1581,6 +1611,8 @@ def main():
                     ev_acc[nm_] = [x + y for x, y in zip(ev_acc[nm_], c_)]
                     if nm_ in ("A", "R"):
                         hz_add(nm_, u, onsets, active, vid)
+                    if nm_ in bud:
+                        bud_add(nm_, fs, onsets, active, vid)
                     ua = u & ~active
                     for o in onsets:
                         cz = cause((vid, o))
@@ -1673,6 +1705,43 @@ def main():
                 inv_rep["gbm_only"] = {"onsets": gonly, "rules_only": aonly, "atoms": lift,
                                        "by_cause": Counter(c for _v, _o, c in gonly)}
         inv_rep["horizon"] = hz
+        # the budgets: the largest prefix within each budget; the GBM's best threshold within it
+        n_cz = bud.get("n_cz", Counter())
+        btab = {}
+        for B in BUDGETS:
+            row = {}
+            for key in ("p1", "R"):
+                b_ = bud[key]
+                best = None
+                for k in b_["ks"]:
+                    tp_, fp_, det_, non_, risk_ = b_["acc"][k]
+                    fa = fp_ / max(risk_ / FPS / 60, 1e-9)
+                    if fa <= B and (best is None or det_ > best["det"]):
+                        best = {"k": k, "det": det_, "recall": det_ / max(non_, 1),
+                                "precision": tp_ / max(tp_ + fp_, 1), "fa": fa,
+                                "cz": {c: b_["cz"][k][c] / max(n_cz[c], 1) for c in TARGET_CAUSES}}
+                row[key] = best
+            if gbm_scores:
+                allsc_ = np.concatenate([g[0] for g in gbm_scores])
+                bestg = None
+                for th in np.unique(np.quantile(allsc_, np.linspace(0.5, 0.9995, 60))):
+                    acc_, czc = [0, 0, 0, 0, 0], Counter()
+                    for sc, o_, a_, vid, *_r in gbm_scores:
+                        f_ = sc >= th
+                        acc_ = [x + y for x, y in zip(acc_, event_counts(f_, o_, a_, args.pr_episode_gap,
+                                                                         args.pr_event_lead))]
+                        fa_ = f_ & ~a_
+                        for o in o_:
+                            if fa_[max(0, o - args.pr_event_lead):o].any():
+                                czc[cause((vid, o))] += 1
+                    fa = acc_[1] / max(acc_[4] / FPS / 60, 1e-9)
+                    if fa <= B and (bestg is None or acc_[2] > bestg["det"]):
+                        bestg = {"det": acc_[2], "recall": acc_[2] / max(acc_[3], 1),
+                                 "precision": acc_[0] / max(acc_[0] + acc_[1], 1), "fa": fa,
+                                 "cz": {c: czc[c] / max(n_cz[c], 1) for c in TARGET_CAUSES}}
+                row["gbm"] = bestg
+            btab[B] = row
+        inv_rep["budgets"] = btab
         inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M", "R")}
         inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B", "R")}
         inv_rep["clusters"] = (len(big), len(small))
@@ -1804,6 +1873,21 @@ def main():
                 md.append(f"| {rank + 1} | {inv_rep['texts'][nm_][j]}{tag} | {rr['val_precision']:.2f} | {p_:.2f} | "
                           f"{F['rule_event_precision'][j]:.2f} | {int(o_.sum())} | {main_c} |")
         md.append("")
+    btab = inv_rep.get("budgets") if inv_rep else None
+    if btab:
+        md += ["## Fixed false-alarm budgets (events, tolerance %.0f s)" % (args.pr_event_lead / FPS), "",
+               "Rules of p1 (all kept) and of R added by their val precision until the budget is spent; the GBM's best "
+               "threshold within it. Cells: rules used / onset recall / event precision / FA/min; then the recall of "
+               + ", ".join(TARGET_CAUSES) + ".", "",
+               "| FA/min budget | p1 prefix | R prefix | GBM | p1: " + " / ".join(c.split(" (")[0] for c in TARGET_CAUSES)
+               + " | R: same | GBM: same |", "|---|---|---|---|---|---|---|"]
+        f_ = lambda b, k=True: "-" if not b else ((f"{b['k']} / " if k and "k" in b else "")
+                                                   + f"{b['recall']:.2f} / {b['precision']:.2f} / {b['fa']:.2f}")
+        c_ = lambda b: "-" if not b else " / ".join(f"{b['cz'][c]:.2f}" for c in TARGET_CAUSES)
+        for B, row in btab.items():
+            md.append(f"| {B:g} | {f_(row.get('p1'))} | {f_(row.get('R'))} | {f_(row.get('gbm'), False)} | "
+                      f"{c_(row.get('p1'))} | {c_(row.get('R'))} | {c_(row.get('gbm'))} |")
+        md.append("")
     hz = inv_rep.get("horizon") if inv_rep else None
     if hz:
         md += ["## Prediction horizon: how early (tolerance L before the onset)", "",
@@ -1910,6 +1994,7 @@ def main():
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
                    "missed_train": inv_rep.get("missed_train"), "window": WINDOW,
+                   "budgets": {str(B): row for B, row in (inv_rep.get("budgets") or {}).items()},
                    "horizon": {k: {"ev": {str(L): v for L, v in h_["ev"].items()}, "n": h_["n"], "risk": h_["risk"],
                                    "warn": h_["warn"]} for k, h_ in (inv_rep.get("horizon") or {}).items()},
                    "time_s": {"extraction": t_ex, "search": t_se, "invention": t_inv, "total": t_all}}, fh, indent=1,

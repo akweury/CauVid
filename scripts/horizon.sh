@@ -6,7 +6,8 @@
 #   full  primitives + right of way (bk:) + perception predicates (logs/bk_<ds>_cp.log) + agent concepts
 #         (logs/ac_<ds>.log)
 # Every report has the prediction horizon: recall / event precision / FA/min at tolerances 0.5 .. 5 s for A, R and the
-# GBM at R's FA/min, and the warning time (s from the start of the alarm episode to the onset) per cause.
+# GBM at R's FA/min, and the warning time (s from the start of the alarm episode to the onset) per cause; and the
+# fixed false-alarm budgets (0.25 / 0.5 / 1 / 1.5 per min): rules of p1 / R added by val precision vs the GBM.
 # A machine with the SUMO datasets and split.json; bk_split and agent_concepts run before (felis):
 #   screen -dmS horizon bash -c "bash scripts/horizon.sh; exec bash"
 # Logs: logs/hz_<ds>_<cfg>_w<W>.log; summary: sumo_ped_l1/sync/<time>_horizon_all/summary.md
@@ -48,6 +49,7 @@ mkdir -p "$OUT"
         if [ -n "$p" ] && [ -f "$p" ]; then
           cp "$p" "$OUT/prim_rules_${ds}_${cfg}_w${W}.md"; cp "${p%.md}.json" "$OUT/prim_rules_${ds}_${cfg}_w${W}.json" 2>/dev/null
           grep -E "^\| (p1|A|R): |^\| gradient-boosted model at FA/min <= R" "$p"
+          sed -n '/^## Fixed false-alarm/,/^## /p' "$p" | sed '$d'
           sed -n '/^## Prediction horizon/,/^## /p' "$p" | sed '$d'
           grep -n "^| cause | test onsets | p1" -A9 "$p" | grep -E "approach|pedestrian ahead" | cut -d'|' -f2-
         else
@@ -57,5 +59,5 @@ mkdir -p "$OUT"
     done
   done
 } > "$OUT/summary.md"
-grep -E "^# l|^\| (A|R): |^\| (A: m-of-n|R: A \+ residual|GBM at R's FA/min) \| [0-9]|^\| (all|approach, straight|pedestrian ahead \(no R1\)) \|" "$OUT/summary.md" | head -120
+grep -E "^# l|^\| (0.25|0.5|1|1.5) \| " "$OUT/summary.md" | head -120
 echo "[hz] all done ($(date '+%F %T')); summary: $OUT/summary.md"
