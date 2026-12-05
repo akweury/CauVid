@@ -206,8 +206,8 @@ def main():
     parser.add_argument("--cp_inv_rules", type=int, default=10, help="rules of an invented predicate at most")
     parser.add_argument("--cp_min_gain", type=int, default=5, help="covered train onsets a round must add")
     parser.add_argument("--cp_tries", type=int, default=3, help="candidates tried per round (no gain: withdrawn)")
-    parser.add_argument("--cp_pos_rows", type=int, default=20000)
-    parser.add_argument("--cp_neg_rows", type=int, default=40000)
+    parser.add_argument("--cp_pos_rows", type=int, default=6000, help="concept rows: positives (minutes per try)")
+    parser.add_argument("--cp_neg_rows", type=int, default=15000)
     parser.add_argument("--cp_pool", type=int, default=40, help="residual cues (enriched, no near copies)")
     for a, v in (("beam", 300), ("children", 40), ("max_len", 3), ("min_onsets", 5), ("min_val_onsets", 3)):
         parser.add_argument(f"--cp_{a}", type=int, default=v)
@@ -435,7 +435,7 @@ def main():
                    f"R {pd['val_recall']:.2f}; head +{gain} train onsets, {used} rules use it"}
             rep["tries"].append(tr_)
             print(f"[CP] round {rnd}: try {best['concept']}: {tr_['result']}; {time.time() - t0:.0f} s", flush=True)
-            if gain >= args.cp_min_gain:
+            if gain >= args.cp_min_gain and used > 0:     # a gain no rule owes to the predicate is search noise
                 pd.pop("_col")
                 preds.append(pd)
                 rep["pred"] = pd

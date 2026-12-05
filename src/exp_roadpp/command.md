@@ -368,3 +368,7 @@ learnable / novelty; top 3 tried per round, kept if the head rules cover more tr
 --pr_inv spec vs without. CPU, L0s and L1 in parallel. felis:
 screen -dmS cloop bash -c "bash scripts/concept_loop.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_concept_loop_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## truth_bound (2026-12-05): upper bound with SUMO truth concepts (wq:) as atoms vs without (analysis, tier C)
+screen -dmS tbound bash -c "bash scripts/truth_bound.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_truth_bound_all/summary.md (./sync_results.sh -e sumo_ped_l1)

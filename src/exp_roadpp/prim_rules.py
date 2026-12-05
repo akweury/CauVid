@@ -234,9 +234,10 @@ def select_index(qs, present, which):
 _G = {}
 
 
-def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None, inv=None, names_prim=None):
+def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None, inv=None, names_prim=None,
+          truth=None):
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
-              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim)
+              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth)
 
 
 def inv_cols(X, names_pos, preds):
@@ -262,13 +263,55 @@ def inv_cols(X, names_pos, preds):
     return np.stack(out, axis=1) if out else np.zeros((len(X), 0), bool)
 
 
-def base_atoms(T, agents, ego):
-    """The positive atoms of one video: the primitives, the invented predicates (--pr_inv), the extra atoms."""
+def world_q(vid, T):
+    """(T, len(concept_loop.QUANT)) SUMO world quantities of the ego (cached per video; nan without a world file)."""
+    from src.exp_roadpp import concept_loop
+    tr = _G["truth"]
+    cpath = Path(tr["cache_dir"]) / f"{vid}.npy"
+    if cpath.exists():
+        Q = np.load(cpath)
+    else:
+        wpath = Path(tr["world_dir"]) / f"{vid}.json.gz"
+        if not wpath.exists():
+            return np.full((T, len(concept_loop.QUANT)), np.nan, dtype=np.float32)
+        import gzip
+        with gzip.open(wpath, "rt") as fh:
+            Q = concept_loop.world_quantities(json.load(fh))
+        try:
+            np.save(cpath, Q)
+        except OSError:
+            pass
+    out = np.full((T, Q.shape[1]), np.nan, dtype=np.float32)
+    out[:min(T, len(Q))] = Q[:T]
+    return out
+
+
+def truth_cols(vid, T):
+    """(T, len(cands)) bool SUMO-truth concepts "wq:<quantity><op><cut>" (--pr_truth: an upper-bound analysis only,
+    tier C; never a predicate of the learned language)."""
+    tr = _G.get("truth")
+    if not tr:
+        return np.zeros((T, 0), bool)
+    Q = world_q(vid, T)
+    with np.errstate(invalid="ignore"):
+        return np.stack([(Q[:, j] < c) if op == "<" else (Q[:, j] > c) for _n, j, op, c in tr["cands"]], axis=1)
+
+
+def truth_quantities(path):
+    """Worker: the world quantities of one video's frames (the cut pass of --pr_truth)."""
+    vid = Path(path).name[:-len("_gt.json")]
+    T = int(json.loads(Path(path).read_text())["data"].get("numf") or 0) or 1
+    return world_q(vid, T)[::5]
+
+
+def base_atoms(T, agents, ego, vid=None):
+    """The positive atoms of one video: the primitives, the invented predicates (--pr_inv), the extra atoms, the
+    truth concepts (--pr_truth, analysis)."""
     X = video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"])
     inv = _G.get("inv")
     if inv:
         X = np.concatenate([X, inv_cols(X, _G["names_prim"], inv)], axis=1)
-    return np.concatenate([X, extra_cols(T, agents)], axis=1)
+    return np.concatenate([X, extra_cols(T, agents), truth_cols(vid, T)], axis=1)
 
 
 def extra_cols(T, agents):
@@ -450,12 +493,12 @@ def process_full(path):
     """Every frame of one video (the event-level evaluation): atoms (T, K0), bound atoms, onsets, head active."""
     vid, T, agents, ego, onsets, _t, _o = _video_rows(path)
     active = np.array([_G["head"] in ego[t] for t in range(T)])
-    return vid, base_atoms(T, agents, ego), bound_cols(T, agents), onsets, active
+    return vid, base_atoms(T, agents, ego, vid), bound_cols(T, agents), onsets, active
 
 
 def process(path):
     vid, T, agents, ego, onsets, t, o = _video_rows(path)
-    X = base_atoms(T, agents, ego)
+    X = base_atoms(T, agents, ego, vid)
     if X.shape[1] != len(_G["names"]) - sum(n.startswith("!") for n in _G["names"]):
         raise ValueError(f"{vid}: {X.shape[1]} atoms, vocabulary {len(_G['names'])}")
     return vid, X[t] if len(t) else np.zeros((0, X.shape[1]), bool), t, o, onsets
@@ -813,6 +856,8 @@ def main():
                         help="latent_cues: factors of the weak cues before the onsets A misses, their truth match, "
                              "conditional independence given truth / factors (causal check)")
     parser.add_argument("--pr_lat_k", type=int, default=6, help="latent factors")
+    parser.add_argument("--pr_truth", type=str, default="False",
+                        help="upper-bound analysis: SUMO world quantities of the ego x deciles as atoms (wq:, tier C)")
     parser.add_argument("--pr_inv", type=str, default="",
                         help="concept_loop spec.json: invented predicates (ORs of rules over the primitives) as atoms")
     parser.add_argument("--pr_extra", type=str, default="",
@@ -842,8 +887,21 @@ def main():
     names_prim = names[:len(names) - len(neg_of)]
     if inv:         # invented predicates after the primitives (no negations)
         names = names_prim + [pd["name"] for pd in inv] + names[len(names) - len(neg_of):]
+    truth = None
+    if args.pr_truth == "True":     # the truth concepts' cuts from the deciles of 300 train videos
+        from src.exp_roadpp import concept_loop
+        truth = {"world_dir": str(dataset / "meta" / "world"),
+                 "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / concept_loop.VERSION / args.exp)}
+        Path(truth["cache_dir"]).mkdir(parents=True, exist_ok=True)
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, [], (),
+                                           None, None, None, truth)) as ex:
+            Qs = np.concatenate(list(ex.map(truth_quantities, paths["train"][:300], chunksize=8)))
+        truth["cands"] = [(f"wq:{n}", j, op, c) for n, j, op, c in concept_loop.candidates(Qs)]
     if extra:       # the extra atoms after the positive atoms (no negations: both sides are in the spec)
         names = names[:len(names) - len(neg_of)] + [a["name"] for a in extra["atoms"]] + names[len(names) - len(neg_of):]
+    if truth:
+        names = names[:len(names) - len(neg_of)] + [c[0] for c in truth["cands"]] + names[len(names) - len(neg_of):]
     K0 = len(names) - len(neg_of)
     pos_of = {n: i for i, n in enumerate(names)}
     neg_src = np.array([pos_of[n] for n in neg_of], dtype=np.int64)
@@ -851,7 +909,7 @@ def main():
     data = {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                              initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra, inv,
-                                       names_prim)) as ex:
+                                       names_prim, truth)) as ex:
         for s in ("train", "val", "test"):
             Xs, keys, rowinfo, n_on = [], [], [], 0
             for vid, X, t, o, onsets in ex.map(process, paths[s], chunksize=4):
@@ -1084,7 +1142,7 @@ def main():
                 if req not in bound_req:
                     bound_req.append(req)
         initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req, extra, inv,
-                    names_prim)
+                    names_prim, truth)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for s in ("train", "val", "test"):
                 parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
@@ -1406,6 +1464,10 @@ def main():
           (f"Invented predicates (concept_loop {args.pr_inv}): " + "; ".join(
               f"`{pd['name']}` = OR of {len(pd['rules'])} rules (concept {pd.get('concept', '-')})" for pd in inv)
            if inv else "Invented predicates: none."), "",
+          (f"Truth concepts (UPPER-BOUND ANALYSIS, tier C, not a learned predicate): {len(truth['cands'])} `wq:` atoms "
+           f"= SUMO world quantities of the ego x deciles; kept rules with a wq: atom: "
+           f"{sum(any(names[a].startswith('wq:') for a in rules[i]) for i in kept)} of {len(kept)}."
+           if truth else ""), "",
           f"Rows: train {len(data['train']['X'])}, val {len(data['val']['X'])}, test {len(data['test']['X'])}; onsets "
           f"with rows train {len(bits['train'].onsets)}, val {len(vb.onsets)}, test {len(tb.onsets)}. Time: extraction "
           f"{t_ex:.0f} s, search {t_se:.0f} s, total {t_all:.0f} s.", "",
@@ -1509,6 +1571,17 @@ def main():
             md.append(f"- {c['rule']}: best kept rule on its onsets `{c['best kept rule']}` covers "
                       f"{c['its cause onsets'][0]}/{c['its cause onsets'][1]}; all kept rules "
                       f"{c['all kept rules'][0]}/{c['all kept rules'][1]}")
+    if truth and len(kept):
+        wj = [j for j in range(len(kept)) if any(names[a].startswith("wq:") for a in rules[kept[j]])]
+        wj.sort(key=lambda j: -xcov[j].sum())
+        md += ["", "## Kept rules with a truth concept (upper bound; by test onsets, first 25)", "",
+               "| rule | val P | test P | test onsets | main causes |", "|---|---|---|---|---|"]
+        for j in wj[:25]:
+            cs = Counter(tcause[o] for o in np.nonzero(xcov[j])[0])
+            tot = sum(cs.values())
+            mc = ", ".join(f"{c} {v / tot:.0%}" for c, v in cs.most_common(2)) if tot else "-"
+            md.append(f"| {text(rules[kept[j]])} | {vprec[kept[j]]:.2f} | "
+                      f"{xpc[j] / max(xpc[j] + w * xnc[j], 1e-9):.2f} | {int(xcov[j].sum())} | {mc} |")
     md += ["", f"## Kept rules (by test onsets; first {args.pr_show})", "",
            "| # | rule | val P | test P | test onsets | main causes |", "|---|---|---|---|---|---|"]
     order = np.argsort(-xcov.sum(1)) if len(kept) else []
@@ -1524,7 +1597,8 @@ def main():
     md += [f"| {k} | {v} |" for k, v in kinds.most_common(30)]
     md += ["", "Top atoms (uses, test onsets of their rules):", ""]
     md += [f"- {n}: {use[n]} rules, {use_on[n]} onsets" for n, _ in use.most_common(30)]
-    out = config.sync_dir(args, "prim_rules_inv" if inv else "prim_rules_cl" if extra else "prim_rules")
+    out = config.sync_dir(args, "prim_rules_truth" if truth else "prim_rules_inv" if inv else
+                          "prim_rules_cl" if extra else "prim_rules")
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
