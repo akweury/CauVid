@@ -8,7 +8,7 @@
 #   screen -dmS failviz bash -c "bash scripts/fail_viz.sh; exec bash"
 # Logs: logs/fv_<ds>.log; results: <exp>/sync/<time>_fail_viz/fail_viz.md + cases/*.png (sync_results.sh -e <exp>).
 FV_NUM=${FV_NUM:-3}
-FV_VIDEO=${FV_VIDEO:-False}
+FV_VIDEO=${FV_VIDEO:-True}
 mkdir -p logs
 one() {     # one <ds label> <exp>
   spec=$(grep -o "spec /storage-01/[^ ]*/spec.json" "logs/bk_$1_cp.log" 2>/dev/null | tail -1 | cut -d' ' -f2)

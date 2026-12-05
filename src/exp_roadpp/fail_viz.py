@@ -112,75 +112,108 @@ def keyframe_lines(case, frame0):
     return lines
 
 
-def render_case(job):
-    """One case image: keyframes (top + camera views) side by side, the timeline under them; optional mp4."""
-    case, out_png, dataset, video = job
+FONT = 1.4          # text scale of the rendered views (readable at full size)
+
+
+def timeline_image(case, width):
+    """(PIL image of the case's timeline at the given width, function t (frame, 0-based) -> x pixel)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from PIL import Image
+    s = case["series"]
+    o = case["onset"]
+    t = (np.array(s["t"]) - o) / 10
+    rows = [("brake", "#d62728")] + [(n, "#2ca02c") for n in case["fired"]] + \
+           [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")]
+    fig, (ax0, ax) = plt.subplots(2, 1, figsize=(18, 4.2), sharex=True,
+                                  gridspec_kw={"height_ratios": [0.35 * len(rows), 2.2]})
+    for k_, (n, col) in enumerate(rows):
+        v = np.array(s[n], bool)
+        ax0.fill_between(t, k_ - 0.3, k_ + 0.3, where=v, color=col, step="mid")
+    ax0.set_yticks(range(len(rows)))
+    ax0.set_yticklabels([n for n, _c in rows], fontsize=10)
+    ax0.set_ylim(-0.6, len(rows) - 0.4)
+    ax0.invert_yaxis()
+    ax0.axvline(0, color="k", ls="--", lw=1)
+    ax0.set_title(f"{case['vid']} onset f{o + 1} | cause: {case['cause']} | control: {case['control']}, "
+                  f"{case['road']} road | group: {case['group']}", fontsize=12)
+    tj = np.clip(np.array(s["t_junction"], float), 0, 8)
+    ax.plot(t, tj, color="#1f77b4", lw=2, label="truth: s to the stop line (clip 8)")
+    ax.plot(t, np.array(s["speed"], float) / 2, color="#7f7f7f", lw=1, label="speed / 2 (m/s)")
+    ax.axvline(0, color="k", ls="--", lw=1)
+    ax.set_xlabel("s relative to the onset")
+    ax.set_ylim(0, 8.5)
+    ax.legend(loc="lower left", fontsize=9)
+    fig.tight_layout()
+    fig.canvas.draw()
+    W0 = fig.canvas.get_width_height()[0]
+    x0 = ax.transData.transform((t[0], 0))[0]
+    x1 = ax.transData.transform((t[-1], 0))[0]
+    buf = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].copy()
+    plt.close(fig)
+    im = Image.fromarray(buf)
+    sc = width / W0
+    im = im.resize((width, int(im.height * sc)))
+    tt0, tt1 = s["t"][0], s["t"][-1]
+    to_x = lambda f: int(round((x0 + (x1 - x0) * (f - tt0) / max(tt1 - tt0, 1)) * sc))
+    return im, to_x
+
+
+def render_case(job):
+    """One case: the overview image (keyframes in a grid + the timeline), every keyframe at full size, and (video)
+    an mp4 of 4 s before .. 1.5 s after the onset at full size, the timeline under every frame with a cursor."""
+    case, out_png, dataset, video = job
+    from PIL import Image, ImageDraw
 
     from src.exp_roadpp.synth.sumo import render as sr
     dataset = Path(dataset)
     o = case["onset"]
-    with tempfile.TemporaryDirectory() as tmp:
-        tiles = []
-        for ks in KEYS_S:
-            f0 = o - int(round(ks * 10))
-            if f0 < 0:
-                continue
-            fn = Path(tmp) / f"k{len(tiles)}.png"
-            title = [[(f"{case['vid']} f{f0 + 1}: " + ("ONSET" if ks == 0 else f"onset - {ks:.1f} s"), "#000000")]]
-            sr.render(dataset, case["vid"], f0 + 1, fn, title_rich=title + keyframe_lines(case, f0))
-            im = Image.open(fn).convert("RGB")
-            tiles.append(im.resize((900, int(im.height * 900 / im.width))))
-        # timeline
-        s = case["series"]
-        t = (np.array(s["t"]) - o) / 10
-        rows = [("brake", "#d62728")] + [(n, "#2ca02c") for n in case["fired"]] + \
-               [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")]
-        fig, (ax0, ax) = plt.subplots(2, 1, figsize=(18, 4.2), sharex=True,
-                                      gridspec_kw={"height_ratios": [0.35 * len(rows), 2.2]})
-        for k_, (n, col) in enumerate(rows):
-            v = np.array(s[n], bool)
-            ax0.fill_between(t, k_ - 0.3, k_ + 0.3, where=v, color=col, step="mid")
-        ax0.set_yticks(range(len(rows)))
-        ax0.set_yticklabels([n for n, _c in rows], fontsize=9)
-        ax0.set_ylim(-0.6, len(rows) - 0.4)
-        ax0.invert_yaxis()
-        ax0.axvline(0, color="k", ls="--", lw=1)
-        ax0.set_title(f"{case['vid']} onset f{o + 1} | cause: {case['cause']} | control: {case['control']}, "
-                      f"{case['road']} road | group: {case['group']}")
-        tj = np.clip(np.array(s["t_junction"], float), 0, 8)
-        ax.plot(t, tj, color="#1f77b4", lw=2, label="truth: s to the stop line (clip 8)")
-        ax.plot(t, np.array(s["speed"], float) / 2, color="#7f7f7f", lw=1, label="speed / 2 (m/s)")
-        ax.axvline(0, color="k", ls="--", lw=1)
-        ax.set_xlabel("s relative to the onset")
-        ax.set_ylim(0, 8.5)
-        ax.legend(loc="lower left", fontsize=8)
-        fig.tight_layout()
-        tl_file = Path(tmp) / "timeline.png"
-        fig.savefig(tl_file, dpi=80)
-        plt.close(fig)
-        tl_im = Image.open(tl_file).convert("RGB")
-        W = 900 * max(len(tiles), 1)
-        tl_im = tl_im.resize((W, int(tl_im.height * W / tl_im.width)))
-        H = max((im.height for im in tiles), default=0)
-        canvas = Image.new("RGB", (W, H + tl_im.height), "white")
-        for i, im in enumerate(tiles):
-            canvas.paste(im, (900 * i, 0))
-        canvas.paste(tl_im, (0, H))
-        canvas.save(out_png)
-        if video:
+    stem = Path(out_png).with_suffix("")
+    stem.mkdir(parents=True, exist_ok=True)
+    tiles = []
+    for ks in KEYS_S:
+        f0 = o - int(round(ks * 10))
+        if f0 < 0:
+            continue
+        fn = stem / f"key_{'onset' if ks == 0 else f'm{ks:.1f}s'}_f{f0 + 1}.png"
+        title = [[(f"{case['vid']} f{f0 + 1}: " + ("ONSET" if ks == 0 else f"onset - {ks:.1f} s"), "#000000")]]
+        sr.render(dataset, case["vid"], f0 + 1, fn, title_rich=title + keyframe_lines(case, f0), font_scale=FONT)
+        tiles.append(Image.open(fn).convert("RGB"))
+    # overview: keyframes 2 per row, each 1600 px wide, the timeline under them
+    TW, cols = 1600, 2
+    tiles = [im.resize((TW, int(im.height * TW / im.width))) for im in tiles]
+    H = max((im.height for im in tiles), default=0)
+    nrow = (len(tiles) + cols - 1) // cols
+    tl_im, _to_x = timeline_image(case, TW * cols)
+    canvas = Image.new("RGB", (TW * cols, H * nrow + tl_im.height), "white")
+    for i, im in enumerate(tiles):
+        canvas.paste(im, (TW * (i % cols), H * (i // cols)))
+    canvas.paste(tl_im, (0, H * nrow))
+    canvas.save(out_png)
+    if video:
+        with tempfile.TemporaryDirectory() as tmp:
             lo, hi = max(0, o - 40), min(case["T"] - 1, o + 15)
+            tl_cache = {}
             for i, f0 in enumerate(range(lo, hi + 1)):
-                sr.render(dataset, case["vid"], f0 + 1, Path(tmp) / f"v{i:05d}.png",
-                          note=f"onset {'NOW' if f0 == o else f'{(f0 - o) / 10:+.1f} s'}",
-                          title_rich=keyframe_lines(case, f0))
-            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error", "-framerate", "10",
+                fn = Path(tmp) / f"r{i:05d}.png"
+                note = "ONSET" if f0 == o else f"onset {(f0 - o) / 10:+.1f} s"
+                sr.render(dataset, case["vid"], f0 + 1, fn, note=note, title_rich=keyframe_lines(case, f0),
+                          font_scale=FONT)
+                fr = Image.open(fn).convert("RGB")
+                if fr.width not in tl_cache:
+                    tl_cache[fr.width] = timeline_image(case, fr.width)
+                tim, to_x = tl_cache[fr.width]
+                tim = tim.copy()
+                x = to_x(f0)
+                ImageDraw.Draw(tim).line([(x, 0), (x, tim.height)], fill=(220, 0, 0), width=4)
+                out = Image.new("RGB", (fr.width, fr.height + tim.height), "white")
+                out.paste(fr, (0, 0))
+                out.paste(tim, (0, fr.height))
+                out.save(Path(tmp) / f"v{i:05d}.png")
+            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error", "-framerate", "5",
                             "-i", str(Path(tmp) / "v%05d.png"), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(Path(out_png).with_suffix(".mp4"))],
-                           check=True)
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(stem / "clip.mp4")], check=True)
     return str(out_png)
 
 
@@ -196,7 +229,7 @@ def main():
     parser.add_argument("--fv_split", type=str, default="test")
     parser.add_argument("--fv_num", type=int, default=4, help="cases per group (cause x control x fired)")
     parser.add_argument("--fv_workers", type=int, default=12)
-    parser.add_argument("--fv_video", type=str, default="False")
+    parser.add_argument("--fv_video", type=str, default="True", help="an mp4 per case (full size, timeline cursor)")
     parser.add_argument("--fv_seed", type=int, default=0)
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
@@ -275,8 +308,11 @@ def main():
     md += ["", f"## Cases ({len(done)}): keyframes 3 / 2 / 1 / 0.5 s before and at the onset, timeline of the last "
                f"6 s", ""]
     for c, (_c, p, _d, _v) in zip(picked, jobs):
+        st = Path(p).with_suffix("").name
         md += [f"### {c['cause']} | {c['control']}, {c['road']} road | {c['group']} | {c['vid']} f{c['onset'] + 1}",
-               "", f"![](cases/{Path(p).name})", ""]
+               "", f"![](cases/{Path(p).name})", "",
+               f"Full size: `cases/{st}/key_*.png`" + (f"; video (5 fps, 4 s before .. 1.5 s after): "
+                                                      f"`cases/{st}/clip.mp4`" if args.fv_video == "True" else ""), ""]
     (out / "fail_viz.md").write_text("\n".join(md) + "\n")
     with open(out / "fail_viz.json", "w") as fh:
         json.dump([{k: v for k, v in c.items() if k != "series"} for c in cases], fh, indent=1)
