@@ -749,8 +749,12 @@ def main():
     parser.add_argument("--pr_bound_cores", type=int, default=3, help="core candidates per cluster with bound atoms")
     parser.add_argument("--pr_extra", type=str, default="",
                         help="concept_lag spec.json: extra atoms (windowed scene / concept quantities; p4)")
+    parser.add_argument("--pr_threads", type=int, default=8,
+                        help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
+    from threadpoolctl import threadpool_limits
+    _limit = threadpool_limits(args.pr_threads)
     t0 = time.time()
     dataset = Path(args.dataset_path)
     labels_json = json.loads((dataset / "gt" / "label.json").read_text())
