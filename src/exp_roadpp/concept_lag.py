@@ -349,6 +349,10 @@ def pick_atoms(table, top, per_q=2, qs=(0.25, 0.5, 0.75)):
         base_q = r["q"].split(":")[-1]          # d1s:x, d3s:x and x share the quota of x
         if used[base_q] >= per_q:
             continue
+        wgrp = "now" if r["win"] in ("now", "[0-5)") else r["win"]      # a second pick: another time, not a copy
+        if any(p["q"].split(":")[-1] == base_q and ("now" if p["win"] in ("now", "[0-5)") else p["win"]) == wgrp
+               for p in picked):
+            continue
         pos = np.asarray(r["pos"], float)
         pos = pos[np.isfinite(pos)]
         if len(pos) < 10:
@@ -550,6 +554,9 @@ def main():
         for wn, _a, _b in WINDOWS:
             for agg in ("max", "min"):
                 x = V[:, j]
+                if wn == "now" and agg == "min":        # one frame: min = max
+                    j += 1
+                    continue
                 table.append({"q": q, "win": wn, "agg": agg, "auc": auc(y, x), "pos": x[y].tolist(),
                               "cover": float(np.isfinite(x[y]).mean()) if y.any() else 0.0})
                 j += 1
@@ -571,7 +578,7 @@ def main():
            "Lag profile of the top quantities (AUC, max | min):", "",
            "| quantity | " + " | ".join(n for n, _a, _b in WINDOWS) + " |", "|---|" + "---|" * len(WINDOWS)]
     for q in best_q[:20]:
-        md.append(f"| {q} | " + " | ".join(f"{prof[(q, n, 'max')]:.2f} \\| {prof[(q, n, 'min')]:.2f}"
+        md.append(f"| {q} | " + " | ".join((f"{prof[(q, n, 'max')]:.2f}" if n == "now" else f"{prof[(q, n, 'max')]:.2f} \\| {prof[(q, n, 'min')]:.2f}")
                                            for n, _a, _b in WINDOWS) + " |")
     md += ["", f"Picked (top {args.cl_top} by |AUC - 0.5|, <= 2 per quantity and its changes) -> {len(spec_atoms)} atoms "
                f"(cuts at the positives' quartiles):", "",
