@@ -88,9 +88,8 @@ def track_quantities(box):
     return q
 
 
-def scene_reference(qs):
+def scene_reference(qs, T):
     """(scene_loom, scene_dcx, scene_expx): per frame the median over the agents (the ego's motion), nan if none."""
-    T = len(next(iter(qs))["h"]) if qs else 0
     out = []
     for key in ("loom10", "dcx10", "expx10"):
         if not qs:
@@ -117,11 +116,12 @@ def track_features(group, q, scene):
     return F
 
 
-def video_features(agents):
-    """{uid: (group, (T, F) features)} of a video's agent tracks (traffic lights excluded), and the scene reference."""
+def video_features(agents, T):
+    """{uid: (group, (T, F) features)} of a video's agent tracks (traffic lights excluded), and the scene reference
+    (T frames: a video may have no agent at all)."""
     recs = {u: r for u, r in agents.items() if r["group"] in AGENT_GROUPS}
     qs = {u: track_quantities(r["box"]) for u, r in recs.items()}
-    scene = scene_reference(list(qs.values()))
+    scene = scene_reference(list(qs.values()), T)
     return {u: (recs[u]["group"], track_features(recs[u]["group"], qs[u], scene)) for u in recs}, qs, scene
 
 
@@ -231,7 +231,7 @@ def _select(qs_list, which):
 
 def scene_scalars(T, agents, models=None, thr=None):
     """{name: (T,) float} of SCALARS for one video (nan: undefined); models None: no concept quantities (nan)."""
-    feats, qs, scene = video_features(agents)
+    feats, qs, scene = video_features(agents, T)
     s = {}
     for g in AGENT_GROUPS:
         s[f"n_{g}"] = np.sum([~np.isnan(qs[u]["h"]) for u, (gg, _F) in feats.items() if gg == g], axis=0) \
@@ -398,7 +398,7 @@ def concept_rows(args_):
     T, agents, _ego = parse_video(data, _W["labels"])
     with gzip.open(wpath, "rt") as fh:
         world = json.load(fh)
-    feats, _qs, _scene = video_features(agents)
+    feats, _qs, _scene = video_features(agents, T)
     Fs, Ys, Gs = [], [], []
     n_agents = n_matched = 0
     for u, (g, F) in feats.items():
