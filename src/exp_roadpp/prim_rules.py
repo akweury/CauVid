@@ -61,7 +61,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "p1"
+VERSION = "p3"
 FPS = 10
 GROUPS = {"veh": ("Car", "Bus", "MedVeh", "LarVeh", "EmVeh"), "ped": ("Ped",), "cyc": ("Cyc", "Mobike"),
           "tl": ("TL",)}
@@ -363,10 +363,9 @@ def _video_rows(path):
     return vid, T, agents, ego, onsets, t, o
 
 
-def process_bound(path):
-    """The bound atoms of one video's rows (the same rows as `process`): per request (group, core state, range or
-    None), "exists an agent of the group with the core and each GEO state" -> (rows, len(requests) * len(GEO))."""
-    vid, T, agents, _ego, _onsets, t, _o = _video_rows(path)
+def bound_cols(T, agents):
+    """(T, len(requests) * len(GEO)) bound atoms: per request (group, core state, range or None) of _G["bound"],
+    "exists an agent of the group with the core and each GEO state" (the same agent)."""
     cols = []
     for g, state, rng_name in _G["bound"]:
         voc = _G["vocab"].get(g, [])
@@ -380,8 +379,21 @@ def process_bound(path):
             c = st[:, k] if rng_name is None else in_ranges(run_ages(st[:, [k]]))[:, 0, RANGE_NAMES.index(rng_name)]
             out |= c[:, None] & st[:, :len(GEO)]
         cols.append(out)
-    X = np.concatenate(cols, axis=1) if cols else np.zeros((T, 0), bool)
+    return np.concatenate(cols, axis=1) if cols else np.zeros((T, 0), bool)
+
+
+def process_bound(path):
+    """The bound atoms of one video's rows (the same rows as `process`)."""
+    vid, T, agents, _ego, _onsets, t, _o = _video_rows(path)
+    X = bound_cols(T, agents)
     return vid, X[t] if len(t) else np.zeros((0, X.shape[1]), bool)
+
+
+def process_full(path):
+    """Every frame of one video (the event-level evaluation): atoms (T, K0), bound atoms, onsets, head active."""
+    vid, T, agents, ego, onsets, _t, _o = _video_rows(path)
+    active = np.array([_G["head"] in ego[t] for t in range(T)])
+    return vid, video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"]), bound_cols(T, agents), onsets, active
 
 
 def process(path):
@@ -535,6 +547,56 @@ def prune(rules, prec, lb, vpos, vneg, jac):
     return kept
 
 
+# ---------------------------------------------------------------- events and atom families (pure)
+ATOM_RE = re.compile(r"^(!?)(.*?)(?:(>=|<|>)([0-9.]+))?(?:@(\[[0-9+-]+\)))?$")
+
+
+def atom_parts(name):
+    """(stem, cut, window) of an atom name: "veh.centre:tau<4@[5-10)" -> ("veh.centre:tau<", "4", "[5-10)")."""
+    m = ATOM_RE.match(name)
+    return m.group(1) + m.group(2) + (m.group(3) or ""), m.group(4), m.group(5)
+
+
+def merged_name(atoms_names):
+    """Readable name of an OR over atoms of one stem: "veh.centre:tau<{3,4}@{[0-5),[5-10)}"."""
+    parts = [atom_parts(n) for n in atoms_names]
+    stem = parts[0][0]
+    cuts = sorted({c for _s, c, _w in parts if c}, key=float)
+    wins = sorted({w_ if w_ else "now" for _s, _c, w_ in parts},
+                  key=lambda x: -1 if x == "now" else int(re.match(r"\[(\d+)", x).group(1)))
+    out = stem + ("{" + ",".join(cuts) + "}" if len(cuts) > 1 else (cuts[0] if cuts else ""))
+    if wins != ["now"]:
+        out += "@" + ("{" + ",".join(wins) + "}" if len(wins) > 1 else wins[0])
+    return out
+
+
+def episodes(f, gap):
+    """Runs (start, end) of a (T,) bool, runs closer than gap frames joined."""
+    idx = np.nonzero(f)[0]
+    if not len(idx):
+        return []
+    cut = np.nonzero(np.diff(idx) > gap)[0]
+    starts = np.r_[idx[0], idx[cut + 1]]
+    ends = np.r_[idx[cut], idx[-1]]
+    return list(zip(starts.tolist(), ends.tolist()))
+
+
+def event_counts(f, onsets, active, gap, lead):
+    """(true episodes, false episodes, detected onsets, onsets, at-risk frames) of one video: an episode of alarms
+    (head not active) is true if an onset lies in [start, end + lead]; an onset is detected if an alarm lies in
+    [onset - lead, onset - 1] (the same 2 s on both sides)."""
+    f = f & ~active
+    tp = fp = 0
+    on = np.asarray(onsets, dtype=np.int64)
+    for a, b in episodes(f, gap):
+        if ((on >= a) & (on <= b + lead)).any():
+            tp += 1
+        else:
+            fp += 1
+    det = sum(bool(f[max(0, o - lead):o].any()) for o in onsets)
+    return tp, fp, det, len(onsets), int((~active).sum())
+
+
 # ---------------------------------------------------------------- predicate invention (pure)
 def cluster_rules(cov, min_overlap=0.6):
     """Clusters (lists of row indices of cov) of rules by their train onsets: the seed covers the most onsets among
@@ -664,6 +726,10 @@ def main():
     parser.add_argument("--pr_rules_per_cluster", type=int, default=5)
     parser.add_argument("--pr_cores", type=int, default=8, help="core candidates per step (most frequent atoms)")
     parser.add_argument("--pr_pool", type=int, default=60, help="evidence atoms per cluster (most frequent)")
+    parser.add_argument("--pr_min_lb", type=float, default=0.5,
+                        help="Wilson lower bound of the val precision over the val onsets a rule covers")
+    parser.add_argument("--pr_event_lead", type=int, default=20, help="frames before an onset an alarm detects it")
+    parser.add_argument("--pr_episode_gap", type=int, default=5, help="alarm frames this close form one episode")
     parser.add_argument("--pr_bound_cores", type=int, default=3, help="core candidates per cluster with bound atoms")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
@@ -712,7 +778,9 @@ def main():
     vpc, vnc, vcov = vb.stats(R)
     vprec = vpc / np.maximum(vpc + w * vnc, 1e-9)
     tpc, tnc, tcov_train = bits["train"].stats(R)
-    ok = (vprec >= args.pr_min_prec) & (vcov.sum(1) >= args.pr_min_val_onsets)
+    von = vcov.sum(1)
+    vlb = wilson(von, von / np.maximum(vprec, 1e-9))
+    ok = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & (vlb >= args.pr_min_lb)
     idx = np.nonzero(ok)[0]
     vp, vn = vb.masks(R[idx]) if len(idx) else (np.zeros((0, vb.P.shape[1]), bool), np.zeros((0, vb.Nb.shape[1]), np.uint8))
     kept = idx[prune([rules[i] for i in idx], vprec[idx], wilson(vpc[idx], vpc[idx] + w * vnc[idx]), vp, vn,
@@ -752,6 +820,7 @@ def main():
     ap_rules = float(average_precision_score(y_t, score, sample_weight=sw)) if tb.N and tb.P.shape[1] else float("nan")
     prec_rules = float((score[y_t == 1] > 0).sum() / max((score[y_t == 1] > 0).sum() + w * (score[y_t == 0] > 0).sum(), 1e-9))
     ap_gbm = float("nan")
+    gbm, gbm_cols = None, None
     if args.pr_baseline == "True":
         from sklearn.ensemble import HistGradientBoostingClassifier
         tr = data["train"]
@@ -759,6 +828,7 @@ def main():
         keep_cols = np.nonzero(tr["X"][ytr].sum(0) >= 5)[0]
         m = HistGradientBoostingClassifier(max_iter=200, random_state=0)
         m.fit(tr["X"][:, keep_cols].astype(np.uint8), ytr, sample_weight=np.where(ytr, 1.0, w))
+        gbm, gbm_cols = m, keep_cols
         te = data["test"]
         yte = np.array([k is not None for k in te["keys"]])
         ap_gbm = float(average_precision_score(yte, m.predict_proba(te["X"][:, keep_cols].astype(np.uint8))[:, 1],
@@ -787,86 +857,152 @@ def main():
             canon.append({"rule": nm, "best kept rule": text(rules[kept[best]]),
                           "its cause onsets": (int(xcov[best, cidx].sum()), len(cidx)),
                           "all kept rules": (int(covered[cidx].sum()), len(cidx))})
-    # ---- predicate invention: compress the kept rules (clusters by train onsets -> core & invented predicate)
+    # ---- predicate invention (p3): merge atom families -> clusters -> core & invented predicate; events on test
     t_inv = time.time()
     inv_rep = {}
     if args.pr_invent == "True" and len(kept):
-        trb = bits["train"]
-        _, _, cov_tr = trb.stats(Rk)
-        clusters = cluster_rules(cov_tr)
-        atoms_in = sorted({a for i in kept for a in rules[i]})
-        a_ix = {a: j for j, a in enumerate(atoms_in)}
-        _, _, cov1 = trb.stats(pad([(a,) for a in atoms_in], L, K))
-        big, small = [], []
-        for c in clusters:
-            (big if cov_tr[c].any(0).sum() >= 2 * args.pr_min_onsets else small).append(c)
-        bound_req = []
-        for c in big:
-            target = cov_tr[c].any(0)
-            freq = Counter(a for j in c for a in rules[kept[j]])
-            pool = [a for a, _n in freq.most_common()]
-            for a in [a for a in pool if CORE_RE.match(names[a])][:args.pr_bound_cores]:
-                mt = CORE_RE.match(names[a])
-                req = (mt.group(1), mt.group(2), mt.group(3))
-                if req not in bound_req:
-                    bound_req.append(req)
-        Bd = {}
-        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
-                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names,
-                                           bound_req)) as ex:
-            for s in ("train", "val", "test"):
-                parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
-                Bd[s] = np.concatenate(parts) if parts else np.zeros((0, len(bound_req) * len(GEO)), bool)
-                assert len(Bd[s]) == len(data[s]["X"]), (s, len(Bd[s]), len(data[s]["X"]))
-        bname = [f"{g}.bound[{st}{'@' + rg if rg else ''}]:{n}" for g, st, rg in bound_req for n in GEO]
         yv, oix = {}, {}
         for s in ("train", "val", "test"):
             ix = {k: j for j, k in enumerate(bits[s].onsets)}
             oix[s] = np.array([ix[k] if k is not None else -1 for k in data[s]["keys"]], dtype=np.int64)
             yv[s] = oix[s] >= 0
+        Bd = {s: np.zeros((len(data[s]["X"]), 0), bool) for s in data}
+        bname = []
 
-        def ev_matrix(s, ev):
-            cols = [data[s]["X"][:, j] if src == "x" else Bd[s][:, j] for src, j in ev]
-            return np.stack(cols, 1) if cols else np.zeros((len(data[s]["X"]), 0), bool)
+        def lit_col(s, lit, X=None, B=None):
+            X = data[s]["X"] if X is None else X
+            B = Bd[s] if B is None else B
+            src, j = lit
+            if src == "x":
+                return X[:, j]
+            if src == "m":
+                return X[:, list(j)].any(1)
+            return B[:, j]
 
-        def fires(r, s):
-            cm = data[s]["X"][:, r["core"]]
+        def lit_name(lit):
+            src, j = lit
+            return names[j] if src == "x" else merged_name([names[a] for a in j]) if src == "m" else bname[j]
+
+        def fires(r, s, X=None, B=None):
+            cm = lit_col(s, r["core"], X, B)
             if not r["ev"]:
                 return cm
-            E = ev_matrix(s, r["ev"])
+            E = np.stack([lit_col(s, l, X, B) for l in r["ev"]], 1)
             sc = E.sum(1) if r["form"] == "A" else E.astype(float) @ np.asarray(r["w"])
             return cm & (sc >= r["theta"])
 
-        def rule_text(r):
-            ev = [names[j] if src == "x" else bname[j] for src, j in r["ev"]]
-            core = names[r["core"]]
-            if not ev:
-                return core
-            if r["form"] == "A":
-                return f"{core} & {ev[0]}" if len(ev) == 1 else f"{core} & at least {int(r['theta'])} of {{{', '.join(ev)}}}"
-            return f"{core} & [" + " + ".join(f"{wt:+.2f} {n}" for wt, n in zip(r["w"], ev)) + f" >= {r['theta']:.2f}]"
-
-        def split_stats(m, s):
+        def stats(m, s):
             pc, nc = int((m & yv[s]).sum()), int((m & ~yv[s]).sum())
             on = np.zeros(len(bits[s].onsets), bool)
             on[np.unique(oix[s][m & yv[s]])] = True
             return pc / max(pc + w * nc, 1e-9), on
 
-        n_tr = len(trb.onsets)
-        invented = {"A": [], "B": []}
-        tr_pc, tr_nc, _ = trb.stats(Rk)
-        tr_prec = tr_pc / np.maximum(tr_pc + w * tr_nc, 1e-9)
+        def conj(lits):
+            lits = list(lits)
+            return {"form": "A", "core": lits[0], "ev": lits[1:], "theta": len(lits) - 1}
+
+        def reliable(r):
+            p, on = stats(fires(r, "val"), "val")
+            k = int(on.sum())
+            lb = float(wilson(k, k / max(p, 1e-9))) if k else 0.0
+            return p >= args.pr_min_prec and k >= args.pr_min_val_onsets and lb >= args.pr_min_lb, p
+
+        def rule_text(r):
+            core = lit_name(r["core"])
+            ev = [lit_name(l) for l in r["ev"]]
+            if not ev:
+                return core
+            if r["form"] == "A":
+                if r["theta"] >= len(ev):
+                    return " & ".join([core] + ev)
+                return f"{core} & at least {int(r['theta'])} of {{{', '.join(ev)}}}"
+            return f"{core} & [" + " + ".join(f"{wt:+.2f} {n}" for wt, n in zip(r["w"], ev)) + f" >= {r['theta']:.2f}]"
+
+        # 1. merge the atom families: kept rules whose literals differ only in cuts / windows -> one rule over ORs
+        stem_of = lambda a: atom_parts(names[a])[0]
+        sig_groups = defaultdict(list)
+        for i in kept:
+            stems = [stem_of(a) for a in rules[i]]
+            key = tuple(sorted(stems)) if len(set(stems)) == len(stems) else ("#single", int(i))
+            sig_groups[key].append(int(i))
+
+        def build(sets):
+            return [("x", next(iter(v))) if len(v) == 1 else ("m", tuple(sorted(v))) for _st, v in sorted(sets.items())]
+        base, seen = [], set()
+        n_merged = 0
+        for key, members in sig_groups.items():
+            cand_lists = []
+            if len(members) > 1:
+                sets = defaultdict(set)
+                for i in members:
+                    for a in rules[i]:
+                        sets[stem_of(a)].add(a)
+                p, _on = stats(fires(conj(build(sets)), "train"), "train")
+                while p < args.pr_target_prec:
+                    best = None
+                    for st, v in sets.items():
+                        if len(v) < 2:
+                            continue
+                        for a in v:
+                            t2 = {k: (vv - {a} if k == st else vv) for k, vv in sets.items()}
+                            p2, on2 = stats(fires(conj(build(t2)), "train"), "train")
+                            if best is None or (p2, int(on2.sum())) > (best[0], best[1]):
+                                best = (p2, int(on2.sum()), t2)
+                    if best is None:
+                        break
+                    p, sets = best[0], best[2]
+                if p >= args.pr_target_prec:
+                    cand_lists.append(build(sets))
+                    n_merged += 1
+            if not cand_lists:
+                cand_lists = [[("x", a) for a in sorted(rules[i])] for i in members]
+            for lits in cand_lists:
+                kk = tuple(lits)
+                if kk not in seen:
+                    seen.add(kk)
+                    base.append(lits)
+        base = [b for b in base if reliable(conj(b))[0]]
+        cov_b = np.stack([stats(fires(conj(b), "train"), "train")[1] for b in base]) if base else \
+            np.zeros((0, len(bits["train"].onsets)), bool)
+        prec_b = np.array([stats(fires(conj(b), "train"), "train")[0] for b in base])
+        print(f"[Prim] families: {len(kept)} kept -> {len(base)} rules ({n_merged} merged groups); "
+              f"{time.time() - t_inv:.0f} s")
+        # 2. clusters and cores; the bound atoms of the cores on "any" agent
+        clusters = cluster_rules(cov_b) if len(base) else []
+        big = [c for c in clusters if cov_b[c].any(0).sum() >= 2 * args.pr_min_onsets]
+        small = [c for c in clusters if cov_b[c].any(0).sum() < 2 * args.pr_min_onsets]
+        bound_req = []
+        for c in big:
+            freq = Counter(l for j in c for l in base[j])
+            for l in [l for l, _n in freq.most_common() if l[0] == "x" and CORE_RE.match(names[l[1]])][:args.pr_bound_cores]:
+                mt = CORE_RE.match(names[l[1]])
+                req = (mt.group(1), mt.group(2), mt.group(3))
+                if req not in bound_req:
+                    bound_req.append(req)
+        initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req)
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+            for s in ("train", "val", "test"):
+                parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
+                Bd[s] = np.concatenate(parts) if parts else np.zeros((0, len(bound_req) * len(GEO)), bool)
+                assert len(Bd[s]) == len(data[s]["X"]), (s, len(Bd[s]), len(data[s]["X"]))
+        bname = [f"{g}.bound[{st}{'@' + rg if rg else ''}]:{n}" for g, st, rg in bound_req for n in GEO]
+        n_tr = len(bits["train"].onsets)
+        cov_cache = {}
+
+        def lit_cov(l):
+            if l not in cov_cache:
+                cov_cache[l] = stats(lit_col("train", l), "train")[1]
+            return cov_cache[l]
 
         def try_core(core, pool, residual, form):
-            """The invented rule on one core (or None) and its new train onsets."""
-            ev = [("x", a) for a in pool if a != core]
-            mt = CORE_RE.match(names[core])
-            if mt and (mt.group(1), mt.group(2), mt.group(3)) in bound_req:
-                b0 = bound_req.index((mt.group(1), mt.group(2), mt.group(3))) * len(GEO)
-                ev += [("b", b0 + j) for j in range(len(GEO))]
-            cm = data["train"]["X"][:, core]
-            E = ev_matrix("train", ev)
-            # only the onsets still to explain count (the others are covered already)
+            ev = [l for l in pool if l != core]
+            if core[0] == "x":
+                mt = CORE_RE.match(names[core[1]])
+                if mt and (mt.group(1), mt.group(2), mt.group(3)) in bound_req:
+                    b0 = bound_req.index((mt.group(1), mt.group(2), mt.group(3))) * len(GEO)
+                    ev += [("b", b0 + j) for j in range(len(GEO))]
+            cm = lit_col("train", core)
+            E = np.stack([lit_col("train", l) for l in ev], 1) if ev else np.zeros((len(cm), 0), bool)
             pm = cm & yv["train"] & np.isin(oix["train"], np.nonzero(residual)[0])
             nm = cm & ~yv["train"]
             Ep, En, oid = E[pm], E[nm], oix["train"][pm]
@@ -882,28 +1018,26 @@ def main():
                     return None, 0
                 r = {"form": "B", "core": core, "ev": [ev[j] for j in res[0]], "w": [float(x) for x in res[1]],
                      "theta": res[2]}
-            p_, on_ = split_stats(fires(r, "train"), "train")
+            p_, on_ = stats(fires(r, "train"), "train")
             return (r, int((on_ & residual).sum())) if p_ >= args.pr_target_prec else (None, 0)
 
+        invented = {"A": [], "B": []}
         for ci, c in enumerate(big):
-            target = cov_tr[c].any(0)
-            freq = Counter(a for j in c for a in rules[kept[j]])
-            pool = [a for a, _n in freq.most_common(args.pr_pool)]
+            target = cov_b[c].any(0)
+            freq = Counter(l for j in c for l in base[j])
+            pool = [l for l, _n in freq.most_common(args.pr_pool)]
             for form in ("A", "B"):
                 residual = target.copy()
                 for _step in range(args.pr_rules_per_cluster):
                     if residual.sum() < args.pr_min_onsets:
                         break
-                    # candidates: the cluster's best kept rule on the onsets left, and invented rules on several cores
                     best, best_on = None, 0
                     for j in c:
-                        on_j = int((cov_tr[j] & residual).sum())
-                        if tr_prec[j] >= args.pr_target_prec and on_j > best_on:
-                            rr = sorted(rules[kept[j]])
-                            best, best_on = {"form": "A", "core": rr[0], "ev": [("x", a) for a in rr[1:]],
-                                             "theta": len(rr) - 1, "carried": True}, on_j
-                    by_cov = sorted(pool, key=lambda a: -(cov1[a_ix[a]] & residual).sum())
-                    cores = list(dict.fromkeys([a for a, _n in freq.most_common(args.pr_cores)] + by_cov[:3]))
+                        on_j = int((cov_b[j] & residual).sum())
+                        if prec_b[j] >= args.pr_target_prec and on_j > best_on:
+                            best, best_on = {**conj(base[j]), "carried": True}, on_j
+                    by_cov = sorted(pool, key=lambda l: -(lit_cov(l) & residual).sum())
+                    cores = list(dict.fromkeys([l for l, _n in freq.most_common(args.pr_cores)] + by_cov[:3]))
                     for core in cores:
                         r, on_r = try_core(core, pool, residual, form)
                         if r is not None and (on_r > best_on or (on_r == best_on and best is not None
@@ -912,43 +1046,91 @@ def main():
                     if best is None or best_on < args.pr_min_onsets:
                         break
                     best["cluster"] = ci
-                    _p, on_tr = split_stats(fires(best, "train"), "train")
-                    residual &= ~on_tr
+                    residual &= ~stats(fires(best, "train"), "train")[1]
                     invented[form].append(best)
-        # small clusters: their best rule as it is (both forms)
         for c in small:
-            j = max(c, key=lambda j: vprec[kept[j]])
-            rr = sorted(rules[kept[j]])
+            j = max(c, key=lambda j: prec_b[j])
             for form in ("A", "B"):
-                invented[form].append({"form": "A", "core": rr[0], "ev": [("x", a) for a in rr[1:]],
-                                       "theta": len(rr) - 1, "cluster": -1, "carried": True})
+                invented[form].append({**conj(base[j]), "carried": True, "cluster": -1})
+        sets = {"p1": [conj([("x", a) for a in sorted(rules[i])]) for i in kept],
+                "M": [conj(b) for b in base]}
         for form in ("A", "B"):
             rs = []
             for r in invented[form]:
-                pv, onv = split_stats(fires(r, "val"), "val")
-                if pv >= args.pr_min_prec and onv.sum() >= args.pr_min_val_onsets:
+                ok_, pv = reliable(r)
+                if ok_:
                     r["val_precision"] = pv
                     rs.append(r)
+            sets[form] = rs
+            inv_rep[form] = {"dropped": len(invented[form]) - len(rs)}
+        # 3. frame rows of the test split (precision, onset recall within WINDOW, explained share per cause)
+        for nm_, rs in sets.items():
             masks = [fires(r, "test") for r in rs]
-            conf_f = np.array([r["val_precision"] for r in rs])
             union = np.logical_or.reduce(masks) if masks else np.zeros(len(yv["test"]), bool)
-            up, uon = split_stats(union, "test")
-            per = [split_stats(m, "test") for m in masks]
-            sc = (np.stack(masks).astype(float) * conf_f[:, None]).max(0) if masks else np.zeros(len(yv["test"]))
-            ap_f = float(average_precision_score(yv["test"], sc, sample_weight=np.where(yv["test"], 1.0, w)))
-            bc_f = defaultdict(lambda: [0, 0])
-            for cname, v in zip(tcause, uon):
-                bc_f[cname][0] += 1
-                bc_f[cname][1] += int(v)
-            inv_rep[form] = {"rules": rs, "texts": [rule_text(r) for r in rs], "per": per, "precision": up,
-                             "recall": float(uon.mean()) if len(uon) else 0.0, "ap": ap_f, "by_cause": dict(bc_f),
-                             "literals": sum(1 + len(r["ev"]) for r in rs), "dropped": len(invented[form]) - len(rs)}
+            up, uon = stats(union, "test")
+            inv_rep.setdefault(nm_, {}).update(
+                {"n": len(rs), "literals": sum(1 + len(r["ev"]) for r in rs), "frame_precision": up,
+                 "frame_recall": float(uon.mean()) if len(uon) else 0.0,
+                 "per": [stats(m, "test") for m in masks] if nm_ in ("A", "B") else []})
+        # 4. events on every test frame (alarm episodes; onsets detected within lead frames before them)
+        ev_acc = {nm_: [0, 0, 0, 0, 0] for nm_ in sets}
+        per_rule = {nm_: np.zeros((len(sets[nm_]), 2), int) for nm_ in ("A", "B")}
+        det_cause = {nm_: defaultdict(lambda: [0, 0]) for nm_ in sets}
+        gbm_scores = []
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+            for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
+                Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                for nm_, rs in sets.items():
+                    fs = [fires(r, "test", Xf, Bf) for r in rs]
+                    u = np.logical_or.reduce(fs) if fs else np.zeros(len(Xf), bool)
+                    c_ = event_counts(u, onsets, active, args.pr_episode_gap, args.pr_event_lead)
+                    ev_acc[nm_] = [x + y for x, y in zip(ev_acc[nm_], c_)]
+                    ua = u & ~active
+                    for o in onsets:
+                        cz = cause((vid, o))
+                        det_cause[nm_][cz][0] += 1
+                        det_cause[nm_][cz][1] += int(ua[max(0, o - args.pr_event_lead):o].any())
+                    if nm_ in per_rule:
+                        for j, f in enumerate(fs):
+                            tp_, fp_, *_r = event_counts(f, onsets, active, args.pr_episode_gap, args.pr_event_lead)
+                            per_rule[nm_][j] += (tp_, fp_)
+                if gbm is not None:
+                    gbm_scores.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active))
+        for nm_, (tp_, fp_, det_, non_, risk_) in ev_acc.items():
+            inv_rep[nm_].update({"event_precision": tp_ / max(tp_ + fp_, 1), "event_recall": det_ / max(non_, 1),
+                                 "fa_per_min": fp_ / max(risk_ / FPS / 60, 1e-9),
+                                 "by_cause": {k: tuple(v) for k, v in det_cause[nm_].items()}})
+        for nm_ in ("A", "B"):
+            inv_rep[nm_]["rule_event_precision"] = [tp_ / max(tp_ + fp_, 1) for tp_, fp_ in per_rule[nm_]]
+        # the gradient-boosted model at the FA/min of rule set A (its threshold set on test: favours the model)
+        inv_rep["gbm"] = None
+        if gbm_scores:
+            allsc = np.concatenate([sc for sc, _o, _a in gbm_scores])
+            target_fa = inv_rep["A"]["fa_per_min"]
+            best_g = None
+            for th in np.unique(np.quantile(allsc, np.linspace(0.5, 0.9995, 80))):
+                acc = [0, 0, 0, 0, 0]
+                for sc, o_, a_ in gbm_scores:
+                    acc = [x + y for x, y in zip(acc, event_counts(sc >= th, o_, a_, args.pr_episode_gap,
+                                                                    args.pr_event_lead))]
+                fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
+                if fa <= target_fa and (best_g is None or acc[2] > best_g["det"]):
+                    best_g = {"det": acc[2], "event_precision": acc[0] / max(acc[0] + acc[1], 1),
+                              "event_recall": acc[2] / max(acc[3], 1), "fa_per_min": fa, "threshold": float(th)}
+            inv_rep["gbm"] = best_g
+        inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M")}
+        inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B")}
         inv_rep["clusters"] = (len(big), len(small))
         inv_rep["bound"] = len(bound_req)
-        print(f"[Prim] invention: {len(big)} clusters (+{len(small)} small), {len(bound_req)} bound cores; A "
-              f"{len(inv_rep['A']['rules'])} rules P {inv_rep['A']['precision']:.3f} R {inv_rep['A']['recall']:.3f}; B "
-              f"{len(inv_rep['B']['rules'])} rules P {inv_rep['B']['precision']:.3f} R {inv_rep['B']['recall']:.3f}; "
-              f"{time.time() - t_inv:.0f} s")
+        inv_rep["merged"] = n_merged
+        for nm_ in ("p1", "M", "A", "B"):
+            r_ = inv_rep[nm_]
+            print(f"[Prim] {nm_}: {r_['n']} rules; frame P {r_['frame_precision']:.3f} R {r_['frame_recall']:.3f}; "
+                  f"event P {r_['event_precision']:.3f} R {r_['event_recall']:.3f} FA/min {r_['fa_per_min']:.2f}")
+        if inv_rep["gbm"]:
+            g_ = inv_rep["gbm"]
+            print(f"[Prim] GBM at FA/min <= A's: event P {g_['event_precision']:.3f} R {g_['event_recall']:.3f} "
+                  f"FA/min {g_['fa_per_min']:.2f}")
     t_inv = time.time() - t_inv
     # atoms used by the kept rules
     use, use_on = Counter(), Counter()
@@ -980,36 +1162,51 @@ def main():
     md += [f"| **all** | {len(covered)} | {covered.mean() if len(covered) else 0:.2f} ({int(covered.sum())}) |", "",
            ]
     if inv_rep:
-        A_, B_ = inv_rep["A"], inv_rep["B"]
-        md += ["## Predicate invention: the kept rules compressed", "",
-               f"{inv_rep['clusters'][0]} clusters of the kept rules by their train onsets (+{inv_rep['clusters'][1]} "
-               f"small ones carried as they are); per cluster up to {args.pr_rules_per_cluster} rules core & invented "
-               f"predicate (train precision >= {args.pr_target_prec}, <= {args.pr_evidence} evidence atoms, "
-               f"{inv_rep['bound']} cores with bound atoms: the same agent); kept if val precision >= "
-               f"{args.pr_min_prec}. A = at least m of k (OR: m = 1); B = sparse weighted threshold. Time {t_inv:.0f} s.", "",
-               "| rule set | rules | literals | test precision | onset recall | AP |", "|---|---|---|---|---|---|",
-               f"| p1: all kept rules | {len(kept)} | {sum(len(rules[i]) for i in kept)} | {f3(prec_rules)} | "
-               f"{f3(float(covered.mean()) if len(covered) else float('nan'))} | {f3(ap_rules)} |",
-               f"| A: m-of-n | {len(A_['rules'])} | {A_['literals']} | {f3(A_['precision'])} | {f3(A_['recall'])} | {f3(A_['ap'])} |",
-               f"| B: weighted | {len(B_['rules'])} | {B_['literals']} | {f3(B_['precision'])} | {f3(B_['recall'])} | {f3(B_['ap'])} |",
-               f"| gradient-boosted model (all atoms) | - | - | - | - | {f3(ap_gbm)} |", "",
-               "| cause | test onsets | p1 all kept | A | B |", "|---|---|---|---|---|"]
-        for cname, (n, k) in sorted(by_cause.items(), key=lambda x: -x[1][0]):
-            a = A_["by_cause"].get(cname, [n, 0])[1]
-            b = B_["by_cause"].get(cname, [n, 0])[1]
-            md.append(f"| {cname} | {n} | {k / n:.2f} | {a / n:.2f} | {b / n:.2f} |")
-        for nm_, F in (("A", A_), ("B", B_)):
+        g_ = inv_rep.get("gbm")
+        md += ["## Predicate invention: fewer rules, same precision", "",
+               f"M = the kept rules with their atom families merged (literals that differ only in cut / window -> one "
+               f"OR literal, {inv_rep['merged']} merged groups); {inv_rep['clusters'][0]} clusters of M by train onsets "
+               f"(+{inv_rep['clusters'][1]} small ones carried); per cluster up to {args.pr_rules_per_cluster} rules "
+               f"core & invented predicate (train precision >= {args.pr_target_prec}, <= {args.pr_evidence} evidence "
+               f"literals, {inv_rep['bound']} cores with bound atoms: the same agent) or the cluster's best rule. "
+               f"A = at least m of k; B = sparse weighted threshold. Every set: val precision >= {args.pr_min_prec}, "
+               f">= {args.pr_min_val_onsets} val onsets, Wilson lower bound over the val onsets >= {args.pr_min_lb}. "
+               f"Time {t_inv:.0f} s.", "",
+               f"Events (every test frame): an alarm episode (alarms <= {args.pr_episode_gap} frames apart) is true if "
+               f"an onset lies in it or <= {args.pr_event_lead} frames after it; an onset is detected by an alarm in the "
+               f"{args.pr_event_lead} frames before it; FA/min = false episodes per minute of at-risk driving.", "",
+               "| rule set | rules | literals | frame P | frame onset recall | event P | event onset recall | FA/min |",
+               "|---|---|---|---|---|---|---|---|"]
+        for nm_, lab in (("p1", "p1: all kept rules"), ("M", "M: families merged"), ("A", "A: m-of-n"),
+                         ("B", "B: weighted")):
+            r_ = inv_rep[nm_]
+            md.append(f"| {lab} | {r_['n']} | {r_['literals']} | {f3(r_['frame_precision'])} | {f3(r_['frame_recall'])} "
+                      f"| {f3(r_['event_precision'])} | {f3(r_['event_recall'])} | {r_['fa_per_min']:.2f} |")
+        md.append(f"| gradient-boosted model at FA/min <= A's (threshold set on test) | - | - | - | - | "
+                  f"{f3(g_['event_precision']) if g_ else '-'} | {f3(g_['event_recall']) if g_ else '-'} | "
+                  f"{g_['fa_per_min']:.2f} |" if g_ else "| gradient-boosted model | - | - | - | - | - | - | - |")
+        md += ["", f"Onsets detected by cause (events; frame-row AP: rules {f3(ap_rules)}, gradient-boosted {f3(ap_gbm)}):",
+               "", "| cause | test onsets | p1 | M | A | B |", "|---|---|---|---|---|---|"]
+        bc_ = inv_rep["p1"]["by_cause"]
+        for cname in sorted(bc_, key=lambda k: -bc_[k][0]):
+            n_ = bc_[cname][0]
+            md.append(f"| {cname} | {n_} | " + " | ".join(
+                f"{inv_rep[x]['by_cause'].get(cname, (n_, 0))[1] / max(n_, 1):.2f}" for x in ("p1", "M", "A", "B")) + " |")
+        for nm_ in ("A", "B"):
+            F = inv_rep[nm_]
             md += ["", f"### Form {nm_} rules ({F['dropped']} failed val)", "",
-                   "| # | rule | val P | test P | test onsets | main causes |", "|---|---|---|---|---|---|"]
+                   "| # | rule | val P | test frame P | test event P | test onsets (frames) | main causes |",
+                   "|---|---|---|---|---|---|---|"]
             order_f = np.argsort([-o.sum() for _p, o in F["per"]])
             for rank, j in enumerate(order_f):
                 p_, o_ = F["per"][j]
                 cs = Counter(tcause[q] for q in np.nonzero(o_)[0])
                 tot = sum(cs.values())
                 main_c = ", ".join(f"{c} {v / tot:.0%}" for c, v in cs.most_common(2)) if tot else "-"
-                tag = " (carried)" if F["rules"][j].get("carried") else ""
-                md.append(f"| {rank + 1} | {F['texts'][j]}{tag} | {F['rules'][j]['val_precision']:.2f} | {p_:.2f} | "
-                          f"{int(o_.sum())} | {main_c} |")
+                rr = inv_rep["rules"][nm_][j]
+                tag = " (carried)" if rr.get("carried") else ""
+                md.append(f"| {rank + 1} | {inv_rep['texts'][nm_][j]}{tag} | {rr['val_precision']:.2f} | {p_:.2f} | "
+                          f"{F['rule_event_precision'][j]:.2f} | {int(o_.sum())} | {main_c} |")
         md.append("")
     md += ["## Self-check: the injected rules written in the primitives", "",
            "| rule | form | train P (onsets) | val P (onsets) | test P (onsets) | its cause's test onsets covered | kept |",
@@ -1049,10 +1246,9 @@ def main():
                    "ap_rules": ap_rules, "ap_gbm": ap_gbm, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
-                   "invention": {f: {"texts": inv_rep[f]["texts"], "precision": inv_rep[f]["precision"],
-                                     "recall": inv_rep[f]["recall"], "ap": inv_rep[f]["ap"],
-                                     "by_cause": inv_rep[f]["by_cause"], "literals": inv_rep[f]["literals"]}
-                                 for f in ("A", "B") if f in inv_rep},
+                   "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}
+                                 for k, v in inv_rep.items() if k in ("p1", "M", "A", "B")} if inv_rep else {},
+                   "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "time_s": {"extraction": t_ex, "search": t_se, "invention": t_inv, "total": t_all}}, fh, indent=1,
                   default=str)
     print("\n".join(md))
