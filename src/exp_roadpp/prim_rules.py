@@ -1095,7 +1095,11 @@ def main():
                             tp_, fp_, *_r = event_counts(f, onsets, active, args.pr_episode_gap, args.pr_event_lead)
                             per_rule[nm_][j] += (tp_, fp_)
                 if gbm is not None:
-                    gbm_scores.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active))
+                    fa_ = [fires(r, "test", Xf, Bf) for r in sets["A"]]
+                    uA = np.logical_or.reduce(fa_) if fa_ else np.zeros(len(Xf), bool)
+                    xon = Xf[[max(o - WINDOW, 0) for o in onsets]] if onsets else np.zeros((0, Xf.shape[1]), bool)
+                    gbm_scores.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active,
+                                       vid, uA, xon))
         for nm_, (tp_, fp_, det_, non_, risk_) in ev_acc.items():
             inv_rep[nm_].update({"event_precision": tp_ / max(tp_ + fp_, 1), "event_recall": det_ / max(non_, 1),
                                  "fa_per_min": fp_ / max(risk_ / FPS / 60, 1e-9),
@@ -1105,12 +1109,12 @@ def main():
         # the gradient-boosted model at the FA/min of rule set A (its threshold set on test: favours the model)
         inv_rep["gbm"] = None
         if gbm_scores:
-            allsc = np.concatenate([sc for sc, _o, _a in gbm_scores])
+            allsc = np.concatenate([g[0] for g in gbm_scores])
             target_fa = inv_rep["A"]["fa_per_min"]
             best_g = None
             for th in np.unique(np.quantile(allsc, np.linspace(0.5, 0.9995, 80))):
                 acc = [0, 0, 0, 0, 0]
-                for sc, o_, a_ in gbm_scores:
+                for sc, o_, a_, *_r in gbm_scores:
                     acc = [x + y for x, y in zip(acc, event_counts(sc >= th, o_, a_, args.pr_episode_gap,
                                                                     args.pr_event_lead))]
                 fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
@@ -1118,6 +1122,32 @@ def main():
                     best_g = {"det": acc[2], "event_precision": acc[0] / max(acc[0] + acc[1], 1),
                               "event_recall": acc[2] / max(acc[3], 1), "fa_per_min": fa, "threshold": float(th)}
             inv_rep["gbm"] = best_g
+            # which onsets only the model detects (vs rule set A): causes and the atoms that hold 0.5 s before them
+            if best_g is not None:
+                lead = args.pr_event_lead
+                det = lambda f, a_, o: bool((f & ~a_)[max(0, o - lead):o].any())
+                gcause, gonly, aonly, xs_only = defaultdict(lambda: [0, 0]), [], [], []
+                for sc, o_, a_, vid, uA, xon in gbm_scores:
+                    fg = sc >= best_g["threshold"]
+                    for k, o in enumerate(o_):
+                        cz = cause((vid, o))
+                        dg, da = det(fg, a_, o), det(uA, a_, o)
+                        gcause[cz][0] += 1
+                        gcause[cz][1] += int(dg)
+                        if dg and not da:
+                            gonly.append((vid, o, cz))
+                            xs_only.append(xon[k])
+                        elif da and not dg:
+                            aonly.append((vid, o, cz))
+                inv_rep["gbm"]["by_cause"] = {k: tuple(v) for k, v in gcause.items()}
+                neg_share = data["test"]["X"][~yv["test"]].mean(0)
+                lift = []
+                if xs_only:
+                    sh = np.stack(xs_only).mean(0)
+                    for j in np.argsort(-(sh - neg_share))[:25]:
+                        lift.append((names[j], float(sh[j]), float(neg_share[j])))
+                inv_rep["gbm_only"] = {"onsets": gonly, "rules_only": aonly, "atoms": lift,
+                                       "by_cause": Counter(c for _v, _o, c in gonly)}
         inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M")}
         inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B")}
         inv_rep["clusters"] = (len(big), len(small))
@@ -1186,12 +1216,24 @@ def main():
                   f"{f3(g_['event_precision']) if g_ else '-'} | {f3(g_['event_recall']) if g_ else '-'} | "
                   f"{g_['fa_per_min']:.2f} |" if g_ else "| gradient-boosted model | - | - | - | - | - | - | - |")
         md += ["", f"Onsets detected by cause (events; frame-row AP: rules {f3(ap_rules)}, gradient-boosted {f3(ap_gbm)}):",
-               "", "| cause | test onsets | p1 | M | A | B |", "|---|---|---|---|---|---|"]
+               "", "| cause | test onsets | p1 | M | A | B | GBM at A's FA/min |", "|---|---|---|---|---|---|---|"]
         bc_ = inv_rep["p1"]["by_cause"]
+        gbc = (g_ or {}).get("by_cause", {})
         for cname in sorted(bc_, key=lambda k: -bc_[k][0]):
             n_ = bc_[cname][0]
             md.append(f"| {cname} | {n_} | " + " | ".join(
-                f"{inv_rep[x]['by_cause'].get(cname, (n_, 0))[1] / max(n_, 1):.2f}" for x in ("p1", "M", "A", "B")) + " |")
+                f"{inv_rep[x]['by_cause'].get(cname, (n_, 0))[1] / max(n_, 1):.2f}" for x in ("p1", "M", "A", "B"))
+                + (f" | {gbc[cname][1] / max(n_, 1):.2f} |" if cname in gbc else " | - |"))
+        go = inv_rep.get("gbm_only")
+        if go:
+            md += ["", f"### Onsets only the gradient-boosted model detects ({len(go['onsets'])}; only rule set A: "
+                       f"{len(go['rules_only'])})", "",
+                   "By cause: " + ", ".join(f"{c} {n}" for c, n in go["by_cause"].most_common()), "",
+                   "Atoms that hold 0.5 s before these onsets, most over-represented vs the negative test rows:", "",
+                   "| atom | share at the model-only onsets | share of negative rows |", "|---|---|---|"]
+            md += [f"| {n} | {a:.2f} | {b:.2f} |" for n, a, b in go["atoms"]]
+            md += ["", "Model-only onsets (video, frame, cause): " + "; ".join(
+                f"{v} {o + 1} {c}" for v, o, c in go["onsets"][:40])]
         for nm_ in ("A", "B"):
             F = inv_rep[nm_]
             md += ["", f"### Form {nm_} rules ({F['dropped']} failed val)", "",

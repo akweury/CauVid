@@ -10,6 +10,7 @@
 # m of k, B sparse weighted threshold; bound atoms = the same agent); report p1 / A / B: rules, precision, recall, AP.
 # p3: Wilson lower bound over the val onsets (--pr_min_lb), atom families merged (cuts / windows -> one OR literal,
 # set M), event-level evaluation on every test frame (event precision, onset recall, FA/min; GBM at A's FA/min).
+# + the GBM's detection per cause and the onsets only it detects (causes, over-represented atoms): what A lacks.
 # A machine with the SUMO datasets and atoms (split.json) of both levels (felis):
 #   screen -dmS prim bash -c "bash scripts/prim_rules.sh; exec bash"
 # Logs: logs/pr_<ds>.log; summary: sumo_ped_l1/sync/<time>_prim_rules_all/summary.md (sync_results.sh -e sumo_ped_l1).
@@ -42,5 +43,5 @@ mkdir -p "$OUT"
     fi
   done
 } > "$OUT/summary.md"
-grep -E "^Rows:|^Candidates|^Kept rules together|^\| (p1|M|A|B): |^\| gradient|^\| \*\*all|^\| R[13] \(injected\)|^- R[13]" "$OUT/summary.md"
+grep -E "^Rows:|^Candidates|^Kept rules together|^\| (p1|M|A|B): |^\| gradient|^\| \*\*all|^\| R[13] \(injected\)|^- R[13]|^### Onsets only|^By cause:" "$OUT/summary.md"
 echo "[pr] all done ($(date '+%F %T')); summary: $OUT/summary.md"
