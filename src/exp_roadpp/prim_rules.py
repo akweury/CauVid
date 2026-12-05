@@ -858,6 +858,9 @@ def main():
     parser.add_argument("--pr_lat_k", type=int, default=6, help="latent factors")
     parser.add_argument("--pr_truth", type=str, default="False",
                         help="upper-bound analysis: SUMO world quantities of the ego x deciles as atoms (wq:, tier C)")
+    parser.add_argument("--pr_hyp", type=str, default="",
+                        help="hypothesis rules (json) evaluated per split and cause: diagnosis only, not learned; "
+                             "wq:<quantity><op><cut> atoms need --pr_truth True")
     parser.add_argument("--pr_inv", type=str, default="",
                         help="concept_loop spec.json: invented predicates (ORs of rules over the primitives) as atoms")
     parser.add_argument("--pr_extra", type=str, default="",
@@ -866,6 +869,8 @@ def main():
                         help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
+    if args.pr_hyp and not Path(args.pr_hyp).exists():     # a repo-relative path inside the container
+        args.pr_hyp = str(Path(__file__).resolve().parents[2] / args.pr_hyp)
     from threadpoolctl import threadpool_limits
     _limit = threadpool_limits(args.pr_threads)
     t0 = time.time()
@@ -898,6 +903,15 @@ def main():
                                            None, None, None, truth)) as ex:
             Qs = np.concatenate(list(ex.map(truth_quantities, paths["train"][:300], chunksize=8)))
         truth["cands"] = [(f"wq:{n}", j, op, c) for n, j, op, c in concept_loop.candidates(Qs)]
+        if args.pr_hyp:     # the cuts the hypotheses name
+            have = {c[0] for c in truth["cands"]}
+            for h in json.loads(Path(args.pr_hyp).read_text())["hypotheses"]:
+                for a in h["rule"]:
+                    m = re.match(r"^!?wq:([a-z_0-9]+)(<|>)(-?[0-9.]+)$", a)
+                    if m and a.lstrip("!") not in have:
+                        truth["cands"].append((a.lstrip("!"), concept_loop.QUANT.index(m.group(1)), m.group(2),
+                                               float(m.group(3))))
+                        have.add(a.lstrip("!"))
     if extra:       # the extra atoms after the positive atoms (no negations: both sides are in the spec)
         names = names[:len(names) - len(neg_of)] + [a["name"] for a in extra["atoms"]] + names[len(names) - len(neg_of):]
     if truth:
@@ -1018,6 +1032,30 @@ def main():
             canon.append({"rule": nm, "best kept rule": text(rules[kept[best]]),
                           "its cause onsets": (int(xcov[best, cidx].sum()), len(cidx)),
                           "all kept rules": (int(covered[cidx].sum()), len(cidx))})
+    # ---- hypothesis rules (--pr_hyp; diagnosis only, like the canonical self-check)
+    hyp_rep = []
+    if args.pr_hyp:
+        for h in json.loads(Path(args.pr_hyp).read_text())["hypotheses"]:
+            miss_ = [a for a in h["rule"] if a.lstrip("!") not in pos_of]
+            if miss_:
+                hyp_rep.append({"name": h["name"], "rule": " & ".join(h["rule"]), "missing": miss_})
+                continue
+            res = {"name": h["name"], "rule": " & ".join(h["rule"])}
+            for s_ in ("train", "val", "test"):
+                X_ = data[s_]["X"]
+                m = np.ones(len(X_), bool)
+                for a in h["rule"]:
+                    c_ = X_[:, pos_of[a.lstrip("!")]]
+                    m &= ~c_ if a.startswith("!") else c_
+                yk = np.array([k is not None for k in data[s_]["keys"]])
+                pc_, nc_ = int((m & yk).sum()), int((m & ~yk).sum())
+                ons = {data[s_]["keys"][i] for i in np.nonzero(m & yk)[0]}
+                res[s_] = {"precision": pc_ / max(pc_ + w * nc_, 1e-9), "onsets": len(ons),
+                           "of": len(bits[s_].onsets)}
+                if s_ == "test":
+                    bc_ = Counter(cause(k) for k in ons)
+                    res["by_cause"] = {c: (bc_.get(c, 0), n) for c, (n, _k) in by_cause.items()}
+            hyp_rep.append(res)
     # ---- predicate invention (p3): merge atom families -> clusters -> core & invented predicate; events on test
     t_inv = time.time()
     inv_rep = {}
@@ -1555,6 +1593,19 @@ def main():
         md.append("")
     if inv_rep.get("latent"):
         md += inv_rep["latent"][0]
+    if hyp_rep:
+        cz_ = [c for c, (n, _k) in sorted(by_cause.items(), key=lambda x: -x[1][0])][:7]
+        md += ["## Hypothesis rules (diagnosis only: hand-written, may use SUMO truth wq:; not part of the model)", "",
+               "| hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | " + " | ".join(cz_) + " |",
+               "|---|---|---|---|---|" + "---|" * len(cz_)]
+        for h in hyp_rep:
+            if "missing" in h:
+                md.append(f"| {h['name']} | {h['rule']} | missing {h['missing']} |" + " |" * (3 + len(cz_)))
+                continue
+            md.append(f"| {h['name']} | `{h['rule']}` | " + " | ".join(
+                f"{h[s_]['precision']:.2f} ({h[s_]['onsets']}/{h[s_]['of']})" for s_ in ("train", "val", "test"))
+                + " | " + " | ".join(f"{h['by_cause'][c][0]}/{h['by_cause'][c][1]}" for c in cz_) + " |")
+        md.append("")
     md += ["## Self-check: the injected rules written in the primitives", "",
            "| rule | form | train P (onsets) | val P (onsets) | test P (onsets) | its cause's test onsets covered | kept |",
            "|---|---|---|---|---|---|---|"]

@@ -5,6 +5,8 @@
 # yaw rate, signal state) x deciles become atoms "wq:..." next to the primitives. If the rules with them still miss
 # the approach brakes, a second factor is missing from the vocabulary (right of way / conflicts); if they catch them,
 # the invented predicate's recall (0.43) is the bottleneck. Compared with the same run without them.
+# + hand-written hypothesis rules (HYP, default hypotheses/brake_h1.json; diagnosis only, never learned): precision
+# per split and onsets per cause of e.g. "t_junction < 3 s & no signal & vehicle in the junction".
 # A machine with the SUMO datasets (gt, meta/world) and split.json of both levels (felis):
 #   screen -dmS tbound bash -c "bash scripts/truth_bound.sh; exec bash"
 # Logs: logs/tb_<ds>_{base,truth}.log; summary: sumo_ped_l1/sync/<time>_truth_bound_all/summary.md
@@ -18,9 +20,10 @@ run() {     # run <ds label> <exp> <variant> [args]
 }
 echo "[tb] start ($(date '+%F %T'))"
 run l0s sumo_ped_l0s base &
-sleep 2; run l0s sumo_ped_l0s truth --pr_truth True &
+HYP=${HYP:-src/exp_roadpp/hypotheses/brake_h1.json}     # hypothesis rules (diagnosis only)
+sleep 2; run l0s sumo_ped_l0s truth --pr_truth True --pr_hyp "$HYP" &
 sleep 2; run l1 sumo_ped_l1 base &
-sleep 2; run l1 sumo_ped_l1 truth --pr_truth True &
+sleep 2; run l1 sumo_ped_l1 truth --pr_truth True --pr_hyp "$HYP" &
 wait
 
 OUT=$OUT_ROOT/sumo_ped_l1/sync/$(date '+%Y%m%d-%H%M%S')_truth_bound_all
@@ -40,5 +43,5 @@ mkdir -p "$OUT"
     done
   done
 } > "$OUT/summary.md"
-grep -E "^# l|^Truth concepts|^Kept rules together|^\| (p1|A|R): |^\| gradient-boosted model at FA/min <= A|^\| (approach|pedestrian ahead|red / amber) " "$OUT/summary.md"
+grep -E "^# l|^Truth concepts|^Kept rules together|^\| (p1|A|R): |^\| gradient-boosted model at FA/min <= A|^\| (approach|pedestrian ahead|red / amber) |^\| (approach|lead) [a-z ,/0-9]+ \| .wq:" "$OUT/summary.md"
 echo "[tb] all done ($(date '+%F %T')); summary: $OUT/summary.md"

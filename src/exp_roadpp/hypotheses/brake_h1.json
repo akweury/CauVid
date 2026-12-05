@@ -1,0 +1,15 @@
+{"note": "Diagnosis only (2026-12-05): hand-written hypotheses for the missed junction-approach brakes, over SUMO truth (wq:, tier C) and primitives; never part of the learned model.",
+ "hypotheses": [
+  {"name": "approach alone 3 s", "rule": ["wq:t_junction<3", "ego:AV-Mov"]},
+  {"name": "approach alone 2 s", "rule": ["wq:t_junction<2", "ego:AV-Mov"]},
+  {"name": "approach, moving fast", "rule": ["wq:t_junction<3", "wq:speed>6"]},
+  {"name": "approach, red / amber", "rule": ["wq:t_junction<4", "wq:tl_red>0.5"]},
+  {"name": "approach, green", "rule": ["wq:t_junction<3", "wq:tl_green>0.5"]},
+  {"name": "approach, no signal", "rule": ["wq:t_junction<3", "!wq:tl_red>0.5", "!wq:tl_green>0.5"]},
+  {"name": "approach, vehicle in junction near", "rule": ["wq:t_junction<4", "wq:vinj_d<25"]},
+  {"name": "approach, pedestrian on crossing near", "rule": ["wq:t_junction<4", "wq:pcross_d<25"]},
+  {"name": "approach, lead close", "rule": ["wq:t_junction<4", "wq:lead_gap<20"]},
+  {"name": "approach, no signal, vehicle in junction", "rule": ["wq:t_junction<4", "!wq:tl_green>0.5", "wq:vinj_d<30"]},
+  {"name": "approach, no signal, pedestrian on crossing", "rule": ["wq:t_junction<4", "!wq:tl_green>0.5", "wq:pcross_d<30"]},
+  {"name": "lead closing fast", "rule": ["wq:lead_ttc<3", "ego:AV-Mov"]}
+ ]}
