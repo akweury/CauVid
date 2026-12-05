@@ -383,3 +383,8 @@ Summary: sumo_ped_l1/sync/<time>_bk_split_all/summary.md (./sync_results.sh -e s
 Uses the perception spec of bk_split (logs/bk_<ds>_cp.log) + bk:. felis:
 screen -dmS evkeep bash -c "bash scripts/event_keep.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_event_keep_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## fail_viz (2026-12-05): failure cases of the junction-approach brakes as images (keyframes + timeline)
+Counts per cause x control x road x perception predicate fired; FV_NUM cases per group. felis (after bk_split):
+screen -dmS failviz bash -c "bash scripts/fail_viz.sh; exec bash"
+Results: <exp>/sync/<time>_fail_viz/fail_viz.md + cases/*.png (./sync_results.sh -e sumo_ped_l1 / sumo_ped_l0s)

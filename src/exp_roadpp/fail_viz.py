@@ -1,0 +1,288 @@
+"""Failure cases of the junction-approach brakes, for checking by eye (2026-12-05; the user: visualise the failures).
+After event_keep: the perception predicate inv1:t_junction<2 (invented from the boxes) fires near signalised
+junctions but hardly before the approach brakes, which happen at unsignalised junctions (all-way stop, side road).
+
+Per test onset of the head (default AV-Brake) with its cause (`brake_causes`): the SUMO truth (time / distance to
+the stop line, the junction control, the main / side road, must yield), the perception predicates of --fv_spec
+(concept_loop spec; e.g. inv1:t_junction<2) and the traffic light box. Counts per cause x control x "the perception
+predicate fired in the 3 s before the onset". Cases: up to --fv_num per group (missed = the predicate silent before
+the onset; controls = fired), each one image: keyframes 3 / 2 / 1 / 0.5 s before and at the onset (top view and
+camera view with the GT boxes, `synth/sumo/render.render`; under the title the truth and the predicates, red =
+false) and a timeline of the last 6 s (truth time to the junction, the predicates, a light box, must yield, speed,
+the brake). Optionally an mp4 per case (--fv_video True).
+
+    ./run_roadpp_docker.sh --gpu none --fail_viz -- --exp sumo_ped_l1 --machine dgx-jing --fv_spec <spec.json>
+Writes <output_dir>/sync/<time>_fail_viz/fail_viz.md, cases/*.png (and *.mp4).
+"""
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "4")
+import gzip
+import json
+import random
+import shutil
+import subprocess
+import tempfile
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+TARGET = ("approach, straight", "approach, turning", "pedestrian ahead (no R1)", "red / amber light")
+KEYS_S = (3.0, 2.0, 1.0, 0.5, 0.0)
+LOOK = 30                                   # frames before the onset the perception predicate may fire
+
+
+# ---------------------------------------------------------------- per video (worker)
+_W = {}
+
+
+def _winit(cfg):
+    _W.update(cfg)
+    from src.exp_roadpp import prim_rules as pr
+    pr._init(cfg["labels"], cfg["vocab"], cfg["ego_labels"], cfg["head"], 1.0, cfg["names"], (), None, cfg["inv"],
+             cfg["names_prim"])
+
+
+def video_cases(path):
+    """Onsets of one video with their truth and predicate series (around each onset)."""
+    from src.exp_roadpp import concept_loop as cl, prim_rules as pr
+    vid = Path(path).name[:-len("_gt.json")]
+    data = json.loads(Path(path).read_text())["data"]
+    T, agents, ego = pr.parse_video(data, pr._G["labels"])
+    onsets = pr.head_onsets(ego, pr._G["head"], T)
+    if not onsets:
+        return []
+    X = pr.video_atoms(T, agents, ego, pr._G["vocab"], pr._G["ego_labels"])
+    P = pr.inv_cols(X, pr._G["names_prim"], pr._G["inv"]) if pr._G["inv"] else np.zeros((T, 0), bool)
+    tl = np.zeros(T, bool)
+    for r in agents.values():
+        if r["group"] == "tl":
+            tl |= ~np.isnan(r["box"][:, 3])
+    wpath = Path(_W["dataset"]) / "meta" / "world" / f"{vid}.json.gz"
+    spec = cl.map_spec(_W["dataset"], vid)
+    if wpath.exists():
+        with gzip.open(wpath, "rt") as fh:
+            Q = cl.world_quantities(json.load(fh), spec)
+    else:
+        Q = np.full((T, len(cl.QUANT)), np.nan, dtype=np.float32)
+    Qf = np.full((T, len(cl.QUANT)), np.nan, dtype=np.float32)
+    Qf[:min(T, len(Q))] = Q[:T]
+    q = lambda n: Qf[:, cl.QUANT.index(n)]
+    with np.errstate(invalid="ignore"):
+        must = (q("jc_allway") > 0.5) | ((q("jc_priority") > 0.5) & (q("ego_main_road") < 0.5)) | (q("tl_red") > 0.5)
+    active = np.array([pr._G["head"] in ego[t] for t in range(T)])
+    out = []
+    for o in onsets:
+        lo, hi = max(0, o - 60), min(T, o + 21)
+        ctrl = spec.get("control") if spec else None
+        main = q("ego_main_road")[o]
+        out.append({"vid": vid, "onset": int(o), "T": T, "control": ctrl,
+                    "road": "-" if main != main else ("main" if main > 0.5 else "side"),
+                    "fired": {pd["name"]: bool(P[max(0, o - LOOK):o, j].any()) for j, pd in enumerate(pr._G["inv"])},
+                    "series": {"t": list(range(lo, hi)), "t_junction": q("t_junction")[lo:hi].tolist(),
+                               "to_junction": q("to_junction")[lo:hi].tolist(), "speed": q("speed")[lo:hi].tolist(),
+                               "must_yield": must[lo:hi].astype(int).tolist(), "tl_box": tl[lo:hi].astype(int).tolist(),
+                               "brake": active[lo:hi].astype(int).tolist(),
+                               **{pd["name"]: P[lo:hi, j].astype(int).tolist()
+                                  for j, pd in enumerate(pr._G["inv"])}}})
+    return out
+
+
+def keyframe_lines(case, frame0):
+    """title_rich lines of one keyframe (0-based frame0): the truth and the predicates, red = false."""
+    s = case["series"]
+    i = s["t"].index(frame0) if frame0 in s["t"] else None
+    if i is None:
+        return []
+    g, r, k = "#2ca02c", "#d62728", "#222222"
+    tj = s["t_junction"][i]
+    dj = s["to_junction"][i]
+    lines = [[("truth: ", k), (f"{tj:.1f} s / {dj:.0f} m to the stop line" if tj == tj else "not approaching", k),
+              (f", speed {s['speed'][i]:.1f} m/s", k)],
+             [("junction: ", k), (f"{case['control']}, {case['road']} road", k), (" -> must yield" if
+              s["must_yield"][i] else " -> has way", r if s["must_yield"][i] else g)],
+             [("light box: ", k), ("visible" if s["tl_box"][i] else "none", g if s["tl_box"][i] else r)]]
+    for n in case["fired"]:
+        v = s[n][i]
+        lines.append([(f"{n}: ", k), ("TRUE" if v else "false", g if v else r)])
+    if s["brake"][i]:
+        lines.append([("AV-Brake active", r)])
+    return lines
+
+
+def render_case(job):
+    """One case image: keyframes (top + camera views) side by side, the timeline under them; optional mp4."""
+    case, out_png, dataset, video = job
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from PIL import Image
+
+    from src.exp_roadpp.synth.sumo import render as sr
+    dataset = Path(dataset)
+    o = case["onset"]
+    with tempfile.TemporaryDirectory() as tmp:
+        tiles = []
+        for ks in KEYS_S:
+            f0 = o - int(round(ks * 10))
+            if f0 < 0:
+                continue
+            fn = Path(tmp) / f"k{len(tiles)}.png"
+            title = [[(f"{case['vid']} f{f0 + 1}: " + ("ONSET" if ks == 0 else f"onset - {ks:.1f} s"), "#000000")]]
+            sr.render(dataset, case["vid"], f0 + 1, fn, title_rich=title + keyframe_lines(case, f0))
+            im = Image.open(fn).convert("RGB")
+            tiles.append(im.resize((900, int(im.height * 900 / im.width))))
+        # timeline
+        s = case["series"]
+        t = (np.array(s["t"]) - o) / 10
+        rows = [("brake", "#d62728")] + [(n, "#2ca02c") for n in case["fired"]] + \
+               [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")]
+        fig, (ax0, ax) = plt.subplots(2, 1, figsize=(18, 4.2), sharex=True,
+                                      gridspec_kw={"height_ratios": [0.35 * len(rows), 2.2]})
+        for k_, (n, col) in enumerate(rows):
+            v = np.array(s[n], bool)
+            ax0.fill_between(t, k_ - 0.3, k_ + 0.3, where=v, color=col, step="mid")
+        ax0.set_yticks(range(len(rows)))
+        ax0.set_yticklabels([n for n, _c in rows], fontsize=9)
+        ax0.set_ylim(-0.6, len(rows) - 0.4)
+        ax0.invert_yaxis()
+        ax0.axvline(0, color="k", ls="--", lw=1)
+        ax0.set_title(f"{case['vid']} onset f{o + 1} | cause: {case['cause']} | control: {case['control']}, "
+                      f"{case['road']} road | group: {case['group']}")
+        tj = np.clip(np.array(s["t_junction"], float), 0, 8)
+        ax.plot(t, tj, color="#1f77b4", lw=2, label="truth: s to the stop line (clip 8)")
+        ax.plot(t, np.array(s["speed"], float) / 2, color="#7f7f7f", lw=1, label="speed / 2 (m/s)")
+        ax.axvline(0, color="k", ls="--", lw=1)
+        ax.set_xlabel("s relative to the onset")
+        ax.set_ylim(0, 8.5)
+        ax.legend(loc="lower left", fontsize=8)
+        fig.tight_layout()
+        tl_file = Path(tmp) / "timeline.png"
+        fig.savefig(tl_file, dpi=80)
+        plt.close(fig)
+        tl_im = Image.open(tl_file).convert("RGB")
+        W = 900 * max(len(tiles), 1)
+        tl_im = tl_im.resize((W, int(tl_im.height * W / tl_im.width)))
+        H = max((im.height for im in tiles), default=0)
+        canvas = Image.new("RGB", (W, H + tl_im.height), "white")
+        for i, im in enumerate(tiles):
+            canvas.paste(im, (900 * i, 0))
+        canvas.paste(tl_im, (0, H))
+        canvas.save(out_png)
+        if video:
+            lo, hi = max(0, o - 40), min(case["T"] - 1, o + 15)
+            for i, f0 in enumerate(range(lo, hi + 1)):
+                sr.render(dataset, case["vid"], f0 + 1, Path(tmp) / f"v{i:05d}.png",
+                          note=f"onset {'NOW' if f0 == o else f'{(f0 - o) / 10:+.1f} s'}",
+                          title_rich=keyframe_lines(case, f0))
+            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error", "-framerate", "10",
+                            "-i", str(Path(tmp) / "v%05d.png"), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(Path(out_png).with_suffix(".mp4"))],
+                           check=True)
+    return str(out_png)
+
+
+# ---------------------------------------------------------------- main
+def main():
+    import glob
+    from concurrent.futures import ProcessPoolExecutor
+
+    from src.exp_roadpp import config, prim_rules as pr, utils_pipe
+    parser = utils_pipe.get_parser()
+    parser.add_argument("--fv_head", type=str, default="AV-Brake")
+    parser.add_argument("--fv_spec", type=str, default="", help="concept_loop spec.json (perception predicates)")
+    parser.add_argument("--fv_split", type=str, default="test")
+    parser.add_argument("--fv_num", type=int, default=4, help="cases per group (cause x control x fired)")
+    parser.add_argument("--fv_workers", type=int, default=12)
+    parser.add_argument("--fv_video", type=str, default="False")
+    parser.add_argument("--fv_seed", type=int, default=0)
+    args = utils_pipe.parse_args(parser)
+    args = config.machine_setup(args)
+    t0 = time.time()
+    dataset = Path(args.dataset_path)
+    labels_json = json.loads((dataset / "gt" / "label.json").read_text())
+    split = json.loads((args.output_dir / "step_dataset_output" / "atoms" / "split.json").read_text())["splits"]
+    paths = [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split[args.fv_split])
+             if (dataset / "gt" / f"{v}_gt.json").exists()]
+    ego_labels = [a for a in labels_json["av_action_labels"] if a != args.fv_head]
+    train = [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split["train"])[:300]]
+    with ProcessPoolExecutor(args.fv_workers, initializer=pr._init,
+                             initargs=(labels_json, {}, ego_labels, args.fv_head, 1.0, [])) as ex:
+        cnt = sum(ex.map(pr.label_counts, [p for p in train if Path(p).exists()], chunksize=8), Counter())
+    vocab = {g: sorted(n for (gg, n), c in cnt.items() if gg == g and c >= pr.MIN_LABEL_FRAMES) for g in pr.GROUPS}
+    names, neg_of = pr.atom_names(vocab, ego_labels)
+    names_prim = names[:len(names) - len(neg_of)]
+    inv = json.loads(Path(args.fv_spec).read_text())["preds"] if args.fv_spec else []
+    causes = {}
+    bc = sorted(glob.glob(str(args.output_dir / "sync" / "*_brake_causes" / "brake_causes.json")))
+    if bc:
+        for r in json.loads(Path(bc[-1]).read_text())["rows"]:
+            causes[(r["vid"], int(r["onset"]) - 1)] = r["category"]
+
+    def cause(vid, o):
+        for d in (0, -1, 1, -2, 2):
+            if (vid, o + d) in causes:
+                return causes[(vid, o + d)]
+        return "unknown"
+    cfg = {"labels": labels_json, "vocab": vocab, "ego_labels": ego_labels, "head": args.fv_head, "names": names,
+           "names_prim": names_prim, "inv": inv, "dataset": str(dataset)}
+    cases = []
+    with ProcessPoolExecutor(args.fv_workers, initializer=_winit, initargs=(cfg,)) as ex:
+        for cs in ex.map(video_cases, paths, chunksize=4):
+            cases += cs
+    main_pred = inv[0]["name"] if inv else None
+    for c in cases:
+        c["cause"] = cause(c["vid"], c["onset"])
+        c["group"] = ("fired" if c["fired"].get(main_pred) else "missed") if main_pred else "-"
+    print(f"[FV] {len(cases)} onsets on {len(paths)} {args.fv_split} videos; {time.time() - t0:.0f} s", flush=True)
+    # counts
+    tab = defaultdict(Counter)
+    for c in cases:
+        tab[(c["cause"], c["control"], c["road"] if c["control"] == "priority" else "-")][c["group"]] += 1
+    # sample cases per group (target causes)
+    rng = random.Random(args.fv_seed)
+    groups = defaultdict(list)
+    for c in cases:
+        if c["cause"] in TARGET:
+            groups[(c["cause"], c["control"], c["group"])].append(c)
+    picked = []
+    for key in sorted(groups, key=lambda k: (TARGET.index(k[0]), str(k[1]), k[2])):
+        lst = groups[key]
+        rng.shuffle(lst)
+        picked += lst[:args.fv_num]
+    out = config.sync_dir(args, "fail_viz")
+    (out / "cases").mkdir(exist_ok=True)
+    jobs = []
+    for i, c in enumerate(picked):
+        tag = f"{c['cause'].split(',')[0].split(' ')[0]}_{c['control']}_{c['group']}"
+        jobs.append((c, str(out / "cases" / f"{i:03d}_{tag}_{c['vid']}_f{c['onset'] + 1}.png"), str(dataset),
+                     args.fv_video == "True"))
+    done = []
+    with ProcessPoolExecutor(args.fv_workers) as ex:
+        for p in ex.map(render_case, jobs):
+            done.append(p)
+    print(f"[FV] {len(done)} case images; {time.time() - t0:.0f} s", flush=True)
+    md = [f"# Failure cases of the junction-approach brakes ({args.exp}, {args.fv_split}, head {args.fv_head})", "",
+          f"Perception predicates (concept_loop, from the boxes): {', '.join(p['name'] for p in inv) or 'none'}. "
+          f"Group: `fired` = {main_pred} true in the {LOOK / 10:.0f} s before the onset, `missed` = silent.", "",
+          "## Onsets per cause x junction control x road (fired / missed)", "",
+          "| cause | control | road | onsets | fired | missed |", "|---|---|---|---|---|---|"]
+    for key in sorted(tab, key=lambda k: (-sum(tab[k].values()))):
+        n = sum(tab[key].values())
+        md.append(f"| {key[0]} | {key[1]} | {key[2]} | {n} | {tab[key]['fired']} | {tab[key]['missed']} |")
+    md += ["", f"## Cases ({len(done)}): keyframes 3 / 2 / 1 / 0.5 s before and at the onset, timeline of the last "
+               f"6 s", ""]
+    for c, (_c, p, _d, _v) in zip(picked, jobs):
+        md += [f"### {c['cause']} | {c['control']}, {c['road']} road | {c['group']} | {c['vid']} f{c['onset'] + 1}",
+               "", f"![](cases/{Path(p).name})", ""]
+    (out / "fail_viz.md").write_text("\n".join(md) + "\n")
+    with open(out / "fail_viz.json", "w") as fh:
+        json.dump([{k: v for k, v in c.items() if k != "series"} for c in cases], fh, indent=1)
+    print("\n".join(md[:40]))
+    print(f"[FV] {out}/fail_viz.md")
+
+
+if __name__ == "__main__":
+    main()
