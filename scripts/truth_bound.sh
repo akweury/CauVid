@@ -43,5 +43,5 @@ mkdir -p "$OUT"
     done
   done
 } > "$OUT/summary.md"
-grep -E "^# l|^Truth concepts|^Kept rules together|^\| (p1|A|R): |^\| gradient-boosted model at FA/min <= A|^\| (approach|pedestrian ahead|red / amber) |^\| (approach|lead) [a-z ,/0-9]+ \| .wq:" "$OUT/summary.md"
+grep -E "^# l|^Truth concepts|^Kept rules together|^\| (p1|A|R): |^\| gradient-boosted model at FA/min <= A|^\| (approach|pedestrian ahead|red / amber) |^\| [^|]+ \| .(wq|ego|veh|ped|inv1|bk):" "$OUT/summary.md"
 echo "[tb] all done ($(date '+%F %T')); summary: $OUT/summary.md"

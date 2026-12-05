@@ -235,9 +235,39 @@ _G = {}
 
 
 def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None, inv=None, names_prim=None,
-          truth=None, bk=False):
+          truth=None, bk=False, ac=None):
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
-              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth, bk=bk)
+              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth, bk=bk, ac=ac)
+
+
+def add_agent_concepts(T, agents):
+    """The learned agent concepts (--pr_agent_concepts, agent_concepts spec) as labels "c:..." of every agent of their
+    group: the classifier on the agent's box track (tier B), present frames only."""
+    sp = _G.get("ac")
+    if not sp:
+        return
+    from src.exp_roadpp import concept_lag
+    if "ac_models" not in _G:
+        import pickle
+        with open(sp["models"], "rb") as fh:
+            _G["ac_models"] = pickle.load(fh)["models"]
+        from threadpoolctl import threadpool_limits
+        _G["ac_limit"] = threadpool_limits(1)
+    feats, _qs, _sc = concept_lag.video_features(agents, T)
+    for g in {m["group"] for m in _G["ac_models"].values()}:
+        us = [u for u, (gg, _F) in feats.items() if gg == g]
+        if not us:
+            continue
+        F = np.concatenate([feats[u][1] for u in us])
+        ok = ~np.isnan(F[:, 3])
+        for label, m in _G["ac_models"].items():
+            if m["group"] != g:
+                continue
+            pz = np.zeros(len(F), bool)
+            if ok.any():
+                pz[ok] = m["model"].predict_proba(F[ok])[:, 1] >= m["thr"]
+            for i, u in enumerate(us):
+                agents[u]["lab"][label] = pz[i * T:(i + 1) * T]
 
 
 def inv_cols(X, names_pos, preds):
@@ -479,6 +509,7 @@ def _video_rows(path):
     vid = Path(path).name[:-len("_gt.json")]
     data = json.loads(Path(path).read_text())["data"]
     T, agents, ego = parse_video(data, _G["labels"])
+    add_agent_concepts(T, agents)
     onsets = head_onsets(ego, _G["head"], T)
     active = np.array([_G["head"] in ego[t] for t in range(T)])
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
@@ -920,6 +951,8 @@ def main():
                         help="keep rules by their val EVENT precision (alarm episodes, as the final evaluation) instead "
                              "of the frame precision: a rule for a situation fires on more frames than the 5 before an "
                              "onset")
+    parser.add_argument("--pr_agent_concepts", type=str, default="",
+                        help="agent_concepts spec.json: learned agent concepts as agent labels c:... (tier B)")
     parser.add_argument("--pr_hyp", type=str, default="",
                         help="hypothesis rules (json) evaluated per split and cause: diagnosis only, not learned; "
                              "wq:<quantity><op><cut> atoms need --pr_truth True")
@@ -948,6 +981,12 @@ def main():
                              initargs=(labels_json, {}, ego_labels, args.pr_head, args.pr_neg_keep, [])) as ex:
         cnt = sum(ex.map(label_counts, paths["train"][:300], chunksize=8), Counter())
     vocab = {g: sorted(n for (gg, n), c in cnt.items() if gg == g and c >= MIN_LABEL_FRAMES) for g in GROUPS}
+    ac = json.loads(Path(args.pr_agent_concepts).read_text()) if args.pr_agent_concepts else None
+    if ac:              # the learned agent concepts join their group's label vocabulary
+        for it in ac["labels"]:
+            vocab.setdefault(it["group"], [])
+            if it["label"] not in vocab[it["group"]]:
+                vocab[it["group"]] = vocab[it["group"]] + [it["label"]]
     names, neg_of = atom_names(vocab, ego_labels)
     extra = json.loads(Path(args.pr_extra).read_text()) if args.pr_extra else None
     inv = json.loads(Path(args.pr_inv).read_text())["preds"] if args.pr_inv else None
@@ -991,7 +1030,7 @@ def main():
     data = {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                              initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra, inv,
-                                       names_prim, truth, bk)) as ex:
+                                       names_prim, truth, bk, ac)) as ex:
         for s in ("train", "val", "test"):
             Xs, keys, rowinfo, n_on = [], [], [], 0
             for vid, X, t, o, onsets in ex.map(process, paths[s], chunksize=4):
@@ -1009,7 +1048,7 @@ def main():
     t_ex = time.time() - t0
     rules = search(bits["train"], args)
     # a learned (concept model) literal only extends the language: a rule needs another literal besides them
-    learned = lambda a: names[a].lstrip("!").startswith("cn:")
+    learned = lambda a: names[a].lstrip("!").startswith("cn:") or ":c:" in names[a]
     n_cn = len(rules)
     rules = [r for r in rules if not all(learned(a) for a in r)]
     n_cn -= len(rules)
@@ -1033,7 +1072,7 @@ def main():
         vframes = []
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                                  initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
-                                           extra, inv, names_prim, truth, bk)) as ex:
+                                           extra, inv, names_prim, truth, bk, ac)) as ex:
             for _vid, Xf, _Bf, onsets, active in ex.map(process_full, paths["val"], chunksize=4):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src], np.ones((len(Xf), 1), bool)], axis=1)
                 a_, b_, c_ = rule_events(Xf, R[pre], onsets, active, args.pr_episode_gap, args.pr_event_lead)
@@ -1284,7 +1323,7 @@ def main():
                 if req not in bound_req:
                     bound_req.append(req)
         initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req, extra, inv,
-                    names_prim, truth, bk)
+                    names_prim, truth, bk, ac)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for s in ("train", "val", "test"):
                 parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
@@ -1618,6 +1657,10 @@ def main():
           (f"Invented predicates (concept_loop {args.pr_inv}): " + "; ".join(
               f"`{pd['name']}` = OR of {len(pd['rules'])} rules (concept {pd.get('concept', '-')})" for pd in inv)
            if inv else "Invented predicates: none."), "",
+          (f"Learned agent concepts (agent_concepts {args.pr_agent_concepts}, labels): "
+           + ", ".join(f"{it['group']}:{it['label']}" for it in ac["labels"])
+           + f"; kept rules with one: {sum(any(':c:' in names[a] for a in rules[i]) for i in kept)} of {len(kept)}."
+           if ac else ""), "",
           (f"Background knowledge (traffic law, grounded by SUMO truth): {', '.join(BK)}; kept rules with a bk: atom: "
            f"{sum(any(names[a].startswith('bk:') for a in rules[i]) for i in kept)} of {len(kept)}." if bk else ""), "",
           (f"Truth concepts (UPPER-BOUND ANALYSIS, tier C, not a learned predicate): {len(truth['cands'])} `wq:` atoms "
@@ -1741,8 +1784,9 @@ def main():
             md.append(f"- {c['rule']}: best kept rule on its onsets `{c['best kept rule']}` covers "
                       f"{c['its cause onsets'][0]}/{c['its cause onsets'][1]}; all kept rules "
                       f"{c['all kept rules'][0]}/{c['all kept rules'][1]}")
-    if (truth or inv) and len(kept):
-        wj = [j for j in range(len(kept)) if any(names[a].startswith(("wq:", "bk:", "inv")) for a in rules[kept[j]])]
+    if (truth or inv or ac) and len(kept):
+        wj = [j for j in range(len(kept)) if any(names[a].startswith(("wq:", "bk:", "inv")) or ":c:" in names[a]
+                                                 for a in rules[kept[j]])]
         wj.sort(key=lambda j: -xcov[j].sum())
         md += ["", "## Kept rules with a truth concept / background knowledge / invented predicate (by test onsets, "
                    "first 25)", "",
@@ -1769,6 +1813,7 @@ def main():
     md += ["", "Top atoms (uses, test onsets of their rules):", ""]
     md += [f"- {n}: {use[n]} rules, {use_on[n]} onsets" for n, _ in use.most_common(30)]
     tag_ = ("_truth" if truth and truth["cands"] else "") + ("_bk" if bk else "") + ("_inv" if inv else "") \
+        + ("_ac" if ac else "") \
         + ("_cl" if extra else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")

@@ -157,6 +157,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.concept_loop"
     elif [[ "$arg" == "--fail_viz" ]]; then
         ENTRY_MODULE="src.exp_roadpp.fail_viz"
+    elif [[ "$arg" == "--agent_concepts" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.agent_concepts"
     elif [[ "$arg" == "--brake_causes" ]]; then
         ENTRY_MODULE="src.exp_roadpp.brake_causes"
     elif [[ "$arg" == "--why_eval" ]]; then

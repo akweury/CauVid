@@ -36,12 +36,13 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "q2"       # q2: + the junction control and the ego's right of way (meta/maps.json)
+VERSION = "q3"       # q2: + the junction control and the right of way (meta/maps.json); q3: + the queue
 FPS = 10
 QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_dist", "t_tl", "tl_red", "tl_green",
          "lead_gap", "t_lead", "lead_ttc", "lead_closing", "lead_speed", "veh_near_d", "t_veh_near", "veh_n25",
          "veh_n50", "vinj_d", "t_vinj", "ped_near_d", "t_ped_near", "ped_n25", "ped_n50", "pcross_d", "t_pcross",
-         "jc_tl", "jc_priority", "jc_allway", "ego_main_road"]       # the junction's control, the ego on its main road
+         "jc_tl", "jc_priority", "jc_allway", "ego_main_road",       # the junction's control, the ego on its main road
+         "lead_before_stopline", "queue_n"]     # on an incoming edge: the lead not yet in the junction; cars ahead in lane
 DECILES = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
 
@@ -98,6 +99,10 @@ def world_quantities(world, spec=None):
             if v.get("lane") == e.get("lane") and 0 < v["lane_pos"] - e["lane_pos"] <= 100:
                 if lead is None or v["lane_pos"] < lead["lane_pos"]:
                     lead = v
+        if road.endswith("2C"):            # the queue before the stop line in the ego's lane
+            r["lead_before_stopline"] = float(lead is not None and lead.get("road") == road)
+            r["queue_n"] = float(sum(1 for vid, v in fr["veh"].items() if vid != "ego" and v.get("lane") == e.get("lane")
+                                     and v["lane_pos"] > e["lane_pos"]))
         if lead is not None:
             gap = lead["lane_pos"] - e["lane_pos"]
             cl = sp - lead["speed"]

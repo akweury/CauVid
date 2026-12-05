@@ -388,3 +388,8 @@ Summary: sumo_ped_l1/sync/<time>_event_keep_all/summary.md (./sync_results.sh -e
 Counts per cause x control x road x perception predicate fired; FV_NUM cases per group. felis (after bk_split):
 screen -dmS failviz bash -c "bash scripts/fail_viz.sh; exec bash"
 Results: <exp>/sync/<time>_fail_viz/fail_viz.md + cases/*.png (./sync_results.sh -e sumo_ped_l1 / sumo_ped_l0s)
+
+## agent_concepts (2026-12-05): agent concepts invented automatically (world quantities x deciles), perceived from
+the boxes, as agent labels c:... in prim_rules (--pr_agent_concepts); vs bk + perception predicates. felis:
+screen -dmS agentc bash -c "bash scripts/agent_concepts.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_agent_concepts_all/summary.md (./sync_results.sh -e sumo_ped_l1)

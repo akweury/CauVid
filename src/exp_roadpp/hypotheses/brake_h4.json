@@ -1,0 +1,15 @@
+{"note": "Diagnosis only (2026-12-05), batch 4: the queue before the junction (the user, case sumo_01397 f105: near the junction the lead in the ego's lane has not entered it yet; the gap closes fast). SUMO truth (wq:, tier C) and primitives; never part of the learned model.",
+ "hypotheses": [
+  {"name": "approach & lead before the stop line", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:lead_before_stopline>0.5"]},
+  {"name": "approach & lead before the stop line & closing", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:lead_before_stopline>0.5", "wq:lead_closing>1"]},
+  {"name": "approach & lead before the stop line & ttc < 4", "rule": ["wq:t_junction<4", "ego:AV-Mov", "wq:lead_before_stopline>0.5", "wq:lead_ttc<4"]},
+  {"name": "lead before the stop line & closing (no timing)", "rule": ["ego:AV-Mov", "wq:lead_before_stopline>0.5", "wq:lead_closing>1"]},
+  {"name": "lead before the stop line & ttc < 4 (no timing)", "rule": ["ego:AV-Mov", "wq:lead_before_stopline>0.5", "wq:lead_ttc<4"]},
+  {"name": "approach & queue of 2+", "rule": ["wq:t_junction<4", "ego:AV-Mov", "wq:queue_n>1.5"]},
+  {"name": "approach & no lead before the stop line (control)", "rule": ["wq:t_junction<3", "ego:AV-Mov", "!wq:lead_before_stopline>0.5"]},
+  {"name": "approach & lead entered, vehicle in junction (control)", "rule": ["wq:t_junction<3", "ego:AV-Mov", "!wq:lead_before_stopline>0.5", "wq:vinj_d<30"]},
+  {"name": "approach & must yield or queue: side road", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:jc_priority>0.5", "wq:ego_main_road<0.5"]},
+  {"name": "approach & must yield or queue: all-way", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:jc_allway>0.5"]},
+  {"name": "lead closing seen in the boxes & approach", "rule": ["wq:t_junction<3", "veh.centre:grows>0.05", "veh.centre:tau<4"]},
+  {"name": "lead closing seen in the boxes (no timing)", "rule": ["ego:AV-Mov", "veh.centre:grows>0.05", "veh.centre:tau<4"]}
+ ]}
