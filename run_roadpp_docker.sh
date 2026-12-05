@@ -151,6 +151,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.approach_profile"
     elif [[ "$arg" == "--prim_rules" ]]; then
         ENTRY_MODULE="src.exp_roadpp.prim_rules"
+    elif [[ "$arg" == "--concept_lag" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.concept_lag"
     elif [[ "$arg" == "--brake_causes" ]]; then
         ENTRY_MODULE="src.exp_roadpp.brake_causes"
     elif [[ "$arg" == "--why_eval" ]]; then

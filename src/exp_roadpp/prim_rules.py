@@ -61,7 +61,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "p3"
+VERSION = "p4"
 FPS = 10
 GROUPS = {"veh": ("Car", "Bus", "MedVeh", "LarVeh", "EmVeh"), "ped": ("Ped",), "cyc": ("Cyc", "Mobike"),
           "tl": ("TL",)}
@@ -224,9 +224,23 @@ def select_index(qs, present, which):
 _G = {}
 
 
-def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=()):
+def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None):
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
-              bound=list(bound))
+              bound=list(bound), extra=extra)
+
+
+def extra_cols(T, agents):
+    """(T, len(spec atoms)) bool atoms of `concept_lag` (--pr_extra spec: windowed scene / concept quantities)."""
+    sp = _G.get("extra")
+    if not sp:
+        return np.zeros((T, 0), bool)
+    from src.exp_roadpp import concept_lag
+    if "cl_models" not in _G:
+        import pickle
+        with open(sp["concepts"], "rb") as fh:
+            _G["cl_models"] = pickle.load(fh)
+    m = _G["cl_models"]
+    return concept_lag.extra_atoms(concept_lag.scene_scalars(T, agents, m["models"], m["thr"]), sp["atoms"])
 
 
 def parse_video(data, labels):
@@ -393,12 +407,13 @@ def process_full(path):
     """Every frame of one video (the event-level evaluation): atoms (T, K0), bound atoms, onsets, head active."""
     vid, T, agents, ego, onsets, _t, _o = _video_rows(path)
     active = np.array([_G["head"] in ego[t] for t in range(T)])
-    return vid, video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"]), bound_cols(T, agents), onsets, active
+    X = np.concatenate([video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"]), extra_cols(T, agents)], axis=1)
+    return vid, X, bound_cols(T, agents), onsets, active
 
 
 def process(path):
     vid, T, agents, ego, onsets, t, o = _video_rows(path)
-    X = video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"])
+    X = np.concatenate([video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"]), extra_cols(T, agents)], axis=1)
     if X.shape[1] != len(_G["names"]) - sum(n.startswith("!") for n in _G["names"]):
         raise ValueError(f"{vid}: {X.shape[1]} atoms, vocabulary {len(_G['names'])}")
     return vid, X[t] if len(t) else np.zeros((0, X.shape[1]), bool), t, o, onsets
@@ -731,6 +746,8 @@ def main():
     parser.add_argument("--pr_event_lead", type=int, default=20, help="frames before an onset an alarm detects it")
     parser.add_argument("--pr_episode_gap", type=int, default=5, help="alarm frames this close form one episode")
     parser.add_argument("--pr_bound_cores", type=int, default=3, help="core candidates per cluster with bound atoms")
+    parser.add_argument("--pr_extra", type=str, default="",
+                        help="concept_lag spec.json: extra atoms (windowed scene / concept quantities; p4)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     t0 = time.time()
@@ -747,13 +764,16 @@ def main():
         cnt = sum(ex.map(label_counts, paths["train"][:300], chunksize=8), Counter())
     vocab = {g: sorted(n for (gg, n), c in cnt.items() if gg == g and c >= MIN_LABEL_FRAMES) for g in GROUPS}
     names, neg_of = atom_names(vocab, ego_labels)
+    extra = json.loads(Path(args.pr_extra).read_text()) if args.pr_extra else None
+    if extra:       # the extra atoms after the positive atoms (no negations: both sides are in the spec)
+        names = names[:len(names) - len(neg_of)] + [a["name"] for a in extra["atoms"]] + names[len(names) - len(neg_of):]
     K0 = len(names) - len(neg_of)
     pos_of = {n: i for i, n in enumerate(names)}
     neg_src = np.array([pos_of[n] for n in neg_of], dtype=np.int64)
     print(f"[Prim] vocabulary {vocab}; {len(names)} atoms ({len(neg_of)} negations); {time.time() - t0:.0f} s")
     data = {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init,
-                             initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names)) as ex:
+                             initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra)) as ex:
         for s in ("train", "val", "test"):
             Xs, keys, rowinfo, n_on = [], [], [], 0
             for vid, X, t, o, onsets in ex.map(process, paths[s], chunksize=4):
@@ -770,8 +790,13 @@ def main():
     bits = {s: Bits(d["X"], d["keys"], w) for s, d in data.items()}
     t_ex = time.time() - t0
     rules = search(bits["train"], args)
+    # a learned (concept model) literal only extends the language: a rule needs another literal besides them
+    learned = lambda a: names[a].lstrip("!").startswith("cn:")
+    n_cn = len(rules)
+    rules = [r for r in rules if not all(learned(a) for a in r)]
+    n_cn -= len(rules)
     t_se = time.time() - t0 - t_ex
-    print(f"[Prim] {len(rules)} candidates; search {t_se:.0f} s")
+    print(f"[Prim] {len(rules)} candidates ({n_cn} of concept-model atoms only dropped); search {t_se:.0f} s")
     L, K = args.pr_max_len, len(names)
     R = pad(rules, L, K)
     vb = bits["val"]
@@ -979,7 +1004,7 @@ def main():
                 req = (mt.group(1), mt.group(2), mt.group(3))
                 if req not in bound_req:
                     bound_req.append(req)
-        initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req)
+        initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req, extra)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for s in ("train", "val", "test"):
                 parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
@@ -1178,6 +1203,9 @@ def main():
     ref = {"sumo_ped_l0s": "0.55 (best hand-made iteration: onset)", "sumo_ped_l1": "0.59 (base / onset+geosize / bp onsets)"}
     md = [f"# Rules over primitive predicates {VERSION} ({args.exp}, head {args.pr_head})", "",
           f"Atoms: {len(names)} ({len(neg_of)} negations) from the primitives; label vocabulary {vocab}.", "",
+          (f"Extra atoms (p4, concept_lag {args.pr_extra}): {len(extra['atoms'])} windowed scene / concept quantities "
+           f"(cl: box quantities, cn: concept-model counts / probabilities; rules of cn: atoms only dropped: {n_cn})."
+           if extra else "Extra atoms: none."), "",
           f"Rows: train {len(data['train']['X'])}, val {len(data['val']['X'])}, test {len(data['test']['X'])}; onsets "
           f"with rows train {len(bits['train'].onsets)}, val {len(vb.onsets)}, test {len(tb.onsets)}. Time: extraction "
           f"{t_ex:.0f} s, search {t_se:.0f} s, total {t_all:.0f} s.", "",
@@ -1281,7 +1309,7 @@ def main():
     md += [f"| {k} | {v} |" for k, v in kinds.most_common(30)]
     md += ["", "Top atoms (uses, test onsets of their rules):", ""]
     md += [f"- {n}: {use[n]} rules, {use_on[n]} onsets" for n, _ in use.most_common(30)]
-    out = config.sync_dir(args, "prim_rules")
+    out = config.sync_dir(args, "prim_rules_cl" if extra else "prim_rules")
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),

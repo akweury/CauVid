@@ -347,3 +347,10 @@ Objects, box quantities, rates, tau, counts, labels / families, events, selector
 beam search of conjunctions <= 3 on bit sets; self-check R1 / R3 in the primitives; explained share per cause. CPU. felis:
 screen -dmS prim bash -c "bash scripts/prim_rules.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_prim_rules_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## concept_lag (2026-12-05): agent concepts from box changes, their time relation to AV-Brake, rules with them (p4)
+A: stopped / same way / oncoming / crossing / slowing per agent from its box track + the scene's (SUMO truth teacher;
+GBM vs <= 2-literal rule). B: scene / concept quantities over windows before the row, AUC lag profile, top -> atoms
+(spec.json). C: prim_rules --pr_extra spec vs without. CPU only, L0s and L1 in parallel. felis:
+screen -dmS clag bash -c "bash scripts/concept_lag.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_concept_lag_all/summary.md (./sync_results.sh -e sumo_ped_l1)
