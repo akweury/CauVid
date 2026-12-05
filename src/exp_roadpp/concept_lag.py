@@ -450,7 +450,11 @@ def main():
     parser.add_argument("--cl_neg_keep", type=float, default=0.25)
     parser.add_argument("--cl_top", type=int, default=30, help="(quantity, window, agg) picked as atoms")
     parser.add_argument("--cl_max_rows", type=int, default=400000, help="part A train rows at most")
+    parser.add_argument("--cl_threads", type=int, default=8,
+                        help="OpenMP threads of the main process (two levels at once on all cores: oversubscribed)")
     args = utils_pipe.parse_args(parser)
+    from threadpoolctl import threadpool_limits
+    _limit = threadpool_limits(args.cl_threads)
     args = config.machine_setup(args)
     t0 = time.time()
     dataset = Path(args.dataset_path)
@@ -509,6 +513,8 @@ def main():
                          "ap": float(average_precision_score(yt, pt)) if yt.any() else float("nan"),
                          "thr": thr[c], "f1": f1, "p": p, "r": r, "top": top,
                          "rule": " & ".join(l[0] for l in rule), "rule_f1": rf1, "rule_p": rp, "rule_r": rr})
+            print(f"[CL] A {c} / {g}: AUC {crep[-1]['auc']:.3f}, rule F1 {rf1:.2f}; {time.time() - t0:.0f} s",
+                  flush=True)
     with open(out / "concepts.pkl", "wb") as fh:
         pickle.dump({"models": models, "thr": thr, "feats": FEATS, "version": VERSION}, fh)
     t_a = time.time() - t0
