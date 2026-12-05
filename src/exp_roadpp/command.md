@@ -334,3 +334,10 @@ box_invent (geo/size) with the new world_preds w2 concepts junction_reach_lt_2/4
 (tag <ds>ur), sparse, why_eval, unexplained_causes (re-categorised). felis:
 screen -dmS jreach bash -c "bash scripts/junction_reach.sh 2 3 4 5; exec bash"
 Summary: sumo_ped_l1/sync/<time>_junction_reach/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## approach_profile (2026-12-05): what a junction approach looks like in the boxes, per 10 m before the stop line
+Per distance bin: the light's box (visible share, height, tau = 2 / looming), other cues, truth; the process per
+approach (light box appears, deceleration begins, brakes); AUC of "< c m" / "reach < s s" from the boxes, frame alone vs
++ last 3 s, with / without a light box. CPU only, L0s and L1 in parallel. felis:
+screen -dmS approach bash -c "bash scripts/approach_profile.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_approach_profile_all/summary.md + png per level (./sync_results.sh -e sumo_ped_l1)

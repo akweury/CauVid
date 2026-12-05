@@ -147,6 +147,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.box_invent"
     elif [[ "$arg" == "--brake_random" ]]; then
         ENTRY_MODULE="src.exp_roadpp.brake_random"
+    elif [[ "$arg" == "--approach_profile" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.approach_profile"
     elif [[ "$arg" == "--brake_causes" ]]; then
         ENTRY_MODULE="src.exp_roadpp.brake_causes"
     elif [[ "$arg" == "--why_eval" ]]; then
