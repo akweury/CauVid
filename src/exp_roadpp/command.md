@@ -341,3 +341,9 @@ approach (light box appears, deceleration begins, brakes); AUC of "< c m" / "rea
 + last 3 s, with / without a light box. CPU only, L0s and L1 in parallel. felis:
 screen -dmS approach bash -c "bash scripts/approach_profile.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_approach_profile_all/summary.md + png per level (./sync_results.sh -e sumo_ped_l1)
+
+## prim_rules (2026-12-05): rules over predicates invented from fixed primitives (replaces bp: / av:), minutes per level
+Objects, box quantities, rates, tau, counts, labels / families, events, selectors (any / centre / largest), negations;
+beam search of conjunctions <= 3 on bit sets; self-check R1 / R3 in the primitives; explained share per cause. CPU. felis:
+screen -dmS prim bash -c "bash scripts/prim_rules.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_prim_rules_all/summary.md (./sync_results.sh -e sumo_ped_l1)
