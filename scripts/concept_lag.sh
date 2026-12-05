@@ -9,6 +9,8 @@
 #    ago, max / min): AUC vs the head (the lag profile); the top ones become atoms (spec.json).
 # C  prim_rules with these atoms (rules of concept-model atoms only dropped) vs prim_rules without them (p4 baseline):
 #    per-cause event recall of rule set A / the GBM, rules, FA/min.
+# p5 (2026-12-05): prim_rules adds residual invention (set R = A + rules on the onsets A misses: enriched weak cues,
+# near copies dropped, core & at least m of <= 8 / weighted sum, explored past weak steps; val-reliable); both runs.
 # A machine with the SUMO datasets (gt, meta/world) and split.json of both levels (felis):
 #   screen -dmS clag bash -c "bash scripts/concept_lag.sh; exec bash"
 # Logs: logs/cl_<ds>.log, logs/pr_<ds>_{base,cl}.log; summary: sumo_ped_l1/sync/<time>_concept_lag_all/summary.md
@@ -60,5 +62,5 @@ mkdir -p "$OUT"
     done
   done
 } > "$OUT/summary.md"
-grep -E "^# l|^## prim_rules|^\| (stopped|same_way|oncoming|crossing|slowing) |^Extra atoms|^\| (p1|M|A|B): |^\| gradient|^\| (approach|pedestrian|red|R1|R3|slower|lead|in junction|car following|open road)" "$OUT/summary.md"
+grep -E "^# l|^## prim_rules|^\| (stopped|same_way|oncoming|crossing|slowing) |^Extra atoms|^\| (p1|M|A|B|R): |^\| gradient|^Residual rules|^\| (approach|pedestrian|red|R1|R3|slower|lead|in junction|car following|open road)" "$OUT/summary.md"
 echo "[cl] all done ($(date '+%F %T')); summary: $OUT/summary.md"
