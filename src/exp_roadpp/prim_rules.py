@@ -778,6 +778,10 @@ def main():
     parser.add_argument("--pr_res_evidence", type=int, default=8, help="evidence atoms of a residual predicate")
     parser.add_argument("--pr_res_prec", type=float, default=0.7,
                         help="train and val precision of a residual rule (judged at last by the events / FA/min)")
+    parser.add_argument("--pr_latent", type=str, default="False",
+                        help="latent_cues: factors of the weak cues before the onsets A misses, their truth match, "
+                             "conditional independence given truth / factors (causal check)")
+    parser.add_argument("--pr_lat_k", type=int, default=6, help="latent factors")
     parser.add_argument("--pr_extra", type=str, default="",
                         help="concept_lag spec.json: extra atoms (windowed scene / concept quantities; p4)")
     parser.add_argument("--pr_threads", type=int, default=8,
@@ -1205,6 +1209,21 @@ def main():
                   f"({int(residual.sum())} left); {time.time() - t_res:.0f} s")
         sets["R"] = sets["A"] + res_rules
         inv_rep["R"] = {"dropped": 0, "residual": len(res_rules), "res_log": res_log}
+        # 2c. latent variables behind the weak cues of the onsets A misses (latent_cues; causal check)
+        if args.pr_latent == "True":
+            from src.exp_roadpp import latent_cues
+            t_lat = time.time()
+            covA_ = np.zeros(n_tr, bool)
+            for r in sets["A"]:
+                covA_ |= stats(fires(r, "train"), "train")[1]
+            miss = np.nonzero(~covA_)[0]
+            pos_r = np.nonzero(yv["train"] & np.isin(oix["train"], miss))[0]
+            neg_r = np.nonzero(~yv["train"])[0]
+            pc_ = [cause(data["train"]["keys"][i]) for i in pos_r]
+            lat_md, lat_js = latent_cues.analyse(data["train"]["X"], names, pos_r, neg_r, data["train"]["rows"], pc_,
+                                                 dataset / "meta" / "world", args.pr_workers, k=args.pr_lat_k)
+            inv_rep["latent"] = (lat_md, lat_js)
+            print(f"[Prim] latent: {time.time() - t_lat:.0f} s")
         # 3. frame rows of the test split (precision, onset recall within WINDOW, explained share per cause)
         for nm_, rs in sets.items():
             masks = [fires(r, "test") for r in rs]
@@ -1430,6 +1449,8 @@ def main():
                 md.append(f"| {rank + 1} | {inv_rep['texts'][nm_][j]}{tag} | {rr['val_precision']:.2f} | {p_:.2f} | "
                           f"{F['rule_event_precision'][j]:.2f} | {int(o_.sum())} | {main_c} |")
         md.append("")
+    if inv_rep.get("latent"):
+        md += inv_rep["latent"][0]
     md += ["## Self-check: the injected rules written in the primitives", "",
            "| rule | form | train P (onsets) | val P (onsets) | test P (onsets) | its cause's test onsets covered | kept |",
            "|---|---|---|---|---|---|---|"]
@@ -1471,6 +1492,7 @@ def main():
                    "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
+                   "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
                    "time_s": {"extraction": t_ex, "search": t_se, "invention": t_inv, "total": t_all}}, fh, indent=1,
                   default=str)
     print("\n".join(md))

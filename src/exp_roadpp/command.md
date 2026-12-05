@@ -354,3 +354,10 @@ GBM vs <= 2-literal rule). B: scene / concept quantities over windows before the
 (spec.json). C: prim_rules --pr_extra spec vs without. CPU only, L0s and L1 in parallel. felis:
 screen -dmS clag bash -c "bash scripts/concept_lag.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_concept_lag_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## latent_cues (2026-12-05): which latent variable explains the weak cues before the missed brakes (causal check)
+prim_rules --pr_latent True: enriched cue pool -> varimax factors; factor vs SUMO truth (junction distance / time,
+lead gap / TTC, crossing pedestrians, red ...); conditional independence: share of the cues' information on the head
+explained by each truth quantity (bias-corrected), per cause group; head from truth vs cues vs both. CPU. felis:
+screen -dmS latent bash -c "bash scripts/latent_cues.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_latent_cues_all/summary.md (./sync_results.sh -e sumo_ped_l1)
