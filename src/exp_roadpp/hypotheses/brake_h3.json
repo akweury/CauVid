@@ -1,0 +1,10 @@
+{"note": "Diagnosis only (2026-12-05), batch 3: invented perception predicates (inv1:, from the boxes) x background knowledge (bk:, traffic law grounded by map truth); frame AND event precision. Never part of the learned model.",
+ "hypotheses": [
+  {"name": "approach (perceived) & must yield & moving", "rule": ["inv1:t_junction<2", "bk:must_yield", "ego:AV-Mov"]},
+  {"name": "approach (perceived) & must yield", "rule": ["inv1:t_junction<2", "bk:must_yield"]},
+  {"name": "approach lane (perceived) & must yield & moving", "rule": ["inv1:to_junction>1", "bk:must_yield", "ego:AV-Mov"]},
+  {"name": "approach (perceived) & has priority (control)", "rule": ["inv1:t_junction<2", "bk:has_priority", "ego:AV-Mov"]},
+  {"name": "approach (perceived) alone", "rule": ["inv1:t_junction<2", "ego:AV-Mov"]},
+  {"name": "must yield & moving (no timing)", "rule": ["bk:must_yield", "ego:AV-Mov"]},
+  {"name": "approach (perceived) & pedestrian priority", "rule": ["inv1:t_junction<2", "bk:ped_priority", "ego:AV-Mov"]}
+ ]}

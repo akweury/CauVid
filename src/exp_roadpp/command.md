@@ -378,3 +378,8 @@ concept_loop --cp_force_top 3 (knowledge inputs excluded) -> perception predicat
 --pr_bk + --pr_inv. felis:
 screen -dmS bksplit bash -c "bash scripts/bk_split.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_bk_split_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## event_keep (2026-12-05): keep rules by val event precision (--pr_keep_event) vs frame; hypotheses with events
+Uses the perception spec of bk_split (logs/bk_<ds>_cp.log) + bk:. felis:
+screen -dmS evkeep bash -c "bash scripts/event_keep.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_event_keep_all/summary.md (./sync_results.sh -e sumo_ped_l1)

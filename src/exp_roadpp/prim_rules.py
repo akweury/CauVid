@@ -720,6 +720,38 @@ def event_counts(f, onsets, active, gap, lead):
     return tp, fp, det, len(onsets), int((~active).sum())
 
 
+def rule_events(Xf, R, onsets, active, gap, lead, batch=4000):
+    """Event counts of many rules on one video's frames: Xf (T, K + 1) bool with a last all-true column (the pad of
+    R), R (C, L) atom indices; returns (true episodes, false episodes, detected onsets) per rule (C,) - as
+    `event_counts` (alarms <= gap frames apart form one episode)."""
+    T = len(Xf)
+    C = len(R)
+    tp, fp, det = np.zeros(C, np.int64), np.zeros(C, np.int64), np.zeros(C, np.int64)
+    near = np.zeros(T, bool)                 # an onset in [t, t + lead]
+    on = np.asarray(onsets, dtype=np.int64)
+    for o in on:
+        near[max(0, o - lead):o + 1] = True
+    for b in range(0, C, batch):
+        Rb = R[b:b + batch]
+        f = Xf[:, Rb[:, 0]].copy()
+        for j in range(1, Rb.shape[1]):
+            f &= Xf[:, Rb[:, j]]
+        f &= ~active[:, None]
+        cs = np.cumsum(np.r_[np.zeros((1, f.shape[1]), np.int64), f.astype(np.int64)], axis=0)
+        dil = (cs[1:] - cs[np.maximum(np.arange(T) + 1 - gap, 0)]) > 0       # an alarm in [t - gap + 1, t]
+        starts = dil & ~np.r_[np.zeros((1, f.shape[1]), bool), dil[:-1]]
+        lab = np.cumsum(starts, axis=0) * dil                                  # run id per frame (0: none)
+        n_runs = starts.sum(0)
+        hit = np.where(near[:, None] & f, lab, 0)                              # alarms followed by an onset
+        srt = np.sort(hit, axis=0)
+        n_true = ((np.diff(srt, axis=0) > 0).sum(0) + (srt[0] > 0)).astype(np.int64)
+        tp[b:b + batch] += n_true
+        fp[b:b + batch] += n_runs - n_true
+        for o in on:
+            det[b:b + batch] += f[max(0, o - lead):o].any(0)
+    return tp, fp, det
+
+
 # ---------------------------------------------------------------- predicate invention (pure)
 def cluster_rules(cov, min_overlap=0.6):
     """Clusters (lists of row indices of cov) of rules by their train onsets: the seed covers the most onsets among
@@ -884,6 +916,10 @@ def main():
     parser.add_argument("--pr_bk", type=str, default="False",
                         help="background knowledge atoms bk: (traffic law: must yield / has priority / pedestrian "
                              "priority), grounded by SUMO truth")
+    parser.add_argument("--pr_keep_event", type=str, default="False",
+                        help="keep rules by their val EVENT precision (alarm episodes, as the final evaluation) instead "
+                             "of the frame precision: a rule for a situation fires on more frames than the 5 before an "
+                             "onset")
     parser.add_argument("--pr_hyp", type=str, default="",
                         help="hypothesis rules (json) evaluated per split and cause: diagnosis only, not learned; "
                              "wq:<quantity><op><cut> atoms need --pr_truth True")
@@ -988,10 +1024,36 @@ def main():
     von = vcov.sum(1)
     vlb = wilson(von, von / np.maximum(vprec, 1e-9))
     ok = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & (vlb >= args.pr_min_lb)
+    vev = None
+    if args.pr_keep_event == "True":      # val events of the candidates with some frame evidence
+        t_ev = time.time()
+        pre = np.nonzero((vprec >= 0.2) & (von >= args.pr_min_val_onsets))[0]
+        etp, efp, edet = np.zeros(len(pre), np.int64), np.zeros(len(pre), np.int64), np.zeros(len(pre), np.int64)
+        n_von = 0
+        vframes = []
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
+                                           extra, inv, names_prim, truth, bk)) as ex:
+            for _vid, Xf, _Bf, onsets, active in ex.map(process_full, paths["val"], chunksize=4):
+                Xf = np.concatenate([Xf, ~Xf[:, neg_src], np.ones((len(Xf), 1), bool)], axis=1)
+                a_, b_, c_ = rule_events(Xf, R[pre], onsets, active, args.pr_episode_gap, args.pr_event_lead)
+                vframes.append((Xf[:, :-1], onsets, active))
+                etp += a_; efp += b_; edet += c_; n_von += len(onsets)
+        eprec = etp / np.maximum(etp + efp, 1)
+        elb = wilson(etp, etp + efp)
+        ok = np.zeros(len(rules), bool)
+        ok[pre] = (eprec >= args.pr_min_prec) & (edet >= args.pr_min_val_onsets) & (elb >= args.pr_min_lb)
+        vev = {"pre": pre, "prec": eprec, "det": edet, "n_on": n_von, "frames": vframes}
+        vlb = vlb.copy()
+        vlb[pre] = elb                       # rank by the event lower bound
+        vprec_k = vprec.copy()
+        vprec_k[pre] = eprec
+        print(f"[Prim] val events of {len(pre)} candidates: {int(ok.sum())} pass; {time.time() - t_ev:.0f} s",
+              flush=True)
     idx = np.nonzero(ok)[0]
     vp, vn = vb.masks(R[idx]) if len(idx) else (np.zeros((0, vb.P.shape[1]), bool), np.zeros((0, vb.Nb.shape[1]), np.uint8))
-    kept = idx[prune([rules[i] for i in idx], vprec[idx], wilson(vpc[idx], vpc[idx] + w * vnc[idx]), vp, vn,
-                     args.pr_jaccard)] if len(idx) else np.zeros(0, int)
+    kept = idx[prune([rules[i] for i in idx], (vprec_k if vev is not None else vprec)[idx], vlb[idx] if vev is not None else
+                     wilson(vpc[idx], vpc[idx] + w * vnc[idx]), vp, vn, args.pr_jaccard)] if len(idx) else np.zeros(0, int)
     print(f"[Prim] val: {int(ok.sum())} rules pass, {len(kept)} kept after near copies")
     text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
     # test
@@ -1134,6 +1196,16 @@ def main():
 
         def reliable(r, min_prec=None):
             min_prec = args.pr_min_prec if min_prec is None else min_prec
+            lits_ = [r["core"]] + list(r["ev"])
+            if vev is not None and all(l[0] != "b" for l in lits_):      # event precision on every val frame
+                tp_ = fp_ = det_ = 0
+                for Xv, ons_, act_ in vev["frames"]:
+                    c_ = event_counts(fires(r, "val", Xv, np.zeros((len(Xv), 0), bool)), ons_, act_,
+                                      args.pr_episode_gap, args.pr_event_lead)
+                    tp_ += c_[0]; fp_ += c_[1]; det_ += c_[2]
+                p = tp_ / max(tp_ + fp_, 1)
+                lb = float(wilson(tp_, tp_ + fp_)) if tp_ + fp_ else 0.0
+                return p >= min_prec and det_ >= args.pr_min_val_onsets and lb >= min(args.pr_min_lb, min_prec - 0.2), p
             p, on = stats(fires(r, "val"), "val")
             k = int(on.sum())
             lb = float(wilson(k, k / max(p, 1e-9))) if k else 0.0
@@ -1405,9 +1477,18 @@ def main():
         per_rule = {nm_: np.zeros((len(sets[nm_]), 2), int) for nm_ in ("A", "B", "R")}
         det_cause = {nm_: defaultdict(lambda: [0, 0]) for nm_ in sets}
         gbm_scores = []
+        hyp_ok = [h for h in hyp_rep if "missing" not in h]
+        hyp_ev = {h["name"]: [0, 0, 0, 0, 0] for h in hyp_ok}
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                for h in hyp_ok:
+                    m = np.ones(len(Xf), bool)
+                    for a in h["rule"].split(" & "):
+                        c_ = Xf[:, pos_of[a.lstrip("!")]]
+                        m &= ~c_ if a.startswith("!") else c_
+                    hyp_ev[h["name"]] = [x + y for x, y in zip(hyp_ev[h["name"]], event_counts(
+                        m, onsets, active, args.pr_episode_gap, args.pr_event_lead))]
                 for nm_, rs in sets.items():
                     fs = [fires(r, "test", Xf, Bf) for r in rs]
                     u = np.logical_or.reduce(fs) if fs else np.zeros(len(Xf), bool)
@@ -1432,6 +1513,9 @@ def main():
             inv_rep[nm_].update({"event_precision": tp_ / max(tp_ + fp_, 1), "event_recall": det_ / max(non_, 1),
                                  "fa_per_min": fp_ / max(risk_ / FPS / 60, 1e-9),
                                  "by_cause": {k: tuple(v) for k, v in det_cause[nm_].items()}})
+        for h in hyp_ok:
+            tp_, fp_, det_, non_, risk_ = hyp_ev[h["name"]]
+            h["event"] = (tp_ / max(tp_ + fp_, 1), det_ / max(non_, 1), fp_ / max(risk_ / FPS / 60, 1e-9))
         for nm_ in ("A", "B", "R"):
             inv_rep[nm_]["rule_event_precision"] = [tp_ / max(tp_ + fp_, 1) for tp_, fp_ in per_rule[nm_]]
         # the gradient-boosted model at the FA/min of rule set A (its threshold set on test: favours the model)
@@ -1630,14 +1714,15 @@ def main():
     if hyp_rep:
         cz_ = [c for c, (n, _k) in sorted(by_cause.items(), key=lambda x: -x[1][0])][:7]
         md += ["## Hypothesis rules (diagnosis only: hand-written, may use SUMO truth wq:; not part of the model)", "",
-               "| hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | " + " | ".join(cz_) + " |",
-               "|---|---|---|---|---|" + "---|" * len(cz_)]
+               "| hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | test event P / R / FA/min | "
+               + " | ".join(cz_) + " |", "|---|---|---|---|---|---|" + "---|" * len(cz_)]
         for h in hyp_rep:
             if "missing" in h:
-                md.append(f"| {h['name']} | {h['rule']} | missing {h['missing']} |" + " |" * (3 + len(cz_)))
+                md.append(f"| {h['name']} | {h['rule']} | missing {h['missing']} |" + " |" * (4 + len(cz_)))
                 continue
             md.append(f"| {h['name']} | `{h['rule']}` | " + " | ".join(
                 f"{h[s_]['precision']:.2f} ({h[s_]['onsets']}/{h[s_]['of']})" for s_ in ("train", "val", "test"))
+                + (" | {:.2f} / {:.2f} / {:.2f}".format(*h["event"]) if "event" in h else " | -")
                 + " | " + " | ".join(f"{h['by_cause'][c][0]}/{h['by_cause'][c][1]}" for c in cz_) + " |")
         md.append("")
     md += ["## Self-check: the injected rules written in the primitives", "",
