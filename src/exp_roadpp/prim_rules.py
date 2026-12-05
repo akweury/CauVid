@@ -36,6 +36,18 @@ the rule score (the best val precision of the holding rules) vs a gradient-boost
 kept rules use; self-check: the injected rules written in the primitives (CANONICAL) and whether the kept rules cover
 their onsets.
 
+Predicate invention (p2, 2026-12-05, the user: few rules with the precision of many; hundreds of kept rules are
+variants of one rule, core & one of many context literals that approximate one latent concept): the kept rules are
+clustered by their train onsets (`cluster_rules`); per cluster the core = the atom of its rules that covers most of
+its onsets; the evidence = the other atoms of its rules plus, for a core on "any" agent of a group, the bound atoms
+"exists an agent with the core and a GEO state" (the same agent; a second extraction pass, `process_bound`); the
+invented predicate over <= --pr_evidence evidence atoms, the most onsets at train precision >= --pr_target_prec:
+  A  at least m of k (m = 1: OR), greedy forward (`invent_mofn`)
+  B  a sparse weighted threshold sum w_j e_j >= theta (L1 logistic path, `invent_linear`)
+up to --pr_rules_per_cluster rules per cluster on the onsets left; small clusters keep their best rule; an invented
+rule is kept if val precision >= --pr_min_prec. Report: rules, literals, precision, onset recall, AP of p1 / A / B
+vs the gradient-boosted model; explained share per cause; the invented rules.
+
     ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp sumo_ped_l1 --machine dgx-jing
 Writes <output_dir>/sync/<time>_prim_rules/prim_rules.md / .json.
 """
@@ -84,6 +96,10 @@ LUT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 def range_name(i, j):
     a, b = BINS[i][0], BINS[j][1]
     return f"[{a}-{b})" if b is not None else f"[{a}+)"
+
+
+RANGE_NAMES = [range_name(i, j) for i, j in RANGES]
+CORE_RE = re.compile(r"^(veh|ped|cyc)\.any:([^@]+)(?:@(\[[0-9+-]+\)))?$")
 
 
 # ---------------------------------------------------------------- the grammar (names; pure)
@@ -208,8 +224,9 @@ def select_index(qs, present, which):
 _G = {}
 
 
-def _init(labels_json, vocab, ego_labels, head, neg_keep, names):
-    _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names)
+def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=()):
+    _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
+              bound=list(bound))
 
 
 def parse_video(data, labels):
@@ -249,6 +266,14 @@ def label_counts(path):
     return out
 
 
+def agent_state(r, q, voc, fam, T):
+    """(T, len(group_states)) bool states of one agent: GEO, its labels, its label families."""
+    lab = np.stack([r["lab"].get(n, np.zeros(T, bool)) for n in voc], axis=1) if voc else np.zeros((T, 0), bool)
+    fm = (np.stack([lab[:, [voc.index(m) for m in mem]].any(axis=1) for mem in fam.values()], axis=1)
+          if fam else np.zeros((T, 0), bool))
+    return np.concatenate([geo_states(q), lab, fm], axis=1)
+
+
 def video_atoms(T, agents, ego, vocab, ego_labels):
     """(T, len(names)) bool atoms of one video (the order of `atom_names`)."""
     cols = []
@@ -263,10 +288,7 @@ def video_atoms(T, agents, ego, vocab, ego_labels):
             ego_loom += [q["loom"] for q in qs]
         S, E = [], []
         for r, q in zip(recs, qs):
-            lab = np.stack([r["lab"].get(n, np.zeros(T, bool)) for n in voc], axis=1) if voc else np.zeros((T, 0), bool)
-            fm = (np.stack([lab[:, [voc.index(m) for m in mem]].any(axis=1) for mem in fam.values()], axis=1)
-                  if fam else np.zeros((T, 0), bool))
-            s = np.concatenate([geo_states(q), lab, fm], axis=1)
+            s = agent_state(r, q, voc, fam, T)
             S.append(s)
             E.append(in_ranges(run_ages(s)))
         K = len(st_names)
@@ -330,7 +352,7 @@ def rows_of(T, onsets, active, neg_keep, rng):
     return np.array(pos_t + neg, dtype=np.int64), np.array(pos_o + [-1] * len(neg), dtype=np.int64)
 
 
-def process(path):
+def _video_rows(path):
     vid = Path(path).name[:-len("_gt.json")]
     data = json.loads(Path(path).read_text())["data"]
     T, agents, ego = parse_video(data, _G["labels"])
@@ -338,6 +360,32 @@ def process(path):
     active = np.array([_G["head"] in ego[t] for t in range(T)])
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
     t, o = rows_of(T, onsets, active, _G["neg_keep"], rng)
+    return vid, T, agents, ego, onsets, t, o
+
+
+def process_bound(path):
+    """The bound atoms of one video's rows (the same rows as `process`): per request (group, core state, range or
+    None), "exists an agent of the group with the core and each GEO state" -> (rows, len(requests) * len(GEO))."""
+    vid, T, agents, _ego, _onsets, t, _o = _video_rows(path)
+    cols = []
+    for g, state, rng_name in _G["bound"]:
+        voc = _G["vocab"].get(g, [])
+        fam = families(voc)
+        k = group_states(voc).index(state)
+        out = np.zeros((T, len(GEO)), bool)
+        for r in agents.values():
+            if r["group"] != g:
+                continue
+            st = agent_state(r, agent_quantities(r["box"]), voc, fam, T)
+            c = st[:, k] if rng_name is None else in_ranges(run_ages(st[:, [k]]))[:, 0, RANGE_NAMES.index(rng_name)]
+            out |= c[:, None] & st[:, :len(GEO)]
+        cols.append(out)
+    X = np.concatenate(cols, axis=1) if cols else np.zeros((T, 0), bool)
+    return vid, X[t] if len(t) else np.zeros((0, X.shape[1]), bool)
+
+
+def process(path):
+    vid, T, agents, ego, onsets, t, o = _video_rows(path)
     X = video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"])
     if X.shape[1] != len(_G["names"]) - sum(n.startswith("!") for n in _G["names"]):
         raise ValueError(f"{vid}: {X.shape[1]} atoms, vocabulary {len(_G['names'])}")
@@ -487,6 +535,108 @@ def prune(rules, prec, lb, vpos, vneg, jac):
     return kept
 
 
+# ---------------------------------------------------------------- predicate invention (pure)
+def cluster_rules(cov, min_overlap=0.6):
+    """Clusters (lists of row indices of cov) of rules by their train onsets: the seed covers the most onsets among
+    the unassigned rules; its members are the unassigned rules with >= min_overlap of their onsets in the seed's."""
+    n = cov.sum(1)
+    left = np.ones(len(cov), bool)
+    out = []
+    while left.any():
+        seed = int(np.argmax(np.where(left, n, -1)))
+        inter = (cov & cov[seed]).sum(1)
+        mem = np.nonzero(left & (inter >= min_overlap * np.maximum(n, 1)))[0]
+        mem = np.union1d(mem, [seed])
+        out.append([int(i) for i in mem])
+        left[mem] = False
+    return out
+
+
+def eval_at(sp, oid, sn, w, theta, n_on):
+    """(onsets covered, precision) of score >= theta."""
+    hp, hn = sp >= theta, sn >= theta
+    on = int((np.bincount(oid[hp], minlength=n_on) > 0).sum()) if hp.any() else 0
+    npos = int(hp.sum())
+    return on, npos / max(npos + w * int(hn.sum()), 1e-9)
+
+
+def best_threshold(sp, oid, sn, w, target, min_onsets, n_on):
+    """The threshold on a score (positives sp with their onset index oid, negatives sn of weight w) that covers the
+    most onsets with precision >= target and >= min_onsets onsets: (theta, onsets, precision) or None."""
+    if not len(sp):
+        return None
+    m = np.full(n_on, -np.inf)
+    np.maximum.at(m, oid, sp)
+    cand = np.unique(sp)
+    if len(cand) > 200:
+        cand = np.unique(np.quantile(sp, np.linspace(0, 1, 200)))
+    sps, sns, ms = np.sort(sp), np.sort(sn), np.sort(m)
+    npos = len(sps) - np.searchsorted(sps, cand, side="left")
+    nneg = len(sns) - np.searchsorted(sns, cand, side="left")
+    non = len(ms) - np.searchsorted(ms, cand, side="left")
+    prec = npos / np.maximum(npos + w * nneg, 1e-9)
+    ok = np.nonzero((prec >= target) & (non >= min_onsets))[0]
+    if not len(ok):
+        return None
+    j = ok[np.lexsort((-prec[ok], -non[ok]))[0]]
+    return float(cand[j]), int(non[j]), float(prec[j])
+
+
+def invent_mofn(Ep, oid, En, w, target, min_onsets, n_on, kmax):
+    """Form A: "at least m of k evidence atoms" (m = 1: OR), greedy forward over the evidence columns, the most
+    onsets at precision >= target. Returns (chosen columns, m, onsets, precision) or None. No evidence = the core
+    alone (if it already reaches the target)."""
+    on0, p0 = eval_at(np.ones(len(Ep)), oid, np.ones(len(En)), w, 1, n_on)
+    best = ([], 0, on0, p0) if p0 >= target and on0 >= min_onsets else None
+    chosen = []
+    cp, cn = np.zeros(len(Ep), np.int16), np.zeros(len(En), np.int16)
+    for _ in range(kmax):
+        step = None
+        for j in range(Ep.shape[1]):
+            if j in chosen:
+                continue
+            sp, sn = cp + Ep[:, j], cn + En[:, j]
+            for mm in range(1, len(chosen) + 2):
+                on, p = eval_at(sp, oid, sn, w, mm, n_on)
+                if p >= target and on >= min_onsets and (step is None or (on, p) > (step[2], step[3])):
+                    step = (j, mm, on, p)
+        if step is None or (best is not None and (step[2], step[3]) <= (best[2], best[3] + 0.01)):
+            break
+        chosen.append(step[0])
+        cp, cn = cp + Ep[:, step[0]], cn + En[:, step[0]]
+        best = (list(chosen), step[1], step[2], step[3])
+    return best
+
+
+def invent_linear(Ep, oid, En, w, target, min_onsets, n_on, kmax):
+    """Form B: a sparse weighted threshold sum_j w_j e_j >= theta over <= kmax evidence atoms (L1 logistic path),
+    the most onsets at precision >= target. Returns (columns, weights, theta, onsets, precision) or None."""
+    from sklearn.linear_model import LogisticRegression
+    on0, p0 = eval_at(np.ones(len(Ep)), oid, np.ones(len(En)), w, 1, n_on)
+    best = (np.zeros(0, int), np.zeros(0), 0.0, on0, p0) if p0 >= target and on0 >= min_onsets else None
+    if not len(Ep) or not len(En) or not Ep.shape[1]:
+        return best
+    X = np.vstack([Ep, En]).astype(np.float32)
+    y = np.r_[np.ones(len(Ep)), np.zeros(len(En))]
+    sw = np.r_[np.ones(len(Ep)), np.full(len(En), w)]
+    for C in np.logspace(-3, 0.5, 12):
+        try:
+            m = LogisticRegression(penalty="l1", solver="liblinear", C=C, max_iter=300).fit(X, y, sample_weight=sw)
+        except ValueError:
+            return best
+        coef = m.coef_[0]
+        nz = np.nonzero(np.abs(coef) > 1e-4)[0]
+        if not len(nz):
+            continue
+        if len(nz) > kmax:
+            break
+        wt = np.round(coef[nz], 2)
+        r = best_threshold(Ep[:, nz] @ wt, oid, En[:, nz] @ wt, w, target, min_onsets, n_on)
+        if r and (best is None or (r[1], r[2]) > (best[3], best[4])):
+            best = (nz, wt, r[0], r[1], r[2])
+    return best
+
+
 # ---------------------------------------------------------------- main
 def main():
     import glob
@@ -508,6 +658,11 @@ def main():
     parser.add_argument("--pr_jaccard", type=float, default=0.8)
     parser.add_argument("--pr_baseline", type=str, default="True")
     parser.add_argument("--pr_show", type=int, default=60, help="kept rules listed in the report")
+    parser.add_argument("--pr_invent", type=str, default="True", help="compress the kept rules (predicate invention)")
+    parser.add_argument("--pr_target_prec", type=float, default=0.8, help="train precision of an invented rule")
+    parser.add_argument("--pr_evidence", type=int, default=5, help="evidence atoms of an invented predicate at most")
+    parser.add_argument("--pr_rules_per_cluster", type=int, default=3)
+    parser.add_argument("--pr_bound_cores", type=int, default=3, help="core candidates per cluster with bound atoms")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     t0 = time.time()
@@ -630,6 +785,146 @@ def main():
             canon.append({"rule": nm, "best kept rule": text(rules[kept[best]]),
                           "its cause onsets": (int(xcov[best, cidx].sum()), len(cidx)),
                           "all kept rules": (int(covered[cidx].sum()), len(cidx))})
+    # ---- predicate invention: compress the kept rules (clusters by train onsets -> core & invented predicate)
+    t_inv = time.time()
+    inv_rep = {}
+    if args.pr_invent == "True" and len(kept):
+        trb = bits["train"]
+        _, _, cov_tr = trb.stats(Rk)
+        clusters = cluster_rules(cov_tr)
+        atoms_in = sorted({a for i in kept for a in rules[i]})
+        a_ix = {a: j for j, a in enumerate(atoms_in)}
+        _, _, cov1 = trb.stats(pad([(a,) for a in atoms_in], L, K))
+        big, small = [], []
+        for c in clusters:
+            (big if cov_tr[c].any(0).sum() >= 2 * args.pr_min_onsets else small).append(c)
+        bound_req = []
+        for c in big:
+            target = cov_tr[c].any(0)
+            pool = sorted({a for j in c for a in rules[kept[j]]}, key=lambda a: -(cov1[a_ix[a]] & target).sum())
+            for a in [a for a in pool if CORE_RE.match(names[a])][:args.pr_bound_cores]:
+                mt = CORE_RE.match(names[a])
+                req = (mt.group(1), mt.group(2), mt.group(3))
+                if req not in bound_req:
+                    bound_req.append(req)
+        Bd = {}
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names,
+                                           bound_req)) as ex:
+            for s in ("train", "val", "test"):
+                parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
+                Bd[s] = np.concatenate(parts) if parts else np.zeros((0, len(bound_req) * len(GEO)), bool)
+                assert len(Bd[s]) == len(data[s]["X"]), (s, len(Bd[s]), len(data[s]["X"]))
+        bname = [f"{g}.bound[{st}{'@' + rg if rg else ''}]:{n}" for g, st, rg in bound_req for n in GEO]
+        yv, oix = {}, {}
+        for s in ("train", "val", "test"):
+            ix = {k: j for j, k in enumerate(bits[s].onsets)}
+            oix[s] = np.array([ix[k] if k is not None else -1 for k in data[s]["keys"]], dtype=np.int64)
+            yv[s] = oix[s] >= 0
+
+        def ev_matrix(s, ev):
+            cols = [data[s]["X"][:, j] if src == "x" else Bd[s][:, j] for src, j in ev]
+            return np.stack(cols, 1) if cols else np.zeros((len(data[s]["X"]), 0), bool)
+
+        def fires(r, s):
+            cm = data[s]["X"][:, r["core"]]
+            if not r["ev"]:
+                return cm
+            E = ev_matrix(s, r["ev"])
+            sc = E.sum(1) if r["form"] == "A" else E.astype(float) @ np.asarray(r["w"])
+            return cm & (sc >= r["theta"])
+
+        def rule_text(r):
+            ev = [names[j] if src == "x" else bname[j] for src, j in r["ev"]]
+            core = names[r["core"]]
+            if not ev:
+                return core
+            if r["form"] == "A":
+                return f"{core} & {ev[0]}" if len(ev) == 1 else f"{core} & at least {int(r['theta'])} of {{{', '.join(ev)}}}"
+            return f"{core} & [" + " + ".join(f"{wt:+.2f} {n}" for wt, n in zip(r["w"], ev)) + f" >= {r['theta']:.2f}]"
+
+        def split_stats(m, s):
+            pc, nc = int((m & yv[s]).sum()), int((m & ~yv[s]).sum())
+            on = np.zeros(len(bits[s].onsets), bool)
+            on[np.unique(oix[s][m & yv[s]])] = True
+            return pc / max(pc + w * nc, 1e-9), on
+
+        n_tr = len(trb.onsets)
+        invented = {"A": [], "B": []}
+        for ci, c in enumerate(big):
+            target = cov_tr[c].any(0)
+            pool = sorted({a for j in c for a in rules[kept[j]]})
+            for form in ("A", "B"):
+                residual = target.copy()
+                for _step in range(args.pr_rules_per_cluster):
+                    if residual.sum() < args.pr_min_onsets:
+                        break
+                    core = max(pool, key=lambda a: ((cov1[a_ix[a]] & residual).sum(), -len(names[a])))
+                    if (cov1[a_ix[core]] & residual).sum() < args.pr_min_onsets:
+                        break
+                    ev = [("x", a) for a in pool if a != core]
+                    mt = CORE_RE.match(names[core])
+                    if mt and (mt.group(1), mt.group(2), mt.group(3)) in bound_req:
+                        b0 = bound_req.index((mt.group(1), mt.group(2), mt.group(3))) * len(GEO)
+                        ev += [("b", b0 + j) for j in range(len(GEO))]
+                    cm = data["train"]["X"][:, core]
+                    E = ev_matrix("train", ev)
+                    pm, nm = cm & yv["train"], cm & ~yv["train"]
+                    Ep, En, oid = E[pm], E[nm], oix["train"][pm]
+                    if form == "A":
+                        res = invent_mofn(Ep.astype(np.int16), oid, En.astype(np.int16), w, args.pr_target_prec,
+                                          args.pr_min_onsets, n_tr, args.pr_evidence)
+                        if res is None:
+                            break
+                        r = {"form": "A", "core": core, "ev": [ev[j] for j in res[0]], "theta": res[1],
+                             "cluster": ci}
+                    else:
+                        res = invent_linear(Ep, oid, En, w, args.pr_target_prec, args.pr_min_onsets, n_tr,
+                                            args.pr_evidence)
+                        if res is None:
+                            break
+                        r = {"form": "B", "core": core, "ev": [ev[j] for j in res[0]], "w": [float(x) for x in res[1]],
+                             "theta": res[2], "cluster": ci}
+                    _p, on_tr = split_stats(fires(r, "train"), "train")
+                    if not (on_tr & residual).any():
+                        break
+                    residual &= ~on_tr
+                    invented[form].append(r)
+        # small clusters: their best rule as it is (both forms)
+        for c in small:
+            j = max(c, key=lambda j: vprec[kept[j]])
+            rr = sorted(rules[kept[j]])
+            for form in ("A", "B"):
+                invented[form].append({"form": "A", "core": rr[0], "ev": [("x", a) for a in rr[1:]],
+                                       "theta": len(rr) - 1, "cluster": -1, "carried": True})
+        for form in ("A", "B"):
+            rs = []
+            for r in invented[form]:
+                pv, onv = split_stats(fires(r, "val"), "val")
+                if pv >= args.pr_min_prec and onv.sum() >= args.pr_min_val_onsets:
+                    r["val_precision"] = pv
+                    rs.append(r)
+            masks = [fires(r, "test") for r in rs]
+            conf_f = np.array([r["val_precision"] for r in rs])
+            union = np.logical_or.reduce(masks) if masks else np.zeros(len(yv["test"]), bool)
+            up, uon = split_stats(union, "test")
+            per = [split_stats(m, "test") for m in masks]
+            sc = (np.stack(masks).astype(float) * conf_f[:, None]).max(0) if masks else np.zeros(len(yv["test"]))
+            ap_f = float(average_precision_score(yv["test"], sc, sample_weight=np.where(yv["test"], 1.0, w)))
+            bc_f = defaultdict(lambda: [0, 0])
+            for cname, v in zip(tcause, uon):
+                bc_f[cname][0] += 1
+                bc_f[cname][1] += int(v)
+            inv_rep[form] = {"rules": rs, "texts": [rule_text(r) for r in rs], "per": per, "precision": up,
+                             "recall": float(uon.mean()) if len(uon) else 0.0, "ap": ap_f, "by_cause": dict(bc_f),
+                             "literals": sum(1 + len(r["ev"]) for r in rs), "dropped": len(invented[form]) - len(rs)}
+        inv_rep["clusters"] = (len(big), len(small))
+        inv_rep["bound"] = len(bound_req)
+        print(f"[Prim] invention: {len(big)} clusters (+{len(small)} small), {len(bound_req)} bound cores; A "
+              f"{len(inv_rep['A']['rules'])} rules P {inv_rep['A']['precision']:.3f} R {inv_rep['A']['recall']:.3f}; B "
+              f"{len(inv_rep['B']['rules'])} rules P {inv_rep['B']['precision']:.3f} R {inv_rep['B']['recall']:.3f}; "
+              f"{time.time() - t_inv:.0f} s")
+    t_inv = time.time() - t_inv
     # atoms used by the kept rules
     use, use_on = Counter(), Counter()
     kind = lambda n: re.sub(r"(>=|[<>])[0-9.]+$", "", n.lstrip("!").split("@")[0])
@@ -658,7 +953,40 @@ def main():
           "| cause | test onsets | explained |", "|---|---|---|"]
     md += [f"| {c} | {n} | {k / n:.2f} ({k}) |" for c, (n, k) in sorted(by_cause.items(), key=lambda x: -x[1][0])]
     md += [f"| **all** | {len(covered)} | {covered.mean() if len(covered) else 0:.2f} ({int(covered.sum())}) |", "",
-           "## Self-check: the injected rules written in the primitives", "",
+           ]
+    if inv_rep:
+        A_, B_ = inv_rep["A"], inv_rep["B"]
+        md += ["## Predicate invention: the kept rules compressed", "",
+               f"{inv_rep['clusters'][0]} clusters of the kept rules by their train onsets (+{inv_rep['clusters'][1]} "
+               f"small ones carried as they are); per cluster up to {args.pr_rules_per_cluster} rules core & invented "
+               f"predicate (train precision >= {args.pr_target_prec}, <= {args.pr_evidence} evidence atoms, "
+               f"{inv_rep['bound']} cores with bound atoms: the same agent); kept if val precision >= "
+               f"{args.pr_min_prec}. A = at least m of k (OR: m = 1); B = sparse weighted threshold. Time {t_inv:.0f} s.", "",
+               "| rule set | rules | literals | test precision | onset recall | AP |", "|---|---|---|---|---|---|",
+               f"| p1: all kept rules | {len(kept)} | {sum(len(rules[i]) for i in kept)} | {f3(prec_rules)} | "
+               f"{f3(float(covered.mean()) if len(covered) else float('nan'))} | {f3(ap_rules)} |",
+               f"| A: m-of-n | {len(A_['rules'])} | {A_['literals']} | {f3(A_['precision'])} | {f3(A_['recall'])} | {f3(A_['ap'])} |",
+               f"| B: weighted | {len(B_['rules'])} | {B_['literals']} | {f3(B_['precision'])} | {f3(B_['recall'])} | {f3(B_['ap'])} |",
+               f"| gradient-boosted model (all atoms) | - | - | - | - | {f3(ap_gbm)} |", "",
+               "| cause | test onsets | p1 all kept | A | B |", "|---|---|---|---|---|"]
+        for cname, (n, k) in sorted(by_cause.items(), key=lambda x: -x[1][0]):
+            a = A_["by_cause"].get(cname, [n, 0])[1]
+            b = B_["by_cause"].get(cname, [n, 0])[1]
+            md.append(f"| {cname} | {n} | {k / n:.2f} | {a / n:.2f} | {b / n:.2f} |")
+        for nm_, F in (("A", A_), ("B", B_)):
+            md += ["", f"### Form {nm_} rules ({F['dropped']} failed val)", "",
+                   "| # | rule | val P | test P | test onsets | main causes |", "|---|---|---|---|---|---|"]
+            order_f = np.argsort([-o.sum() for _p, o in F["per"]])
+            for rank, j in enumerate(order_f):
+                p_, o_ = F["per"][j]
+                cs = Counter(tcause[q] for q in np.nonzero(o_)[0])
+                tot = sum(cs.values())
+                main_c = ", ".join(f"{c} {v / tot:.0%}" for c, v in cs.most_common(2)) if tot else "-"
+                tag = " (carried)" if F["rules"][j].get("carried") else ""
+                md.append(f"| {rank + 1} | {F['texts'][j]}{tag} | {F['rules'][j]['val_precision']:.2f} | {p_:.2f} | "
+                          f"{int(o_.sum())} | {main_c} |")
+        md.append("")
+    md += ["## Self-check: the injected rules written in the primitives", "",
            "| rule | form | train P (onsets) | val P (onsets) | test P (onsets) | its cause's test onsets covered | kept |",
            "|---|---|---|---|---|---|---|"]
     for c in canon:
@@ -696,7 +1024,12 @@ def main():
                    "ap_rules": ap_rules, "ap_gbm": ap_gbm, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
-                   "time_s": {"extraction": t_ex, "search": t_se, "total": t_all}}, fh, indent=1, default=str)
+                   "invention": {f: {"texts": inv_rep[f]["texts"], "precision": inv_rep[f]["precision"],
+                                     "recall": inv_rep[f]["recall"], "ap": inv_rep[f]["ap"],
+                                     "by_cause": inv_rep[f]["by_cause"], "literals": inv_rep[f]["literals"]}
+                                 for f in ("A", "B") if f in inv_rep},
+                   "time_s": {"extraction": t_ex, "search": t_se, "invention": t_inv, "total": t_all}}, fh, indent=1,
+                  default=str)
     print("\n".join(md))
     print(f"[Prim] {out}/prim_rules.md / .json")
 

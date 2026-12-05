@@ -6,6 +6,8 @@
 # Self-check: R1 / R3 written in the primitives must be found / covered. Keeps every good rule (no cap), drops near
 # copies. Reports the explained share per brake cause vs the hand-made predicates (L0s 0.55, L1 0.59), AP vs a
 # gradient-boosted model on all atoms, and the discovered predicates. Target: minutes per level.
+# p2 (2026-12-05): predicate invention compresses the kept rules (clusters -> core & invented predicate: A at least
+# m of k, B sparse weighted threshold; bound atoms = the same agent); report p1 / A / B: rules, precision, recall, AP.
 # A machine with the SUMO datasets and atoms (split.json) of both levels (felis):
 #   screen -dmS prim bash -c "bash scripts/prim_rules.sh; exec bash"
 # Logs: logs/pr_<ds>.log; summary: sumo_ped_l1/sync/<time>_prim_rules_all/summary.md (sync_results.sh -e sumo_ped_l1).
@@ -38,5 +40,5 @@ mkdir -p "$OUT"
     fi
   done
 } > "$OUT/summary.md"
-grep -E "^Rows:|^Candidates|^Kept rules together|^\| \*\*all|^\| R[13] \(injected\)|^- R[13]" "$OUT/summary.md"
+grep -E "^Rows:|^Candidates|^Kept rules together|^\| (p1|A|B): |^\| gradient|^\| \*\*all|^\| R[13] \(injected\)|^- R[13]" "$OUT/summary.md"
 echo "[pr] all done ($(date '+%F %T')); summary: $OUT/summary.md"
