@@ -661,7 +661,9 @@ def main():
     parser.add_argument("--pr_invent", type=str, default="True", help="compress the kept rules (predicate invention)")
     parser.add_argument("--pr_target_prec", type=float, default=0.8, help="train precision of an invented rule")
     parser.add_argument("--pr_evidence", type=int, default=5, help="evidence atoms of an invented predicate at most")
-    parser.add_argument("--pr_rules_per_cluster", type=int, default=3)
+    parser.add_argument("--pr_rules_per_cluster", type=int, default=5)
+    parser.add_argument("--pr_cores", type=int, default=8, help="core candidates per step (most frequent atoms)")
+    parser.add_argument("--pr_pool", type=int, default=60, help="evidence atoms per cluster (most frequent)")
     parser.add_argument("--pr_bound_cores", type=int, default=3, help="core candidates per cluster with bound atoms")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
@@ -801,7 +803,8 @@ def main():
         bound_req = []
         for c in big:
             target = cov_tr[c].any(0)
-            pool = sorted({a for j in c for a in rules[kept[j]]}, key=lambda a: -(cov1[a_ix[a]] & target).sum())
+            freq = Counter(a for j in c for a in rules[kept[j]])
+            pool = [a for a, _n in freq.most_common()]
             for a in [a for a in pool if CORE_RE.match(names[a])][:args.pr_bound_cores]:
                 mt = CORE_RE.match(names[a])
                 req = (mt.group(1), mt.group(2), mt.group(3))
@@ -851,45 +854,67 @@ def main():
 
         n_tr = len(trb.onsets)
         invented = {"A": [], "B": []}
+        tr_pc, tr_nc, _ = trb.stats(Rk)
+        tr_prec = tr_pc / np.maximum(tr_pc + w * tr_nc, 1e-9)
+
+        def try_core(core, pool, residual, form):
+            """The invented rule on one core (or None) and its new train onsets."""
+            ev = [("x", a) for a in pool if a != core]
+            mt = CORE_RE.match(names[core])
+            if mt and (mt.group(1), mt.group(2), mt.group(3)) in bound_req:
+                b0 = bound_req.index((mt.group(1), mt.group(2), mt.group(3))) * len(GEO)
+                ev += [("b", b0 + j) for j in range(len(GEO))]
+            cm = data["train"]["X"][:, core]
+            E = ev_matrix("train", ev)
+            # only the onsets still to explain count (the others are covered already)
+            pm = cm & yv["train"] & np.isin(oix["train"], np.nonzero(residual)[0])
+            nm = cm & ~yv["train"]
+            Ep, En, oid = E[pm], E[nm], oix["train"][pm]
+            if form == "A":
+                res = invent_mofn(Ep.astype(np.int16), oid, En.astype(np.int16), w, args.pr_target_prec,
+                                  args.pr_min_onsets, n_tr, args.pr_evidence)
+                if res is None:
+                    return None, 0
+                r = {"form": "A", "core": core, "ev": [ev[j] for j in res[0]], "theta": res[1]}
+            else:
+                res = invent_linear(Ep, oid, En, w, args.pr_target_prec, args.pr_min_onsets, n_tr, args.pr_evidence)
+                if res is None:
+                    return None, 0
+                r = {"form": "B", "core": core, "ev": [ev[j] for j in res[0]], "w": [float(x) for x in res[1]],
+                     "theta": res[2]}
+            p_, on_ = split_stats(fires(r, "train"), "train")
+            return (r, int((on_ & residual).sum())) if p_ >= args.pr_target_prec else (None, 0)
+
         for ci, c in enumerate(big):
             target = cov_tr[c].any(0)
-            pool = sorted({a for j in c for a in rules[kept[j]]})
+            freq = Counter(a for j in c for a in rules[kept[j]])
+            pool = [a for a, _n in freq.most_common(args.pr_pool)]
             for form in ("A", "B"):
                 residual = target.copy()
                 for _step in range(args.pr_rules_per_cluster):
                     if residual.sum() < args.pr_min_onsets:
                         break
-                    core = max(pool, key=lambda a: ((cov1[a_ix[a]] & residual).sum(), -len(names[a])))
-                    if (cov1[a_ix[core]] & residual).sum() < args.pr_min_onsets:
+                    # candidates: the cluster's best kept rule on the onsets left, and invented rules on several cores
+                    best, best_on = None, 0
+                    for j in c:
+                        on_j = int((cov_tr[j] & residual).sum())
+                        if tr_prec[j] >= args.pr_target_prec and on_j > best_on:
+                            rr = sorted(rules[kept[j]])
+                            best, best_on = {"form": "A", "core": rr[0], "ev": [("x", a) for a in rr[1:]],
+                                             "theta": len(rr) - 1, "carried": True}, on_j
+                    by_cov = sorted(pool, key=lambda a: -(cov1[a_ix[a]] & residual).sum())
+                    cores = list(dict.fromkeys([a for a, _n in freq.most_common(args.pr_cores)] + by_cov[:3]))
+                    for core in cores:
+                        r, on_r = try_core(core, pool, residual, form)
+                        if r is not None and (on_r > best_on or (on_r == best_on and best is not None
+                                                                  and best.get("carried"))):
+                            best, best_on = r, on_r
+                    if best is None or best_on < args.pr_min_onsets:
                         break
-                    ev = [("x", a) for a in pool if a != core]
-                    mt = CORE_RE.match(names[core])
-                    if mt and (mt.group(1), mt.group(2), mt.group(3)) in bound_req:
-                        b0 = bound_req.index((mt.group(1), mt.group(2), mt.group(3))) * len(GEO)
-                        ev += [("b", b0 + j) for j in range(len(GEO))]
-                    cm = data["train"]["X"][:, core]
-                    E = ev_matrix("train", ev)
-                    pm, nm = cm & yv["train"], cm & ~yv["train"]
-                    Ep, En, oid = E[pm], E[nm], oix["train"][pm]
-                    if form == "A":
-                        res = invent_mofn(Ep.astype(np.int16), oid, En.astype(np.int16), w, args.pr_target_prec,
-                                          args.pr_min_onsets, n_tr, args.pr_evidence)
-                        if res is None:
-                            break
-                        r = {"form": "A", "core": core, "ev": [ev[j] for j in res[0]], "theta": res[1],
-                             "cluster": ci}
-                    else:
-                        res = invent_linear(Ep, oid, En, w, args.pr_target_prec, args.pr_min_onsets, n_tr,
-                                            args.pr_evidence)
-                        if res is None:
-                            break
-                        r = {"form": "B", "core": core, "ev": [ev[j] for j in res[0]], "w": [float(x) for x in res[1]],
-                             "theta": res[2], "cluster": ci}
-                    _p, on_tr = split_stats(fires(r, "train"), "train")
-                    if not (on_tr & residual).any():
-                        break
+                    best["cluster"] = ci
+                    _p, on_tr = split_stats(fires(best, "train"), "train")
                     residual &= ~on_tr
-                    invented[form].append(r)
+                    invented[form].append(best)
         # small clusters: their best rule as it is (both forms)
         for c in small:
             j = max(c, key=lambda j: vprec[kept[j]])
