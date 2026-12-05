@@ -51,6 +51,9 @@ vs the gradient-boosted model; explained share per cause; the invented rules.
     ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp sumo_ped_l1 --machine dgx-jing
 Writes <output_dir>/sync/<time>_prim_rules/prim_rules.md / .json.
 """
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):      # before numpy / sklearn load:
+    os.environ.setdefault(_v, "8")      # several runs at once on all cores oversubscribe (2026-12-05)
 import json
 import re
 import time

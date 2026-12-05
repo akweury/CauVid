@@ -24,6 +24,9 @@ B  time relation (the rule method, run for any head): scene quantities (`SCALARS
     ./run_roadpp_docker.sh --gpu none --concept_lag -- --exp sumo_ped_l1 --machine dgx-jing
 Writes <output_dir>/sync/<time>_concept_lag/concept_lag.md / .json / spec.json / concepts.pkl.
 """
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):      # before numpy / sklearn load:
+    os.environ.setdefault(_v, "8")      # several runs at once on all cores oversubscribe (2026-12-05)
 import gzip
 import json
 import pickle
