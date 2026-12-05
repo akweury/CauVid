@@ -234,9 +234,41 @@ def select_index(qs, present, which):
 _G = {}
 
 
-def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None):
+def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None, inv=None, names_prim=None):
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
-              bound=list(bound), extra=extra)
+              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim)
+
+
+def inv_cols(X, names_pos, preds):
+    """(T, len(preds)) bool invented predicates (concept_loop: each an OR of rules, a rule a conjunction of atom names;
+    "!a" = not a; a rule may use an earlier predicate) from the positive atoms X (T, len(names_pos))."""
+    ix = {n: i for i, n in enumerate(names_pos)}
+    cols, out = {}, []
+
+    def col(a):
+        neg = a.startswith("!")
+        b = a[1:] if neg else a
+        v = cols[b] if b in cols else X[:, ix[b]]
+        return ~v if neg else v
+    for pd in preds:
+        f = np.zeros(len(X), bool)
+        for r in pd["rules"]:
+            m = np.ones(len(X), bool)
+            for a in r:
+                m &= col(a)
+            f |= m
+        cols[pd["name"]] = f
+        out.append(f)
+    return np.stack(out, axis=1) if out else np.zeros((len(X), 0), bool)
+
+
+def base_atoms(T, agents, ego):
+    """The positive atoms of one video: the primitives, the invented predicates (--pr_inv), the extra atoms."""
+    X = video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"])
+    inv = _G.get("inv")
+    if inv:
+        X = np.concatenate([X, inv_cols(X, _G["names_prim"], inv)], axis=1)
+    return np.concatenate([X, extra_cols(T, agents)], axis=1)
 
 
 def extra_cols(T, agents):
@@ -418,13 +450,12 @@ def process_full(path):
     """Every frame of one video (the event-level evaluation): atoms (T, K0), bound atoms, onsets, head active."""
     vid, T, agents, ego, onsets, _t, _o = _video_rows(path)
     active = np.array([_G["head"] in ego[t] for t in range(T)])
-    X = np.concatenate([video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"]), extra_cols(T, agents)], axis=1)
-    return vid, X, bound_cols(T, agents), onsets, active
+    return vid, base_atoms(T, agents, ego), bound_cols(T, agents), onsets, active
 
 
 def process(path):
     vid, T, agents, ego, onsets, t, o = _video_rows(path)
-    X = np.concatenate([video_atoms(T, agents, ego, _G["vocab"], _G["ego_labels"]), extra_cols(T, agents)], axis=1)
+    X = base_atoms(T, agents, ego)
     if X.shape[1] != len(_G["names"]) - sum(n.startswith("!") for n in _G["names"]):
         raise ValueError(f"{vid}: {X.shape[1]} atoms, vocabulary {len(_G['names'])}")
     return vid, X[t] if len(t) else np.zeros((0, X.shape[1]), bool), t, o, onsets
@@ -782,6 +813,8 @@ def main():
                         help="latent_cues: factors of the weak cues before the onsets A misses, their truth match, "
                              "conditional independence given truth / factors (causal check)")
     parser.add_argument("--pr_lat_k", type=int, default=6, help="latent factors")
+    parser.add_argument("--pr_inv", type=str, default="",
+                        help="concept_loop spec.json: invented predicates (ORs of rules over the primitives) as atoms")
     parser.add_argument("--pr_extra", type=str, default="",
                         help="concept_lag spec.json: extra atoms (windowed scene / concept quantities; p4)")
     parser.add_argument("--pr_threads", type=int, default=8,
@@ -805,6 +838,10 @@ def main():
     vocab = {g: sorted(n for (gg, n), c in cnt.items() if gg == g and c >= MIN_LABEL_FRAMES) for g in GROUPS}
     names, neg_of = atom_names(vocab, ego_labels)
     extra = json.loads(Path(args.pr_extra).read_text()) if args.pr_extra else None
+    inv = json.loads(Path(args.pr_inv).read_text())["preds"] if args.pr_inv else None
+    names_prim = names[:len(names) - len(neg_of)]
+    if inv:         # invented predicates after the primitives (no negations)
+        names = names_prim + [pd["name"] for pd in inv] + names[len(names) - len(neg_of):]
     if extra:       # the extra atoms after the positive atoms (no negations: both sides are in the spec)
         names = names[:len(names) - len(neg_of)] + [a["name"] for a in extra["atoms"]] + names[len(names) - len(neg_of):]
     K0 = len(names) - len(neg_of)
@@ -813,7 +850,8 @@ def main():
     print(f"[Prim] vocabulary {vocab}; {len(names)} atoms ({len(neg_of)} negations); {time.time() - t0:.0f} s")
     data = {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init,
-                             initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra)) as ex:
+                             initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra, inv,
+                                       names_prim)) as ex:
         for s in ("train", "val", "test"):
             Xs, keys, rowinfo, n_on = [], [], [], 0
             for vid, X, t, o, onsets in ex.map(process, paths[s], chunksize=4):
@@ -1045,7 +1083,8 @@ def main():
                 req = (mt.group(1), mt.group(2), mt.group(3))
                 if req not in bound_req:
                     bound_req.append(req)
-        initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req, extra)
+        initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req, extra, inv,
+                    names_prim)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for s in ("train", "val", "test"):
                 parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
@@ -1364,6 +1403,9 @@ def main():
           (f"Extra atoms (p4, concept_lag {args.pr_extra}): {len(extra['atoms'])} windowed scene / concept quantities "
            f"(cl: box quantities, cn: concept-model counts / probabilities; rules of cn: atoms only dropped: {n_cn})."
            if extra else "Extra atoms: none."), "",
+          (f"Invented predicates (concept_loop {args.pr_inv}): " + "; ".join(
+              f"`{pd['name']}` = OR of {len(pd['rules'])} rules (concept {pd.get('concept', '-')})" for pd in inv)
+           if inv else "Invented predicates: none."), "",
           f"Rows: train {len(data['train']['X'])}, val {len(data['val']['X'])}, test {len(data['test']['X'])}; onsets "
           f"with rows train {len(bits['train'].onsets)}, val {len(vb.onsets)}, test {len(tb.onsets)}. Time: extraction "
           f"{t_ex:.0f} s, search {t_se:.0f} s, total {t_all:.0f} s.", "",
@@ -1482,7 +1524,7 @@ def main():
     md += [f"| {k} | {v} |" for k, v in kinds.most_common(30)]
     md += ["", "Top atoms (uses, test onsets of their rules):", ""]
     md += [f"- {n}: {use[n]} rules, {use_on[n]} onsets" for n, _ in use.most_common(30)]
-    out = config.sync_dir(args, "prim_rules_cl" if extra else "prim_rules")
+    out = config.sync_dir(args, "prim_rules_inv" if inv else "prim_rules_cl" if extra else "prim_rules")
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),

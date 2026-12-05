@@ -361,3 +361,10 @@ lead gap / TTC, crossing pedestrians, red ...); conditional independence: share 
 explained by each truth quantity (bias-corrected), per cause group; head from truth vs cues vs both. CPU. felis:
 screen -dmS latent bash -c "bash scripts/latent_cues.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_latent_cues_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## concept_loop (2026-12-05): automatic concept selection -> sub-head rules -> invented predicate -> head rules
+Candidates = SUMO world quantities of the ego's relations x deciles; scores common cause / relevance / not the head /
+learnable / novelty; top 3 tried per round, kept if the head rules cover more train onsets; then prim_rules
+--pr_inv spec vs without. CPU, L0s and L1 in parallel. felis:
+screen -dmS cloop bash -c "bash scripts/concept_loop.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_concept_loop_all/summary.md (./sync_results.sh -e sumo_ped_l1)
