@@ -276,7 +276,7 @@ def world_q(vid, T):
             return np.full((T, len(concept_loop.QUANT)), np.nan, dtype=np.float32)
         import gzip
         with gzip.open(wpath, "rt") as fh:
-            Q = concept_loop.world_quantities(json.load(fh))
+            Q = concept_loop.world_quantities(json.load(fh), concept_loop.map_spec(tr["dataset"], vid))
         try:
             np.save(cpath, Q)
         except OSError:
@@ -895,9 +895,11 @@ def main():
     truth = None
     if args.pr_truth == "True":     # the truth concepts' cuts from the deciles of 300 train videos
         from src.exp_roadpp import concept_loop
-        truth = {"world_dir": str(dataset / "meta" / "world"),
+        truth = {"world_dir": str(dataset / "meta" / "world"), "dataset": str(dataset),
                  "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / concept_loop.VERSION / args.exp)}
         Path(truth["cache_dir"]).mkdir(parents=True, exist_ok=True)
+        print(f"[Prim] truth: meta/maps.json {'found' if (dataset / 'meta' / 'maps.json').exists() else 'MISSING'} "
+              f"(junction control / right of way)", flush=True)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                                  initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, [], (),
                                            None, None, None, truth)) as ex:

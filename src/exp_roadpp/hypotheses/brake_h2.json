@@ -1,0 +1,13 @@
+{"note": "Diagnosis only (2026-12-05), batch 2: the junction's control and the ego's right of way (meta/maps.json) as the second factor of the junction-approach brakes; SUMO truth (wq:, tier C); never part of the learned model.",
+ "hypotheses": [
+  {"name": "approach alone 3 s", "rule": ["wq:t_junction<3", "ego:AV-Mov"]},
+  {"name": "approach, all-way stop", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:jc_allway>0.5"]},
+  {"name": "approach, priority junction, side road", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:jc_priority>0.5", "wq:ego_main_road<0.5"]},
+  {"name": "approach, priority junction, main road", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:jc_priority>0.5", "wq:ego_main_road>0.5"]},
+  {"name": "approach, signal, not red", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:jc_tl>0.5", "!wq:tl_red>0.5"]},
+  {"name": "approach, signal, red / amber", "rule": ["wq:t_junction<4", "ego:AV-Mov", "wq:jc_tl>0.5", "wq:tl_red>0.5"]},
+  {"name": "approach, all-way stop, 5 s", "rule": ["wq:t_junction<5", "ego:AV-Mov", "wq:jc_allway>0.5"]},
+  {"name": "approach, side road, 5 s", "rule": ["wq:t_junction<5", "ego:AV-Mov", "wq:jc_priority>0.5", "wq:ego_main_road<0.5"]},
+  {"name": "approach, side road, vehicle in junction", "rule": ["wq:t_junction<4", "wq:jc_priority>0.5", "wq:ego_main_road<0.5", "wq:vinj_d<30"]},
+  {"name": "approach, main road, pedestrian on crossing", "rule": ["wq:t_junction<4", "wq:jc_priority>0.5", "wq:ego_main_road>0.5", "wq:pcross_d<25"]}
+ ]}

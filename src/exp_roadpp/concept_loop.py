@@ -36,20 +36,23 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "q1"
+VERSION = "q2"       # q2: + the junction control and the ego's right of way (meta/maps.json)
 FPS = 10
 QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_dist", "t_tl", "tl_red", "tl_green",
          "lead_gap", "t_lead", "lead_ttc", "lead_closing", "lead_speed", "veh_near_d", "t_veh_near", "veh_n25",
-         "veh_n50", "vinj_d", "t_vinj", "ped_near_d", "t_ped_near", "ped_n25", "ped_n50", "pcross_d", "t_pcross"]
+         "veh_n50", "vinj_d", "t_vinj", "ped_near_d", "t_ped_near", "ped_n25", "ped_n50", "pcross_d", "t_pcross",
+         "jc_tl", "jc_priority", "jc_allway", "ego_main_road"]       # the junction's control, the ego on its main road
 DECILES = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
 
 # ---------------------------------------------------------------- world quantities (pure given the frames)
-def world_quantities(world):
-    """(T, len(QUANT)) float32 of the ego's relations per world frame (nan: n/a)."""
+def world_quantities(world, spec=None):
+    """(T, len(QUANT)) float32 of the ego's relations per world frame (nan: n/a); spec: the video's map spec
+    (meta/maps.json; single junction "C": its control, the main road's arms) for the right-of-way quantities."""
     T = len(world)
     out = np.full((T, len(QUANT)), np.nan, dtype=np.float32)
     qi = {q: i for i, q in enumerate(QUANT)}
+    arm = None
     for t, fr in enumerate(world):
         e = fr["veh"].get("ego")
         if e is None:
@@ -57,6 +60,15 @@ def world_quantities(world):
         sp = e["speed"]
         tm = lambda d: d / max(sp, 0.5) if d == d else float("nan")
         r = {"speed": sp}
+        if spec and "control" in spec:
+            c = spec["control"]
+            r.update(jc_tl=float(c == "traffic_light"), jc_priority=float(c == "priority"),
+                     jc_allway=float(c == "allway_stop"))
+            rd = e.get("road", "")
+            if rd.endswith("2C"):
+                arm = rd[:-2]               # the arm the ego approaches from (kept through the junction)
+            if arm is not None and spec.get("main"):
+                r["ego_main_road"] = float(arm in spec["main"])
         if t >= FPS and world[t - FPS]["veh"].get("ego"):
             r["yaw_rate"] = abs(((e["angle"] - world[t - FPS]["veh"]["ego"]["angle"] + 180.0) % 360.0) - 180.0)
         road = e.get("road", "")
@@ -155,10 +167,23 @@ def greedy_cover(cov, prec, k):
     return out
 
 
+_MAPS = {}
+
+
+def map_spec(dataset, vid):
+    """The map spec of a video (meta/maps.json of multi-map datasets), or None."""
+    key = str(dataset)
+    if key not in _MAPS:
+        f = Path(dataset) / "meta" / "maps.json"
+        _MAPS[key] = json.loads(f.read_text()) if f.exists() else {"videos": {}, "maps": {}}
+    m = _MAPS[key]["videos"].get(vid)
+    return _MAPS[key]["maps"][m]["spec"] if m is not None and m in _MAPS[key]["maps"] else None
+
+
 # ---------------------------------------------------------------- workers
 def video_pack(args_):
     """Strided frames of one video: (vid, frames, base atoms (n, K0) bool, world quantities (n, q))."""
-    path, world_dir, stride, cache_dir = args_
+    path, world_dir, stride, cache_dir, spec = args_
     from src.exp_roadpp import prim_rules as pr
     vid = Path(path).name[:-len("_gt.json")]
     data = json.loads(Path(path).read_text())["data"]
@@ -171,7 +196,7 @@ def video_pack(args_):
         wpath = Path(world_dir) / f"{vid}.json.gz"
         if wpath.exists():
             with gzip.open(wpath, "rt") as fh:
-                Q = world_quantities(json.load(fh))
+                Q = world_quantities(json.load(fh), spec)
         else:
             Q = np.full((T, len(QUANT)), np.nan, dtype=np.float32)
         try:
@@ -246,7 +271,8 @@ def main():
             X = np.concatenate(Xs)
             H[s] = {"X": np.concatenate([X, ~X[:, neg_src]], axis=1), "keys": keys, "rows": rows}
             Fv, Ft, FX, FQ, Qv = [], [], [], [], {}
-            jobs = [(p, str(dataset / "meta" / "world"), args.cp_stride, str(cache_dir)) for p in paths[s]]
+            jobs = [(p, str(dataset / "meta" / "world"), args.cp_stride, str(cache_dir),
+                     map_spec(dataset, Path(p).name[:-len("_gt.json")])) for p in paths[s]]
             for vid, t, X, Q in ex.map(video_pack, jobs, chunksize=4):
                 Fv += [vid] * len(t); Ft.append(t); FX.append(X); FQ.append(Q[t]); Qv[vid] = Q
             FX = np.concatenate(FX)
