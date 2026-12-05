@@ -1,56 +1,61 @@
 #!/bin/bash
-# How far ahead can each model predict? (2026-12-02, the user: ego left turns, rules vs AtomFormer at 1, 3 and 5 s.)
-# Target "the head switches on within W s" for W = 1, 3, 5 (--clause_slots W: the rules are mined and fit for that
-# window; the AtomFormer, trained once with windows 1..10 s, is read at its W s window: no retraining). sumo_maps_v8,
-# test split, heads av:AV-TurLft and av:AV-TurRht. One GPU per window, in parallel.
-# Logs: logs/hz_<W>_<rules|former>.log; summary: <output>/sumo_maps_v8/sync/<time>_horizon/summary.md.
-# Run from the repo root:  screen -dmS horizon bash scripts/horizon.sh [GPU_1s] [GPU_3s] [GPU_5s]
-GPUS=(${1:-2} ${2:-3} ${3:-4})
-WINDOWS=(1 3 5)
-HEADS=av:AV-TurLft,av:AV-TurRht
-COMMON="--exp sumo_maps_v8 --machine dgx-jing --shape_phases True --run_id 20261125-v8_lab --num_epochs 100"
-LAB=/storage-01/ml-jsha/CauVid_output/roadpp/sumo_maps_v8/rule_lab
+# How early can the brake be predicted? (2026-12-06, prim_rules --pr_window; the user: the brake time needs a
+# tolerance - widen it step by step, or just see how early it is predicted.) Per level (CPU, L0s and L1 in parallel):
+# the rules trained to predict W frames ahead (positives: an onset in the next W frames), W in WINDOWS, for
+#   base  the primitives
+#   full  primitives + right of way (bk:) + perception predicates (logs/bk_<ds>_cp.log) + agent concepts
+#         (logs/ac_<ds>.log)
+# Every report has the prediction horizon: recall / event precision / FA/min at tolerances 0.5 .. 5 s for A, R and the
+# GBM at R's FA/min, and the warning time (s from the start of the alarm episode to the onset) per cause.
+# A machine with the SUMO datasets and split.json; bk_split and agent_concepts run before (felis):
+#   screen -dmS horizon bash -c "bash scripts/horizon.sh; exec bash"
+# Logs: logs/hz_<ds>_<cfg>_w<W>.log; summary: sumo_ped_l1/sync/<time>_horizon_all/summary.md
+OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
+WINDOWS=${WINDOWS:-"5 20 30"}
 mkdir -p logs
 
-one() {     # one <W> <gpu>
-  local W=$1 G=$2
-  echo "[hz] ${W}s: rules ($(date '+%F %T'))"
-  ./run_roadpp_docker.sh --gpu "$G" --rule_lab -- $COMMON --clause_slots $W --lab_mlp False --lab_fast True \
-    --lab_variants relaxed+exh_nn --lab_check True --lab_heads $HEADS --lab_tag hz$W > logs/hz_${W}_rules.log 2>&1 \
-    || echo "[hz] ${W}s: rules FAILED, see logs/hz_${W}_rules.log"
-  echo "[hz] ${W}s: former ($(date '+%F %T'))"
-  ./run_roadpp_docker.sh --gpu "$G" --rule_lab -- $COMMON --clause_slots $W --lab_mlp_only True --lab_former factor \
-    --lab_heads $HEADS --lab_tag hz$W > logs/hz_${W}_former.log 2>&1 \
-    || echo "[hz] ${W}s: former FAILED, see logs/hz_${W}_former.log"
+prim() {    # prim <ds label> <exp> <cfg> <W> [args]
+  ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp "$2" --machine dgx-jing --pr_workers 8 --pr_window "$4" \
+      "${@:5}" > "logs/hz_$1_$3_w$4.log" 2>&1 || echo "[hz] $1 $3 w$4 FAILED, see logs/hz_$1_$3_w$4.log"
+  echo "[hz] $1 $3 w$4 done ($(date '+%F %T'))"
 }
-
-echo "[hz] start ($(date '+%F %T'))"
-for i in 0 1 2; do one ${WINDOWS[$i]} ${GPUS[$i]} & done
+level() {   # level <ds label> <exp>
+  inv=$(grep -o "spec /storage-01/[^ ]*/spec.json" "logs/bk_$1_cp.log" 2>/dev/null | tail -1 | cut -d' ' -f2)
+  ac=$(grep -o "spec /storage-01/[^ ]*/spec.json" "logs/ac_$1.log" 2>/dev/null | tail -1 | cut -d' ' -f2)
+  echo "[hz] $1 perception: ${inv:-none}; agent concepts: ${ac:-none}"
+  for W in $WINDOWS; do
+    prim "$1" "$2" base "$W" &
+    sleep 2
+    prim "$1" "$2" full "$W" --pr_bk True ${inv:+--pr_inv "$inv"} ${ac:+--pr_agent_concepts "$ac"} &
+    wait
+  done
+}
+echo "[hz] start ($(date '+%F %T')); windows $WINDOWS"
+level l0s sumo_ped_l0s &
+sleep 5
+level l1 sumo_ped_l1 &
 wait
 
-OUT=/storage-01/ml-jsha/CauVid_output/roadpp/sumo_maps_v8/sync/$(date '+%Y%m%d-%H%M%S')_horizon
+OUT=$OUT_ROOT/sumo_ped_l1/sync/$(date '+%Y%m%d-%H%M%S')_horizon_all
 mkdir -p "$OUT"
-python3 - "$LAB" "$OUT" <<'EOF'
-import glob, json, os, sys
-lab, out = sys.argv[1], sys.argv[2]
-newest = lambda p: max(glob.glob(os.path.join(lab, p)), key=os.path.getmtime, default=None)
-rows, md = {}, ["# How far ahead: rules vs AtomFormer (sumo_maps_v8, test split), AP of \"the head switches on within W s\"", ""]
-for W in (1, 3, 5):
-    fr, ff = newest(f"rule_lab_*_hz{W}.json"), newest(f"mlp_only_*_hz{W}.json")
-    r = json.load(open(fr)) if fr else None
-    f = json.load(open(ff)) if ff else None
-    for h in ("av:AV-TurLft", "av:AV-TurRht"):
-        rp = (r["per_head"].get(h) or {}).get(r["best"]) if r else None
-        fp = (f["per_head"].get(h) or {}).get("mlp") if f else None
-        on = ((r or {}).get("per_head", {}).get(h) or {}).get("onsets")
-        win = r.get("mlp_window") if r else None
-        rows[(h, W)] = (rp, fp, on, win)
-fmt = lambda v: "-" if v is None else f"{v:.3f}"
-md += ["| head | window | rules | AtomFormer | gap (former - rules) | eval onsets |", "|---|---|---|---|---|---|"]
-for (h, W), (rp, fp, on, win) in sorted(rows.items()):
-    md.append(f"| {h} | {W} s (former window {win} frames) | {fmt(rp)} | {fmt(fp)} | "
-              f"{fmt(fp - rp) if rp is not None and fp is not None else '-'} | {on or '-'} |")
-open(os.path.join(out, "summary.md"), "w").write("\n".join(md) + "\n")
-print("\n".join(md))
-EOF
+{
+  echo "# Prediction horizon: rules trained W frames ahead (L0s, L1)"
+  for ds in l0s l1; do
+    for cfg in base full; do
+      for W in $WINDOWS; do
+        p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/hz_${ds}_${cfg}_w${W}.log" | tail -1)
+        echo; echo "# $ds $cfg w$W"; echo
+        if [ -n "$p" ] && [ -f "$p" ]; then
+          cp "$p" "$OUT/prim_rules_${ds}_${cfg}_w${W}.md"; cp "${p%.md}.json" "$OUT/prim_rules_${ds}_${cfg}_w${W}.json" 2>/dev/null
+          grep -E "^\| (p1|A|R): |^\| gradient-boosted model at FA/min <= R" "$p"
+          sed -n '/^## Prediction horizon/,/^## /p' "$p" | sed '$d'
+          grep -n "^| cause | test onsets | p1" -A9 "$p" | grep -E "approach|pedestrian ahead" | cut -d'|' -f2-
+        else
+          echo "missing (logs/hz_${ds}_${cfg}_w${W}.log)"; tail -n 15 "logs/hz_${ds}_${cfg}_w${W}.log"
+        fi
+      done
+    done
+  done
+} > "$OUT/summary.md"
+grep -E "^# l|^\| (A|R): |^\| (A: m-of-n|R: A \+ residual|GBM at R's FA/min) \| [0-9]|^\| (all|approach, straight|pedestrian ahead \(no R1\)) \|" "$OUT/summary.md" | head -120
 echo "[hz] all done ($(date '+%F %T')); summary: $OUT/summary.md"

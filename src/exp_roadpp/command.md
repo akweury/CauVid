@@ -393,3 +393,8 @@ Results: <exp>/sync/<time>_fail_viz/fail_viz.md + cases/*.png (./sync_results.sh
 the boxes, as agent labels c:... in prim_rules (--pr_agent_concepts); vs bk + perception predicates. felis:
 screen -dmS agentc bash -c "bash scripts/agent_concepts.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_agent_concepts_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## horizon (2026-12-06): rules trained W frames ahead (--pr_window 5 / 20 / 30), base vs full (bk + inv + ac);
+prediction horizon report (recall / event P / FA at 0.5..5 s; warning time per cause). felis:
+screen -dmS horizon bash -c "bash scripts/horizon.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_horizon_all/summary.md (./sync_results.sh -e sumo_ped_l1)

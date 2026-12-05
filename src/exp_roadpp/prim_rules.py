@@ -91,8 +91,9 @@ EGO_LOOM_CUTS = (0.05, 0.1, 0.2, 0.4)
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
 RANGES = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (3, 3), (4, 4)]    # [0-5) [5-10) [10-20) [5-20) [0-20) [20-40) [40-80)
 MIN_OFF = 10                        # = duration.MIN_OFF_FRAMES
-WINDOW = 5
-NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, 20, 2
+WINDOW = int(os.environ.get("PR_WINDOW", 5))          # --pr_window (frames predicted ahead; via the environment so
+NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW), 2      # spawned workers see it too)
+LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
 BEAM_PER_ONSET = 3
 MIN_LABEL_FRAMES = 20
 CANONICAL = {"R1 (injected)": [("ego:AV-Mov", "ped.any:Xing*@[10-20)"), ("ego:AV-Mov", "ped.any:Xing*@[5-20)"),
@@ -724,6 +725,31 @@ def merged_name(atoms_names):
     return out
 
 
+def lead_stats(f, onsets, active, gap, leads):
+    """Per tolerance L (frames): (true episodes, false episodes, detected onsets) - an episode is true if an onset lies
+    in [start, end + L], an onset is detected by an alarm in [o - L, o - 1]; and per onset detected within max(leads)
+    the warning time o - (start of the alarm episode holding its last alarm before o), else None."""
+    f = f & ~active
+    eps = episodes(f, gap)
+    on = np.asarray(onsets, dtype=np.int64)
+    out = {}
+    for L in leads:
+        tp = sum(bool(((on >= a) & (on <= b + L)).any()) for a, b in eps)
+        det = sum(bool(f[max(0, o - L):o].any()) for o in onsets)
+        out[L] = (tp, len(eps) - tp, det)
+    warn = []
+    M = max(leads)
+    for o in onsets:
+        idx = np.nonzero(f[max(0, o - M):o])[0]
+        if not len(idx):
+            warn.append(None)
+            continue
+        last = max(0, o - M) + int(idx[-1])
+        start = next(a for a, b in eps if a <= last <= b)
+        warn.append(o - start)
+    return out, warn
+
+
 def episodes(f, gap):
     """Runs (start, end) of a (T,) bool, runs closer than gap frames joined."""
     idx = np.nonzero(f)[0]
@@ -951,6 +977,8 @@ def main():
                         help="keep rules by their val EVENT precision (alarm episodes, as the final evaluation) instead "
                              "of the frame precision: a rule for a situation fires on more frames than the 5 before an "
                              "onset")
+    parser.add_argument("--pr_window", type=int, default=0,
+                        help="frames predicted ahead (positives: an onset in the next W frames; 0: the default 5)")
     parser.add_argument("--pr_agent_concepts", type=str, default="",
                         help="agent_concepts spec.json: learned agent concepts as agent labels c:... (tier B)")
     parser.add_argument("--pr_hyp", type=str, default="",
@@ -964,6 +992,10 @@ def main():
                         help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
+    if args.pr_window > 0:              # this process and the (forked or spawned) workers
+        global WINDOW, NEG_AFTER
+        os.environ["PR_WINDOW"] = str(args.pr_window)
+        WINDOW, NEG_AFTER = args.pr_window, max(20, args.pr_window)
     if args.pr_hyp and not Path(args.pr_hyp).exists():     # a repo-relative path inside the container
         args.pr_hyp = str(Path(__file__).resolve().parents[2] / args.pr_hyp)
     from threadpoolctl import threadpool_limits
@@ -1522,6 +1554,16 @@ def main():
         gbm_scores = []
         hyp_ok = [h for h in hyp_rep if "missing" not in h]
         hyp_ev = {h["name"]: [0, 0, 0, 0, 0] for h in hyp_ok}
+        leads = [int(round(x * FPS)) for x in LEADS_S]
+        hz = {nm_: {"ev": {L: [0, 0, 0] for L in leads}, "warn": [], "risk": 0, "n": 0} for nm_ in ("A", "R", "gbm")}
+
+        def hz_add(key, f, onsets, active, vid):
+            st_, wn_ = lead_stats(f, onsets, active, args.pr_episode_gap, leads)
+            for L in leads:
+                hz[key]["ev"][L] = [x + y for x, y in zip(hz[key]["ev"][L], st_[L])]
+            hz[key]["warn"] += [(cause((vid, o)), w_) for o, w_ in zip(onsets, wn_)]
+            hz[key]["risk"] += int((~active).sum())
+            hz[key]["n"] += len(onsets)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
@@ -1537,6 +1579,8 @@ def main():
                     u = np.logical_or.reduce(fs) if fs else np.zeros(len(Xf), bool)
                     c_ = event_counts(u, onsets, active, args.pr_episode_gap, args.pr_event_lead)
                     ev_acc[nm_] = [x + y for x, y in zip(ev_acc[nm_], c_)]
+                    if nm_ in ("A", "R"):
+                        hz_add(nm_, u, onsets, active, vid)
                     ua = u & ~active
                     for o in onsets:
                         cz = cause((vid, o))
@@ -1599,6 +1643,9 @@ def main():
                         rc[cz][1] += int(fg[max(0, o - args.pr_event_lead):o].any())
                 best_r["by_cause"] = {k: tuple(v) for k, v in rc.items()}
             inv_rep["gbm_R"] = best_r
+            if best_r is not None:
+                for sc, o_, a_, vid, *_r in gbm_scores:
+                    hz_add("gbm", sc >= best_r["threshold"], o_, a_, vid)
             # which onsets only the model detects (vs rule set A): causes and the atoms that hold 0.5 s before them
             if best_g is not None:
                 lead = args.pr_event_lead
@@ -1625,6 +1672,7 @@ def main():
                         lift.append((names[j], float(sh[j]), float(neg_share[j])))
                 inv_rep["gbm_only"] = {"onsets": gonly, "rules_only": aonly, "atoms": lift,
                                        "by_cause": Counter(c for _v, _o, c in gonly)}
+        inv_rep["horizon"] = hz
         inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M", "R")}
         inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B", "R")}
         inv_rep["clusters"] = (len(big), len(small))
@@ -1756,6 +1804,36 @@ def main():
                 md.append(f"| {rank + 1} | {inv_rep['texts'][nm_][j]}{tag} | {rr['val_precision']:.2f} | {p_:.2f} | "
                           f"{F['rule_event_precision'][j]:.2f} | {int(o_.sum())} | {main_c} |")
         md.append("")
+    hz = inv_rep.get("horizon") if inv_rep else None
+    if hz:
+        md += ["## Prediction horizon: how early (tolerance L before the onset)", "",
+               f"Trained to predict {WINDOW} frames ({WINDOW / FPS:.1f} s) ahead (--pr_window). Per tolerance L: "
+               "onset recall (an alarm in [o - L, o - 1]) / event precision (an episode is true if an onset lies in "
+               "[start, end + L]) / FA/min; GBM at R's FA/min.", "",
+               "| set | " + " | ".join(f"L = {x:g} s" for x in LEADS_S) + " |", "|---|" + "---|" * len(LEADS_S)]
+        for key, lab in (("A", "A: m-of-n"), ("R", "R: A + residual"), ("gbm", "GBM at R's FA/min")):
+            h_ = hz[key]
+            if not h_["n"]:
+                continue
+            cells = []
+            for L in sorted(h_["ev"]):
+                tp_, fp_, det_ = h_["ev"][L]
+                cells.append(f"{det_ / max(h_['n'], 1):.2f} / {tp_ / max(tp_ + fp_, 1):.2f} / "
+                             f"{fp_ / max(h_['risk'] / FPS / 60, 1e-9):.2f}")
+            md.append(f"| {lab} | " + " | ".join(cells) + " |")
+        md += ["", f"Warning time of the detected onsets (s from the start of the alarm episode to the onset, within "
+                   f"{max(LEADS_S):g} s): median [p25, p75] (detected / onsets) per cause", "",
+               "| cause | A | R | GBM at R's FA/min |", "|---|---|---|---|"]
+        cz_all = Counter(c for c, _w in hz["R"]["warn"])
+        for cz in [c for c, _n in cz_all.most_common(8)] + ["all"]:
+            cells = []
+            for key in ("A", "R", "gbm"):
+                ws = [w_ / FPS for c, w_ in hz[key]["warn"] if (cz == "all" or c == cz) and w_ is not None]
+                nn = sum(1 for c, _w in hz[key]["warn"] if cz == "all" or c == cz)
+                cells.append(f"{np.median(ws):.1f} [{np.quantile(ws, 0.25):.1f}, {np.quantile(ws, 0.75):.1f}] "
+                             f"({len(ws)}/{nn})" if ws else f"- (0/{nn})")
+            md.append(f"| {cz} | " + " | ".join(cells) + " |")
+        md.append("")
     if inv_rep.get("latent"):
         md += inv_rep["latent"][0]
     if hyp_rep:
@@ -1817,6 +1895,7 @@ def main():
     md += ["", "Top atoms (uses, test onsets of their rules):", ""]
     md += [f"- {n}: {use[n]} rules, {use_on[n]} onsets" for n, _ in use.most_common(30)]
     tag_ = ("_truth" if truth and truth["cands"] else "") + ("_bk" if bk else "") + ("_inv" if inv else "") \
+        + (f"_w{WINDOW}" if args.pr_window > 0 else "") \
         + ("_ac" if ac else "") \
         + ("_cl" if extra else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
@@ -1830,7 +1909,9 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"),
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW,
+                   "horizon": {k: {"ev": {str(L): v for L, v in h_["ev"].items()}, "n": h_["n"], "risk": h_["risk"],
+                                   "warn": h_["warn"]} for k, h_ in (inv_rep.get("horizon") or {}).items()},
                    "time_s": {"extraction": t_ex, "search": t_se, "invention": t_inv, "total": t_all}}, fh, indent=1,
                   default=str)
     print("\n".join(md))
