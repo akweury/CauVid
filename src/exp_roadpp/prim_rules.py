@@ -776,7 +776,8 @@ def main():
     parser.add_argument("--pr_res_pool", type=int, default=40, help="enriched evidence atoms per round")
     parser.add_argument("--pr_res_cores", type=int, default=10, help="core candidates per round")
     parser.add_argument("--pr_res_evidence", type=int, default=8, help="evidence atoms of a residual predicate")
-    parser.add_argument("--pr_res_prec", type=float, default=0.7, help="train precision of a residual rule")
+    parser.add_argument("--pr_res_prec", type=float, default=0.7,
+                        help="train and val precision of a residual rule (judged at last by the events / FA/min)")
     parser.add_argument("--pr_extra", type=str, default="",
                         help="concept_lag spec.json: extra atoms (windowed scene / concept quantities; p4)")
     parser.add_argument("--pr_threads", type=int, default=8,
@@ -961,11 +962,12 @@ def main():
             lits = list(lits)
             return {"form": "A", "core": lits[0], "ev": lits[1:], "theta": len(lits) - 1}
 
-        def reliable(r):
+        def reliable(r, min_prec=None):
+            min_prec = args.pr_min_prec if min_prec is None else min_prec
             p, on = stats(fires(r, "val"), "val")
             k = int(on.sum())
             lb = float(wilson(k, k / max(p, 1e-9))) if k else 0.0
-            return p >= args.pr_min_prec and k >= args.pr_min_val_onsets and lb >= args.pr_min_lb, p
+            return p >= min_prec and k >= args.pr_min_val_onsets and lb >= min(args.pr_min_lb, min_prec - 0.2), p
 
         def rule_text(r):
             core = lit_name(r["core"])
@@ -1191,7 +1193,7 @@ def main():
                         p_, on_ = stats(fires(r, "train"), "train")
                         k_ = int((on_ & residual).sum())
                         if p_ >= args.pr_res_prec and k_ > best_on:
-                            ok_, pv = reliable(r)
+                            ok_, pv = reliable(r, args.pr_res_prec)
                             if ok_:
                                 best, best_on = {**r, "val_precision": pv, "residual": True}, k_
                 if best is None or best_on < args.pr_min_onsets:

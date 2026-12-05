@@ -43,5 +43,5 @@ mkdir -p "$OUT"
     fi
   done
 } > "$OUT/summary.md"
-grep -E "^Rows:|^Candidates|^Kept rules together|^\| (p1|M|A|B): |^\| gradient|^\| \*\*all|^\| R[13] \(injected\)|^- R[13]|^### Onsets only|^By cause:" "$OUT/summary.md"
+grep -E "^Rows:|^Candidates|^Kept rules together|^\| (p1|M|A|B|R): |^\| gradient|^Residual rules|^\| (approach|pedestrian ahead) |^\| \*\*all|^\| R[13] \(injected\)|^- R[13]|^### Onsets only|^By cause:" "$OUT/summary.md"
 echo "[pr] all done ($(date '+%F %T')); summary: $OUT/summary.md"
