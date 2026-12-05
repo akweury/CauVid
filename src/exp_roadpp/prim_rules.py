@@ -237,6 +237,7 @@ def extra_cols(T, agents):
     from src.exp_roadpp import concept_lag
     if "cl_models" not in _G:
         import pickle
+        _G["cl_limit"] = concept_lag.single_thread()
         with open(sp["concepts"], "rb") as fh:
             _G["cl_models"] = pickle.load(fh)
     m = _G["cl_models"]

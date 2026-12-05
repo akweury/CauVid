@@ -246,7 +246,11 @@ def scene_scalars(T, agents, models=None, thr=None):
         for t in np.nonzero(idx >= 0)[0]:
             s["tl_h"][t] = tq[idx[t]]["h"][t]
             s["tl_loom"][t] = tq[idx[t]]["loom10"][t]
-    probs = {u: concept_probs(models, F) for u, (_g, F) in feats.items()} if models else {}
+    probs = {}
+    if models and feats:            # one prediction per video (per agent: thousands of tiny calls)
+        us_all = list(feats)
+        P = concept_probs(models, np.concatenate([feats[u][1] for u in us_all]))
+        probs = {u: P[i * T:(i + 1) * T] for i, u in enumerate(us_all)}
     for g, sel, pre, keys in (("veh", "centre", "cveh", ("h", "loom10", "bottom")),
                               ("ped", "largest", "lped", ("h", "loom10", "off", "out10"))):
         us = [u for u, (gg, _F) in feats.items() if gg == g]
@@ -368,8 +372,15 @@ def pick_atoms(table, top, per_q=2, qs=(0.25, 0.5, 0.75)):
 _W = {}
 
 
+def single_thread():
+    """One OpenMP thread in a worker process (16 workers x all-core HGB predictions oversubscribe the CPU)."""
+    from threadpoolctl import threadpool_limits
+    return threadpool_limits(1)
+
+
 def _winit(labels_json, head, neg_keep, models=None, thr=None, max_rows=None):
-    _W.update(labels=labels_json, head=head, neg_keep=neg_keep, models=models, thr=thr, max_rows=max_rows)
+    _W.update(labels=labels_json, head=head, neg_keep=neg_keep, models=models, thr=thr, max_rows=max_rows,
+              _limit=single_thread())
 
 
 def concept_rows(args_):
