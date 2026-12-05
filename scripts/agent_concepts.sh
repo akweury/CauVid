@@ -3,7 +3,8 @@
 # `agent_concepts.py` + `prim_rules.py --pr_agent_concepts`; CPU, L0s and L1 in parallel). Candidates = agent world
 # quantities (speed, acceleration, yaw rate, heading difference, lateral speed, in a junction, on a crossing,
 # distance, closing speed, in the ego's lane ahead) x deciles; kept by learnable-from-boxes x novelty (no copy of a
-# label) x relevance; the top 8 become agent labels c:... (classifier on the box track). Then prim_rules:
+# atom state: GEO and labels) x relevance on the onsets the reference rules miss (a2); one per quantity; the top 8
+# become agent labels c:... (classifier on the box track). Then prim_rules:
 #   ac       primitives + the agent concepts
 #   bkinv    primitives + right of way (bk:) + perception predicates of the last bk_split (reference)
 #   bkinvac  primitives + bk: + perception predicates + the agent concepts
@@ -20,9 +21,11 @@ prim() {    # prim <ds label> <exp> <variant> [args]
 }
 level() {   # level <ds label> <exp>
   inv=$(grep -o "spec /storage-01/[^ ]*/spec.json" "logs/bk_$1_cp.log" 2>/dev/null | tail -1 | cut -d' ' -f2)
-  prim "$1" "$2" bkinv --pr_bk True ${inv:+--pr_inv "$inv"} &
+  prim "$1" "$2" bkinv --pr_bk True ${inv:+--pr_inv "$inv"}          # the reference; its missed train onsets
+  pj=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z_]*/prim_rules.md" "logs/ac_$1_bkinv.log" | tail -1)
+  pj=${pj%.md}.json
   ./run_roadpp_docker.sh --gpu none --agent_concepts -- --exp "$2" --machine dgx-jing --ac_workers 16 \
-      > "logs/ac_$1.log" 2>&1 || { echo "[ac] $1 agent_concepts FAILED, see logs/ac_$1.log"; wait; return; }
+      --ac_missed "$pj" > "logs/ac_$1.log" 2>&1 || { echo "[ac] $1 agent_concepts FAILED, see logs/ac_$1.log"; return; }
   spec=$(grep -o "spec /storage-01/[^ ]*/spec.json" "logs/ac_$1.log" | tail -1 | cut -d' ' -f2)
   echo "[ac] $1 agent concepts: $spec ($(date '+%F %T'))"
   prim "$1" "$2" ac --pr_agent_concepts "$spec" &

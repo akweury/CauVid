@@ -1487,6 +1487,10 @@ def main():
                   f"({int(residual.sum())} left); {time.time() - t_res:.0f} s")
         sets["R"] = sets["A"] + res_rules
         inv_rep["R"] = {"dropped": 0, "residual": len(res_rules), "res_log": res_log}
+        covR = np.zeros(n_tr, bool)          # the train onsets R misses (agent_concepts: relevance on the residual)
+        for r in sets["R"]:
+            covR |= stats(fires(r, "train"), "train")[1]
+        inv_rep["missed_train"] = [list(bits["train"].onsets[i]) for i in np.nonzero(~covR)[0]]
         # 2c. latent variables behind the weak cues of the onsets A misses (latent_cues; causal check)
         if args.pr_latent == "True":
             from src.exp_roadpp import latent_cues
@@ -1826,6 +1830,7 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
+                   "missed_train": inv_rep.get("missed_train"),
                    "time_s": {"extraction": t_ex, "search": t_se, "invention": t_inv, "total": t_all}}, fh, indent=1,
                   default=str)
     print("\n".join(md))

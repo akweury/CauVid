@@ -9,10 +9,11 @@ closing speed, in the ego's lane ahead) x their deciles per class group (teacher
 Scores (generic, no head in the concept itself):
   learnable  from the agent's own box track and the scene's (`concept_lag.track_features`, tier A inputs): one
              gradient-boosted regressor per (group, quantity), AUC of its prediction for each cut on val agents;
-  novel      1 - the largest Jaccard with the agent's existing labels (no copy of an annotation);
-  relevant   2 AUC - 1 of "some agent of the group has it" on the head's rows (prim_rules' rows; the aggregate
-             the rule grammar would build).
-The top --ac_top (<= 2 per quantity) become per-agent predicates: a gradient-boosted classifier on the box track,
+  novel      1 - the largest Jaccard with the agent's existing atom states (prim_rules' GEO states: size, offset,
+             bottom, looming, lateral drift, tau; its labels and label families): no copy of what the grammar has;
+  relevant   2 AUC - 1 of "some agent of the group has it" on the head's train rows, positives = the onsets the
+             current rule set R misses (--ac_missed: prim_rules.json "missed_train"; all onsets without it).
+The top --ac_top (one per quantity) become per-agent predicates: a gradient-boosted classifier on the box track,
 threshold by val F1, written as agent labels "c:<quantity><op><cut>" for `prim_rules --pr_agent_concepts`, where
 the grammar treats them like any label (selectors any / centre / largest, events, bound atoms); a rule needs a
 literal that is not learned.
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "a1"
+VERSION = "a2"       # a2: novelty vs every agent atom state, relevance on the missed onsets, 1 per quantity
 FPS = 10
 AQ = ["speed", "acc", "yaw_rate", "heading_diff", "lateral_speed", "in_junction", "on_crossing", "dist", "closing",
       "lane_ahead"]
@@ -132,8 +133,8 @@ def agent_rows(path):
         ts = ts[present[ts] & ~np.isnan(Q[ts, 0])]
         if not len(ts):
             continue
-        L = np.stack([agents[u]["lab"].get(n, np.zeros(T, bool))[ts] for n in labs[g]], axis=1) if labs[g] \
-            else np.zeros((len(ts), 0), bool)
+        voc = labs[g]
+        L = pr.agent_state(agents[u], pr.agent_quantities(agents[u]["box"]), voc, pr.families(voc), T)[ts]
         rows[g]["F"].append(F[ts]); rows[g]["Q"].append(Q[ts]); rows[g]["L"].append(L)
     for g in GROUPS:
         for k in ("F", "Q", "L"):
@@ -143,7 +144,7 @@ def agent_rows(path):
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
     t, o = pr.rows_of(T, onsets, active, pr._G["neg_keep"], rng)
     agg = {g: (np.stack(perframe[g])[:, t] if perframe[g] else None) for g in GROUPS}     # (agents, rows, AQ)
-    return vid, rows, agg, (o >= 0)
+    return vid, rows, agg, o
 
 
 # ---------------------------------------------------------------- main
@@ -159,6 +160,7 @@ def main():
     parser.add_argument("--ac_workers", type=int, default=16)
     parser.add_argument("--ac_top", type=int, default=8, help="concepts kept")
     parser.add_argument("--ac_max_rows", type=int, default=200000)
+    parser.add_argument("--ac_missed", type=str, default="", help="prim_rules.json with missed_train (the residual)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     t0 = time.time()
@@ -173,6 +175,11 @@ def main():
                              initargs=(labels_json, {}, [], args.ac_head, 0.25, [])) as ex:
         cnt = sum(ex.map(pr.label_counts, [gp(v) for v in vids["train"][:300]], chunksize=8), Counter())
     labs = {g: sorted(nm for (gg, nm), c in cnt.items() if gg == g and c >= pr.MIN_LABEL_FRAMES) for g in GROUPS}
+    state_names = {g: pr.group_states(labs[g]) for g in GROUPS}
+    missed = None
+    if args.ac_missed:
+        mj = json.loads(Path(args.ac_missed).read_text()).get("missed_train")
+        missed = {(v, int(o)) for v, o in mj} if mj else None
     cfg = {"labels": labels_json, "head": args.ac_head, "neg_keep": 0.25, "dataset": str(dataset), "labs": labs}
     D = {}
     with ProcessPoolExecutor(args.ac_workers, initializer=_winit, initargs=(cfg,)) as ex:
@@ -183,7 +190,14 @@ def main():
             for res in ex.map(agent_rows, [gp(v) for v in vids[s][:n[s]]], chunksize=4):
                 if res is None:
                     continue
-                _vid, rows, agg, y = res
+                vid_, rows, agg, o = res
+                # positives: the onsets R misses (train, --ac_missed) or every onset; the others' rows are dropped
+                if s == "train" and missed is not None:
+                    keep = np.array([x < 0 or (vid_, int(x)) in missed for x in o], bool)
+                else:
+                    keep = np.ones(len(o), bool)
+                y = (o >= 0)[keep]
+                agg = {g: (a[:, keep] if a is not None else None) for g, a in agg.items()}
                 for g in GROUPS:
                     for k in ("F", "Q", "L"):
                         if rows[g][k] is not None:
@@ -225,10 +239,10 @@ def main():
             ztr = cmask(tr["Q"], cd)
             L = tr["L"]
             jac = ((L & ztr[:, None]).sum(0) / np.maximum((L | ztr[:, None]).sum(0), 1)) if L.shape[1] else np.zeros(1)
-            copy_of = labs[g][int(np.argmax(jac))] if L.shape[1] else "-"
+            copy_of = state_names[g][int(np.argmax(jac))] if L.shape[1] else "-"
             # relevance: "some agent of the group has it" on the head rows (val)
             zs, ys = [], []
-            for A, y in zip(D["val"]["agg"][g], D["val"]["y"]):
+            for A, y in zip(D["train"]["agg"][g], D["train"]["y"]):
                 if len(y) == 0:
                     continue
                 if len(A):
@@ -246,7 +260,7 @@ def main():
     picked, per_q = [], Counter()
     for r in table:
         key = (r["group"], AQ[r["cand"][1]])
-        if per_q[key] >= 2 or r["score"] <= 0:
+        if per_q[key] >= 1 or r["score"] <= 0:
             continue
         per_q[key] += 1
         picked.append(r)
@@ -277,8 +291,10 @@ def main():
     f3 = lambda x: "-" if x is None or x != x else f"{x:.3f}"
     md = [f"# Agent concepts invented and perceived from the boxes ({VERSION}, {args.exp}, head {args.ac_head})", "",
           f"Candidates: agent world quantities ({', '.join(AQ)}) x deciles per group; score = (2 learnable AUC - 1) x "
-          f"novelty (1 - Jaccard to the closest existing label) x relevance (2 AUC - 1 of 'some agent has it' on the "
-          f"head rows). Time {time.time() - t0:.0f} s.", "",
+          f"novelty (1 - Jaccard to the closest existing agent atom state: GEO and labels) x relevance (2 AUC - 1 of "
+          f"'some agent has it' on the train rows; positives: "
+          f"{'the ' + str(len(missed)) + ' onsets R misses' if missed else 'every onset'}); one per quantity. "
+          f"Time {time.time() - t0:.0f} s.", "",
           "## Kept concepts (per-agent predicates, labels c:...)", "",
           "| group | concept | learnable AUC | novelty (closest label) | relevance | share of agent rows | classifier "
           "val AUC | P / R / F1 at thr |", "|---|---|---|---|---|---|---|---|"]
