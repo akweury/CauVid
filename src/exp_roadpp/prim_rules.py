@@ -235,9 +235,9 @@ _G = {}
 
 
 def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None, inv=None, names_prim=None,
-          truth=None):
+          truth=None, bk=False):
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
-              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth)
+              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth, bk=bk)
 
 
 def inv_cols(X, names_pos, preds):
@@ -290,11 +290,34 @@ def truth_cols(vid, T):
     """(T, len(cands)) bool SUMO-truth concepts "wq:<quantity><op><cut>" (--pr_truth: an upper-bound analysis only,
     tier C; never a predicate of the learned language)."""
     tr = _G.get("truth")
-    if not tr:
+    if not tr or not tr["cands"]:
         return np.zeros((T, 0), bool)
     Q = world_q(vid, T)
     with np.errstate(invalid="ignore"):
         return np.stack([(Q[:, j] < c) if op == "<" else (Q[:, j] > c) for _n, j, op, c in tr["cands"]], axis=1)
+
+
+BK = ["bk:must_yield", "bk:has_priority", "bk:ped_priority"]
+
+
+def bk_cols(vid, T):
+    """(T, len(BK)) bool background knowledge (--pr_bk; traffic law, defined by hand like the primitives, no head in
+    it): must yield = all-way stop, or a priority junction from its side road, or red / amber; has priority = a
+    priority junction from its main road, or green; pedestrian priority = a pedestrian on a crossing within 30 m.
+    Grounded here by SUMO's map and world truth (tier C: the knowledge's inputs, assumed observed)."""
+    if not _G.get("bk"):
+        return np.zeros((T, 0), bool)
+    from src.exp_roadpp import concept_loop
+    Q = world_q(vid, T)
+    q = lambda n: Q[:, concept_loop.QUANT.index(n)]
+    with np.errstate(invalid="ignore"):
+        allway, prio, main = q("jc_allway") > 0.5, q("jc_priority") > 0.5, q("ego_main_road") > 0.5
+        side = q("ego_main_road") < 0.5
+        red, green = q("tl_red") > 0.5, q("tl_green") > 0.5
+        must = allway | (prio & side) | red
+        has = (prio & main) | green
+        ped = q("pcross_d") < 30
+    return np.stack([must, has, ped], axis=1)
 
 
 def truth_quantities(path):
@@ -311,7 +334,7 @@ def base_atoms(T, agents, ego, vid=None):
     inv = _G.get("inv")
     if inv:
         X = np.concatenate([X, inv_cols(X, _G["names_prim"], inv)], axis=1)
-    return np.concatenate([X, extra_cols(T, agents), truth_cols(vid, T)], axis=1)
+    return np.concatenate([X, extra_cols(T, agents), truth_cols(vid, T), bk_cols(vid, T)], axis=1)
 
 
 def extra_cols(T, agents):
@@ -858,6 +881,9 @@ def main():
     parser.add_argument("--pr_lat_k", type=int, default=6, help="latent factors")
     parser.add_argument("--pr_truth", type=str, default="False",
                         help="upper-bound analysis: SUMO world quantities of the ego x deciles as atoms (wq:, tier C)")
+    parser.add_argument("--pr_bk", type=str, default="False",
+                        help="background knowledge atoms bk: (traffic law: must yield / has priority / pedestrian "
+                             "priority), grounded by SUMO truth")
     parser.add_argument("--pr_hyp", type=str, default="",
                         help="hypothesis rules (json) evaluated per split and cause: diagnosis only, not learned; "
                              "wq:<quantity><op><cut> atoms need --pr_truth True")
@@ -893,7 +919,8 @@ def main():
     if inv:         # invented predicates after the primitives (no negations)
         names = names_prim + [pd["name"] for pd in inv] + names[len(names) - len(neg_of):]
     truth = None
-    if args.pr_truth == "True":     # the truth concepts' cuts from the deciles of 300 train videos
+    bk = args.pr_bk == "True"
+    if args.pr_truth == "True" or bk:     # the truth concepts' cuts from the deciles of 300 train videos
         from src.exp_roadpp import concept_loop
         truth = {"world_dir": str(dataset / "meta" / "world"), "dataset": str(dataset),
                  "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / concept_loop.VERSION / args.exp)}
@@ -904,7 +931,8 @@ def main():
                                  initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, [], (),
                                            None, None, None, truth)) as ex:
             Qs = np.concatenate(list(ex.map(truth_quantities, paths["train"][:300], chunksize=8)))
-        truth["cands"] = [(f"wq:{n}", j, op, c) for n, j, op, c in concept_loop.candidates(Qs)]
+        truth["cands"] = [(f"wq:{n}", j, op, c) for n, j, op, c in concept_loop.candidates(Qs)] \
+            if args.pr_truth == "True" else []
         if args.pr_hyp:     # the cuts the hypotheses name
             have = {c[0] for c in truth["cands"]}
             for h in json.loads(Path(args.pr_hyp).read_text())["hypotheses"]:
@@ -918,6 +946,8 @@ def main():
         names = names[:len(names) - len(neg_of)] + [a["name"] for a in extra["atoms"]] + names[len(names) - len(neg_of):]
     if truth:
         names = names[:len(names) - len(neg_of)] + [c[0] for c in truth["cands"]] + names[len(names) - len(neg_of):]
+    if bk:
+        names = names[:len(names) - len(neg_of)] + BK + names[len(names) - len(neg_of):]
     K0 = len(names) - len(neg_of)
     pos_of = {n: i for i, n in enumerate(names)}
     neg_src = np.array([pos_of[n] for n in neg_of], dtype=np.int64)
@@ -925,7 +955,7 @@ def main():
     data = {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                              initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra, inv,
-                                       names_prim, truth)) as ex:
+                                       names_prim, truth, bk)) as ex:
         for s in ("train", "val", "test"):
             Xs, keys, rowinfo, n_on = [], [], [], 0
             for vid, X, t, o, onsets in ex.map(process, paths[s], chunksize=4):
@@ -1182,7 +1212,7 @@ def main():
                 if req not in bound_req:
                     bound_req.append(req)
         initargs = (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, bound_req, extra, inv,
-                    names_prim, truth)
+                    names_prim, truth, bk)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for s in ("train", "val", "test"):
                 parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
@@ -1504,10 +1534,12 @@ def main():
           (f"Invented predicates (concept_loop {args.pr_inv}): " + "; ".join(
               f"`{pd['name']}` = OR of {len(pd['rules'])} rules (concept {pd.get('concept', '-')})" for pd in inv)
            if inv else "Invented predicates: none."), "",
+          (f"Background knowledge (traffic law, grounded by SUMO truth): {', '.join(BK)}; kept rules with a bk: atom: "
+           f"{sum(any(names[a].startswith('bk:') for a in rules[i]) for i in kept)} of {len(kept)}." if bk else ""), "",
           (f"Truth concepts (UPPER-BOUND ANALYSIS, tier C, not a learned predicate): {len(truth['cands'])} `wq:` atoms "
            f"= SUMO world quantities of the ego x deciles; kept rules with a wq: atom: "
            f"{sum(any(names[a].startswith('wq:') for a in rules[i]) for i in kept)} of {len(kept)}."
-           if truth else ""), "",
+           if truth and truth["cands"] else ""), "",
           f"Rows: train {len(data['train']['X'])}, val {len(data['val']['X'])}, test {len(data['test']['X'])}; onsets "
           f"with rows train {len(bits['train'].onsets)}, val {len(vb.onsets)}, test {len(tb.onsets)}. Time: extraction "
           f"{t_ex:.0f} s, search {t_se:.0f} s, total {t_all:.0f} s.", "",
@@ -1624,10 +1656,11 @@ def main():
             md.append(f"- {c['rule']}: best kept rule on its onsets `{c['best kept rule']}` covers "
                       f"{c['its cause onsets'][0]}/{c['its cause onsets'][1]}; all kept rules "
                       f"{c['all kept rules'][0]}/{c['all kept rules'][1]}")
-    if truth and len(kept):
-        wj = [j for j in range(len(kept)) if any(names[a].startswith("wq:") for a in rules[kept[j]])]
+    if (truth or inv) and len(kept):
+        wj = [j for j in range(len(kept)) if any(names[a].startswith(("wq:", "bk:", "inv")) for a in rules[kept[j]])]
         wj.sort(key=lambda j: -xcov[j].sum())
-        md += ["", "## Kept rules with a truth concept (upper bound; by test onsets, first 25)", "",
+        md += ["", "## Kept rules with a truth concept / background knowledge / invented predicate (by test onsets, "
+                   "first 25)", "",
                "| rule | val P | test P | test onsets | main causes |", "|---|---|---|---|---|"]
         for j in wj[:25]:
             cs = Counter(tcause[o] for o in np.nonzero(xcov[j])[0])
@@ -1650,8 +1683,9 @@ def main():
     md += [f"| {k} | {v} |" for k, v in kinds.most_common(30)]
     md += ["", "Top atoms (uses, test onsets of their rules):", ""]
     md += [f"- {n}: {use[n]} rules, {use_on[n]} onsets" for n, _ in use.most_common(30)]
-    out = config.sync_dir(args, "prim_rules_truth" if truth else "prim_rules_inv" if inv else
-                          "prim_rules_cl" if extra else "prim_rules")
+    tag_ = ("_truth" if truth and truth["cands"] else "") + ("_bk" if bk else "") + ("_inv" if inv else "") \
+        + ("_cl" if extra else "")
+    out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),

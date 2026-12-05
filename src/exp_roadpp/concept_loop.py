@@ -231,6 +231,11 @@ def main():
     parser.add_argument("--cp_inv_rules", type=int, default=10, help="rules of an invented predicate at most")
     parser.add_argument("--cp_min_gain", type=int, default=5, help="covered train onsets a round must add")
     parser.add_argument("--cp_tries", type=int, default=3, help="candidates tried per round (no gain: withdrawn)")
+    parser.add_argument("--cp_force_top", type=int, default=0,
+                        help="> 0: invent the top k concepts of the automatic ranking (round 1) without the head-gain "
+                             "test, write them to spec.json and stop (perception predicates for prim_rules --pr_inv)")
+    parser.add_argument("--cp_exclude", type=str, default="",
+                        help="quantities given as background knowledge (no invention), comma separated")
     parser.add_argument("--cp_pos_rows", type=int, default=6000, help="concept rows: positives (minutes per try)")
     parser.add_argument("--cp_neg_rows", type=int, default=15000)
     parser.add_argument("--cp_pool", type=int, default=40, help="residual cues (enriched, no near copies)")
@@ -388,7 +393,8 @@ def main():
             pool.append(int(j))
         C = Xr[:, pool]
         # candidates and their cheap scores
-        cands = candidates(Qr)
+        excl = {q for q in args.cp_exclude.split(",") if q}
+        cands = [c for c in candidates(Qr) if QUANT[c[1]] not in excl]
         Qh_all = H["train"]["Q"]
         tab = []
         for cd in cands:
@@ -445,6 +451,23 @@ def main():
             break
         rep["tries"] = []
         accepted = False
+        if args.cp_force_top > 0:
+            for best in top[:args.cp_force_top]:
+                pd, info = invent(best, rnd)
+                if pd is None:
+                    rep["tries"].append({"concept": best["concept"], "result": info})
+                    continue
+                for D in (H["train"], H["val"], F["train"], F["val"]):
+                    D["X"] = np.concatenate([D["X"], pd["_col"][id(D)][:, None]], axis=1)
+                cur_names.append(pd["name"])
+                pd.pop("_col")
+                preds.append(pd)
+                rep["tries"].append({"concept": best["concept"], "result": f"{len(pd['rules'])} rules, val P "
+                                     f"{pd['val_precision']:.2f} R {pd['val_recall']:.2f} (forced)"})
+                print(f"[CP] forced {best['concept']}: {rep['tries'][-1]['result']}; {time.time() - t0:.0f} s",
+                      flush=True)
+            reports.append(rep)
+            break
         for best in top[:args.cp_tries]:
             pd, info = invent(best, rnd)
             if pd is None:

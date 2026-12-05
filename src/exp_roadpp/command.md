@@ -372,3 +372,9 @@ Summary: sumo_ped_l1/sync/<time>_concept_loop_all/summary.md (./sync_results.sh 
 ## truth_bound (2026-12-05): upper bound with SUMO truth concepts (wq:) as atoms vs without (analysis, tier C)
 screen -dmS tbound bash -c "bash scripts/truth_bound.sh; exec bash"
 Summary: sumo_ped_l1/sync/<time>_truth_bound_all/summary.md (./sync_results.sh -e sumo_ped_l1)
+
+## bk_split (2026-12-05): right of way as background knowledge (bk:, grounded by map truth) + invented perception
+concept_loop --cp_force_top 3 (knowledge inputs excluded) -> perception predicates; prim_rules base | --pr_bk |
+--pr_bk + --pr_inv. felis:
+screen -dmS bksplit bash -c "bash scripts/bk_split.sh; exec bash"
+Summary: sumo_ped_l1/sync/<time>_bk_split_all/summary.md (./sync_results.sh -e sumo_ped_l1)
