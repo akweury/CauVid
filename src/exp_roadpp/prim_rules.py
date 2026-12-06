@@ -1721,13 +1721,28 @@ def load_split(output_dir, dataset, val_share=0.15):
     without it (e.g. the atoms a dangling link to another machine's local cache) a split of its own from the ground
     truth's split_ids, saved to <output_dir>/prim_split.json and reused: the official val videos -> test, the train
     videos -> train / val by a hash of the video id (val_share)."""
-    f = Path(output_dir) / "step_dataset_output" / "atoms" / "split.json"
+    adir = Path(output_dir) / "step_dataset_output" / "atoms"
+    f = adir / "split.json"
     if f.exists():
         return json.loads(f.read_text())["splits"]
     own = Path(output_dir) / "prim_split.json"
-    if own.exists():
+    prev = json.loads(own.read_text()) if own.exists() else None
+    if prev and prev.get("source") == "atoms":
+        print(f"[Prim] split: {own} (the step_dataset atom files' videos)", flush=True)
+        return prev["splits"]
+    files = {s_: adir / f"{s_}_atoms_compressed.json" for s_ in ("train", "val", "test")}
+    if all(x.exists() for x in files.values()):      # older step_dataset (no split.json): the split = the atom files
+        out = {}
+        for s_, x in files.items():
+            with open(x) as fh:
+                out[s_] = sorted(json.load(fh).keys())
+        own.write_text(json.dumps({"splits": out, "source": "atoms", "note": "the videos of the step_dataset atom files"}))
+        print(f"[Prim] split from the step_dataset atom files -> {own}: "
+              + ", ".join(f"{k} {len(v)}" for k, v in out.items()), flush=True)
+        return out
+    if prev:
         print(f"[Prim] split: {own} (step_dataset split.json missing)", flush=True)
-        return json.loads(own.read_text())["splits"]
+        return prev["splits"]
     out = {"train": [], "val": [], "test": []}
     for g in sorted((Path(dataset) / "gt").glob("*_gt.json")):
         vid = g.name[:-len("_gt.json")]
@@ -1740,7 +1755,7 @@ def load_split(output_dir, dataset, val_share=0.15):
         elif "train" in ids:
             out["val" if zlib.crc32(vid.encode()) % 1000 < val_share * 1000 else "train"].append(vid)
     own.parent.mkdir(parents=True, exist_ok=True)
-    own.write_text(json.dumps({"splits": out, "note": "prim_rules own split: official val -> test, train hashed"}))
+    own.write_text(json.dumps({"splits": out, "source": "gt", "note": "own split: official val -> test, train hashed"}))
     print(f"[Prim] split.json missing: own split from the gt split_ids -> {own}: "
           + ", ".join(f"{k} {len(v)}" for k, v in out.items()), flush=True)
     return out
