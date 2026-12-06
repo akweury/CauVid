@@ -307,7 +307,7 @@ def main():
     parser.add_argument("--ae_videos", type=int, default=0, help="test videos at most (0: all)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--ae_export", type=str, default="",
-                        help="write the ego heads' (av:...) per-frame scores of every model to this json "
+                        help="write the heads' per-frame scores of every model to this json (ego heads per video, agent heads per tube uid) "
                              "({head: {model: {video: [[frame, score], ...]}}}) for prim_rules --pr_ext")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
@@ -374,17 +374,32 @@ def main():
                     r["rules"].append(pR[k, h].float().cpu().numpy()); r["y"].append(y[k, j].cpu().numpy())
                     r["onset"].append((t[k] + rows["first"][k, h]).cpu().numpy())
 
-    if args.ae_export:          # per-frame scores of the ego heads (max over rows of the same frame)
-        exp_ = {}
+    if args.ae_export:          # per-frame scores of the ego heads (max over rows of the same frame); agent heads
+        exp_ = {}               # (2026-12-06, prim_rules agent mode): per tube uid of the agent
+        tube_of = {}
+        if any(h in R and not names[h].startswith("av:") for h in heads):
+            atoms = utils_data.load_json(cfg["val_atom_file"])
+            atoms.update(utils_data.load_json(str(cfg["val_atom_file"]).replace("val_atoms_compressed",
+                                                                                 "test_atoms_compressed")))
+            for vi, vid in enumerate(test_ids):
+                if vid in atoms:
+                    tube_of[vi] = {n: u for u, n in step05.video_agent_ids(atoms[vid]).items()}
+            del atoms
         for h in heads:
-            if h not in R or not names[h].startswith("av:"):
+            if h not in R:
                 continue
+            ego_h = names[h].startswith("av:")
             d = {k: np.concatenate(v) for k, v in R[h].items()}
             out_h = {}
             for m in ("former", "rules"):
                 per = defaultdict(dict)
-                for vi, t, sc in zip(d["video"], d["t"], d[m]):
-                    v_ = str(test_ids[int(vi)])
+                for vi, n, t, sc in zip(d["video"], d["n"], d["t"], d[m]):
+                    if ego_h:
+                        v_ = str(test_ids[int(vi)])
+                    else:
+                        v_ = tube_of.get(int(vi), {}).get(int(n))
+                        if v_ is None:
+                            continue
                     per[v_][int(t)] = max(per[v_].get(int(t), 0.0), float(sc))
                 out_h[m] = {v_: sorted([[t, round(sc, 5)] for t, sc in fr.items()]) for v_, fr in per.items()}
             exp_[names[h]] = out_h
@@ -392,7 +407,7 @@ def main():
         _P(args.ae_export).parent.mkdir(parents=True, exist_ok=True)
         utils_data.save_json({"run": args.run_id, "former": args.lab_former, "rules": args.ae_rules, "heads": exp_},
                              args.ae_export)
-        print(f"[Alarm] exported {len(exp_)} ego heads to {args.ae_export}")
+        print(f"[Alarm] exported {len(exp_)} heads to {args.ae_export} (agent heads per tube uid: {len(tube_of)} videos mapped)")
     heads_out = {}
     for h in tqdm(heads, desc="Alarms"):
         if h not in R:

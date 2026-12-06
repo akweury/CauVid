@@ -62,6 +62,7 @@ import os
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):      # before numpy / sklearn load:
     os.environ.setdefault(_v, "8")      # several runs at once on all cores oversubscribe (2026-12-05)
 import json
+import math
 import re
 import time
 import warnings
@@ -96,6 +97,8 @@ WINDOW = int(os.environ.get("PR_WINDOW", 5))          # --pr_window (frames pred
 NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW), 2      # spawned workers see it too)
 LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
 BUDGETS = (0.25, 0.5, 1.0, 1.5)                       # false alarms per minute of the fixed-budget comparison
+MAX_EARLY = 0           # --pr_max_early (frames; 0: off): an alarm episode counts for an onset only if it began at most
+                        # this long before it (agent heads: 50; else one alarm over a whole track is a true episode)
 TARGET_CAUSES = ("approach, straight", "pedestrian ahead (no R1)", "approach, turning")
 BEAM_PER_ONSET = 3
 MIN_LABEL_FRAMES = 20
@@ -246,7 +249,8 @@ _G = {}
 def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra=None, inv=None, names_prim=None,
           truth=None, bk=False, ac=None):
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
-              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth, bk=bk, ac=ac)
+              bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth, bk=bk, ac=ac,
+              ahead=agent_head(head))
 
 
 def calibrate_horizon(agents):
@@ -458,6 +462,232 @@ def truth_quantities(path):
     return world_q(vid, T)[::5]
 
 
+# ---------------------------------------------------------------- other agents' heads (agent mode, 2026-12-06)
+# --pr_head "<class or group>:<label>" (e.g. Car:Brake, veh:Stop, Ped:Wait2X): one row per (agent of the class, frame);
+# its atoms = the scene atoms of the frame (as for the ego heads) + the agent's own states "self:" (GEO of its box, its
+# labels, their events) + its background knowledge "abk:" (--pr_abk; the ego's bk transferred to the agent: right of
+# way of its arm, distance / time to its stop line, time since it, required deceleration, headway / TTC to its lead
+# vehicle, conflicts near it; grounded by SUMO truth, tier C: map localisation of the agent assumed). Onsets: the label
+# starts (runs MIN_OFF apart) after the agent has been visible for AGENT_SEEN frames; events per agent track, false
+# alarms per agent-minute of visible time (frames without the agent count as active: no risk, alarms ignored).
+AGENT_SEEN = 10                  # frames the agent is visible before an onset (else not predictable: no onset)
+MIN_TRACK = 20                   # visible frames of a target agent at least
+ABK_STATE = ["abk:must_yield", "abk:has_priority", "abk:ped_priority", "abk:in_junction", "abk:lead_brakes"]
+ABK_QUANT = ["to_junction", "t_junction", "t_since_stopline", "d_since_stopline", "t_exit", "a_req_stop", "t_lead",
+             "lead_ttc", "d_veh_junction", "d_ped_cross", "d_ego", "t_ego"]
+LEAD_BRAKE_ACC = -1.0            # m/s^2: the lead vehicle decelerates (its brake light)
+
+
+def agent_head(head):
+    """"Car:Brake" -> ("Car", "Brake"): a class or a group and a label of the agent; None for an ego head (AV-...)."""
+    if not head or ":" not in head:
+        return None
+    sel, lab = head.split(":", 1)
+    if sel not in GROUP_OF and sel not in GROUPS:
+        raise ValueError(f"--pr_head {head}: {sel} is no agent class / group ({sorted(GROUP_OF)}, {sorted(GROUPS)})")
+    return sel, lab
+
+
+def head_group(ah):
+    return ah[0] if ah[0] in GROUPS else GROUP_OF[ah[0]]
+
+
+def is_target(r, ah):
+    return r.get("cls") == ah[0] or r["group"] == ah[0]
+
+
+def self_names(vocab, ah):
+    """The target agent's own atoms (the order of `unit_atoms`): its states, their events; the negated labels."""
+    voc = vocab.get(head_group(ah), [])
+    st = group_states(voc)
+    names = [f"self:{n}" for n in st] + [f"self:{n}@{rn}" for n in st for rn in RANGE_NAMES]
+    return names, [f"self:{n}" for n in st[len(GEO):]]
+
+
+def agent_onsets(lab, present, need=AGENT_SEEN):
+    """Onset frames of one agent's label: runs more than MIN_OFF apart, the agent visible in the `need` frames before."""
+    out, last = [], None
+    for f in np.nonzero(lab)[0]:
+        if (last is None or f - last > MIN_OFF) and f >= need and present[f - need:f].all():
+            out.append(int(f))
+        last = f
+    return out
+
+
+def agent_world(world, spec):
+    """{SUMO id: (T, len(ABK_STATE) + len(ABK_QUANT)) float32} of every agent but the ego (nan: n/a): the ego's bk
+    quantities (`bk_cols`, concept_loop.world_quantities) computed for the agent. Right of way of its arm: all-way
+    stop, or the side road of a priority junction -> must yield; the main road -> priority; the ego's signal holds for
+    agents on the ego's arm only (the other signals are not recorded)."""
+    T, ns = len(world), len(ABK_STATE)
+    qi = {q: ns + i for i, q in enumerate(ABK_QUANT)}
+    ctrl = (spec or {}).get("control")
+    main = set((spec or {}).get("main") or [])
+    out, arm, cross, prev_in = {}, {}, {}, {}
+    ego_arm = None
+    for t, fr in enumerate(world):
+        e = fr["veh"].get("ego")
+        if e is not None and e.get("road", "").endswith("2C"):
+            ego_arm = e["road"][:-2]
+        st = ((fr.get("tl") or {}).get("state") or "")[:1]
+        red, green = st in ("r", "R", "y", "Y"), st in ("g", "G")
+        cpeds = [(p["x"], p["y"]) for p in fr["ped"].values() if p.get("road", "").startswith(":") and "_c" in p["road"]]
+        vin = [(k, v["x"], v["y"]) for k, v in fr["veh"].items() if v.get("road", "").startswith(":C")]
+        lanes = defaultdict(list)
+        for k, v in fr["veh"].items():
+            if v.get("lane") is not None:
+                lanes[v["lane"]].append((v["lane_pos"], k, v))
+        esp = e["speed"] if e is not None else float("nan")
+        for kind in ("veh", "ped"):
+            for aid, a in fr[kind].items():
+                if aid == "ego":
+                    continue
+                row = out.get(aid)
+                if row is None:
+                    row = out[aid] = np.full((T, ns + len(ABK_QUANT)), np.nan, dtype=np.float32)
+                x = row[t]
+                sp = a["speed"]
+                road = a.get("road", "")
+                in_j = road.startswith(":C")
+                x[3] = float(in_j)
+                if e is not None:
+                    d_e = math.hypot(a["x"] - e["x"], a["y"] - e["y"])
+                    x[qi["d_ego"]], x[qi["t_ego"]] = d_e, d_e / max(esp, 0.5)
+                near_p = [math.hypot(px - a["x"], py - a["y"]) for px, py in cpeds]
+                if near_p:
+                    x[qi["d_ped_cross"]] = min(near_p)
+                x[2] = float(bool(near_p) and min(near_p) < 30)
+                near_v = [math.hypot(vx - a["x"], vy - a["y"]) for k, vx, vy in vin if k != aid]
+                if near_v:
+                    x[qi["d_veh_junction"]] = min(near_v)
+                if kind != "veh":
+                    continue
+                if road.endswith("2C"):
+                    arm[aid] = road[:-2]
+                    d_ = max(a["lane_len"] - a["lane_pos"], 0.0)
+                    x[qi["to_junction"]], x[qi["t_junction"]] = d_, d_ / max(sp, 0.5)
+                    x[qi["a_req_stop"]] = sp * sp / (2 * max(d_, 0.5))
+                if in_j and not prev_in.get(aid):
+                    cross[aid] = (t, 0.0)
+                if in_j and aid in cross:
+                    t0, d0 = cross[aid]
+                    cross[aid] = (t0, d0 + sp / FPS)
+                    x[qi["t_since_stopline"]], x[qi["d_since_stopline"]] = (t - t0) / FPS, d0 + sp / FPS
+                    if a.get("lane_len") is not None:
+                        x[qi["t_exit"]] = max(a["lane_len"] - a["lane_pos"], 0.0) / max(sp, 0.5)
+                prev_in[aid] = in_j
+                my = hp = 0.0
+                if (road.endswith("2C") or in_j) and aid in arm:
+                    same = arm[aid] == ego_arm
+                    my = float(ctrl == "allway_stop" or (ctrl == "priority" and arm[aid] not in main)
+                               or (ctrl == "traffic_light" and same and red))
+                    hp = float((ctrl == "priority" and arm[aid] in main) or (ctrl == "traffic_light" and same and green))
+                x[0], x[1] = my, hp
+                ahead = [(lp, k, o) for lp, k, o in lanes.get(a.get("lane"), []) if k != aid and 0 < lp - a["lane_pos"] <= 100]
+                x[4] = 0.0
+                if ahead:
+                    lp, _k, o = min(ahead, key=lambda z: z[0])
+                    gap = lp - a["lane_pos"]
+                    cl = sp - o["speed"]
+                    x[qi["t_lead"]] = gap / max(sp, 0.5)
+                    x[qi["lead_ttc"]] = min(gap / cl, 30.0) if cl > 0.1 else 30.0
+                    x[4] = float(o.get("acc", 0.0) < LEAD_BRAKE_ACC)
+    return out
+
+
+def agent_bk(vid, T):
+    """{SUMO id: (T, ...)} of `agent_world` of one video (cached; {} without a world file)."""
+    import pickle
+    from src.exp_roadpp import concept_loop
+    tr = _G["truth"]
+    cpath = Path(tr["cache_dir"]) / f"{vid}.abk.pkl"
+    if cpath.exists():
+        with open(cpath, "rb") as fh:
+            Q = pickle.load(fh)
+    else:
+        wpath = Path(tr["world_dir"]) / f"{vid}.json.gz"
+        if not wpath.exists():
+            return {}
+        import gzip
+        with gzip.open(wpath, "rt") as fh:
+            Q = agent_world(json.load(fh), concept_loop.map_spec(tr["dataset"], vid))
+        try:
+            with open(cpath, "wb") as fh:
+                pickle.dump(Q, fh)
+        except OSError:
+            pass
+    out = {}
+    for k, v in Q.items():
+        o = np.full((T, v.shape[1]), np.nan, dtype=np.float32)
+        o[:min(T, len(v))] = v[:T]
+        out[k] = o
+    return out
+
+
+def abk_names(cuts):
+    lad = [f"abk:{q}<{c:g}" for q in ABK_QUANT for c in cuts.get(q, [])]
+    return ABK_STATE + lad + [n.replace("<", ">=") for n in lad] + [f"{n}@{w}" for n in lad for w in BK_EVENTS]
+
+
+def abk_cuts(Qs, levels=BK_LEVELS):
+    """{quantity: cuts} at the quantile levels of the target agents' train frames (as `bk_cuts`)."""
+    out = {}
+    for j, q in enumerate(ABK_QUANT):
+        x = Qs[:, len(ABK_STATE) + j]
+        x = x[np.isfinite(x)]
+        out[q] = sorted({float(f"{v:.2g}") for v in np.quantile(x, levels)}) if len(np.unique(x)) >= 2 else []
+    return out
+
+
+def abk_cols(Q, T):
+    """(T, len(abk_names)) bool of one agent's `agent_world` rows Q (None: the agent has no world record)."""
+    cuts = _G["truth"]["abk_cuts"]
+    if Q is None:
+        Q = np.full((T, len(ABK_STATE) + len(ABK_QUANT)), np.nan, dtype=np.float32)
+    with np.errstate(invalid="ignore"):
+        stt = [Q[:, i] > 0.5 for i in range(len(ABK_STATE))]
+        lad, ge = [], []
+        for j, q in enumerate(ABK_QUANT):
+            v = Q[:, len(ABK_STATE) + j]
+            for c in cuts.get(q, []):
+                lad.append(v < c)
+                ge.append(np.isfinite(v) & (v >= c))
+    L = np.stack(lad, axis=1) if lad else np.zeros((T, 0), bool)
+    ridx = [RANGE_NAMES.index(w) for w in BK_EVENTS]
+    ev = in_ranges(run_ages(L)) if lad else np.zeros((T, 0, len(RANGES)), bool)
+    evs = [ev[:, i, r] for i in range(L.shape[1]) for r in ridx]
+    return np.stack(stt + lad + ge + evs, axis=1)
+
+
+def abk_quantities(path):
+    """Worker: the target agents' `agent_world` rows of one video (visible frames, every 5th; the cut pass)."""
+    vid = Path(path).name[:-len("_gt.json")]
+    data = json.loads(Path(path).read_text())["data"]
+    T, agents, _ego = parse_video(data, _G["labels"])
+    Q = agent_bk(vid, T)
+    parts = []
+    for uid, r in agents.items():
+        q = Q.get(uid[len(vid) + 1:])
+        if q is None or not is_target(r, _G["ahead"]):
+            continue
+        parts.append(q[~np.isnan(r["box"][:, 3])][::5])
+    return np.concatenate(parts) if parts else np.zeros((0, len(ABK_STATE) + len(ABK_QUANT)), np.float32)
+
+
+def unit_atoms(vid, T, agents, X, u, Qa=None):
+    """The atoms of one unit's frames: the scene atoms X; in agent mode then the target agent's own states and their
+    events, and its abk: atoms (--pr_abk)."""
+    if u["uid"] is None:
+        return X
+    r = agents[u["uid"]]
+    voc = _G["vocab"].get(r["group"], [])
+    s = agent_state(r, agent_quantities(r["box"]), voc, families(voc), T)
+    cols = [X, s, in_ranges(run_ages(s)).reshape(T, -1)]
+    if (_G.get("truth") or {}).get("abk_cuts") is not None:
+        cols.append(abk_cols((Qa or {}).get(u["uid"][len(vid) + 1:]), T))
+    return np.concatenate(cols, axis=1)
+
+
 def base_atoms(T, agents, ego, vid=None):
     """The positive atoms of one video: the primitives, the invented predicates (--pr_inv), the extra atoms, the
     truth concepts (--pr_truth, analysis)."""
@@ -615,11 +845,40 @@ def _video_rows(path):
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
     add_headway(vid, T, agents)
-    onsets = head_onsets(ego, _G["head"], T)
-    active = np.array([_G["head"] in ego[t] for t in range(T)])
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
-    t, o = rows_of(T, onsets, active, _G["neg_keep"], rng)
-    return vid, T, agents, ego, onsets, t, o
+    ah = _G.get("ahead")
+    if ah is None:                  # an ego head: one unit, the video
+        onsets = head_onsets(ego, _G["head"], T)
+        active = np.array([_G["head"] in ego[t] for t in range(T)])
+        t, o = rows_of(T, onsets, active, _G["neg_keep"], rng)
+        return vid, T, agents, ego, [{"key": vid, "uid": None, "onsets": onsets, "active": active, "t": t, "o": o,
+                                      "lo": 0, "hi": T}]
+    units = []                      # an agent head: one unit per target agent (its track)
+    for uid in sorted(agents):
+        r = agents[uid]
+        if not is_target(r, ah):
+            continue
+        present = ~np.isnan(r["box"][:, 3])
+        if present.sum() < MIN_TRACK:
+            continue
+        lab = r["lab"].get(ah[1], np.zeros(T, bool)) & present
+        onsets = agent_onsets(lab, present)
+        active = lab | ~present
+        t, o = rows_of(T, onsets, active, _G["neg_keep"], rng)
+        pf = np.nonzero(present)[0]
+        units.append({"key": uid, "uid": uid, "onsets": onsets, "active": active, "t": t, "o": o,
+                      "lo": int(pf[0]), "hi": int(pf[-1]) + 1})
+    return vid, T, agents, ego, units
+
+
+def _abk_of(vid, T):
+    return agent_bk(vid, T) if (_G.get("truth") or {}).get("abk_cuts") is not None else None
+
+
+def fmap(ex, fn, paths, chunksize=4):
+    """ex.map over videos of a worker returning a list of units, flattened."""
+    for lst in ex.map(fn, paths, chunksize=chunksize):
+        yield from lst
 
 
 def bound_cols(T, agents):
@@ -643,24 +902,57 @@ def bound_cols(T, agents):
 
 def process_bound(path):
     """The bound atoms of one video's rows (the same rows as `process`)."""
-    vid, T, agents, _ego, _onsets, t, _o = _video_rows(path)
+    vid, T, agents, _ego, units = _video_rows(path)
     X = bound_cols(T, agents)
-    return vid, X[t] if len(t) else np.zeros((0, X.shape[1]), bool)
+    parts = [X[u["t"]] for u in units if len(u["t"])]
+    return vid, np.concatenate(parts) if parts else np.zeros((0, X.shape[1]), bool)
 
 
 def process_full(path):
-    """Every frame of one video (the event-level evaluation): atoms (T, K0), bound atoms, onsets, head active."""
-    vid, T, agents, ego, onsets, _t, _o = _video_rows(path)
-    active = np.array([_G["head"] in ego[t] for t in range(T)])
-    return vid, base_atoms(T, agents, ego, vid), bound_cols(T, agents), onsets, active
+    """Every frame of each unit (the event-level evaluation): [(key, atoms (T', K0), bound atoms, onsets, active)];
+    the ego: one unit, the video; an agent head: one per target agent, its frames from its first to its last
+    appearance, key "<tube uid>|<first frame>" (onsets relative to it)."""
+    vid, T, agents, ego, units = _video_rows(path)
+    X, B = base_atoms(T, agents, ego, vid), bound_cols(T, agents)
+    Qa = _abk_of(vid, T)
+    out = []
+    for u in units:
+        if u["uid"] is None:
+            out.append((vid, X, B, u["onsets"], u["active"]))
+            continue
+        lo, hi = u["lo"], u["hi"]
+        out.append((f"{u['key']}|{lo}", unit_atoms(vid, T, agents, X, u, Qa)[lo:hi], B[lo:hi],
+                    [o - lo for o in u["onsets"]], u["active"][lo:hi]))
+    return out
+
+
+def split_key(key):
+    """A unit key of `process_full` -> (video or tube uid, first frame)."""
+    if "|" in key:
+        k, lo = key.rsplit("|", 1)
+        return k, int(lo)
+    return key, 0
+
+
+def process_units(path):
+    """The rows of each unit of one video: [(key, X rows, row frames, onset per row, onsets)]."""
+    vid, T, agents, ego, units = _video_rows(path)
+    X = base_atoms(T, agents, ego, vid)
+    Qa = _abk_of(vid, T)
+    K = len(_G["names"]) - sum(n.startswith("!") for n in _G["names"])
+    out = []
+    for u in units:
+        Xu = unit_atoms(vid, T, agents, X, u, Qa)
+        if Xu.shape[1] != K:
+            raise ValueError(f"{vid}: {Xu.shape[1]} atoms, vocabulary {K} positive")
+        out.append((u["key"], Xu[u["t"]] if len(u["t"]) else np.zeros((0, K), bool), u["t"], u["o"], u["onsets"]))
+    return out
 
 
 def process(path):
-    vid, T, agents, ego, onsets, t, o = _video_rows(path)
-    X = base_atoms(T, agents, ego, vid)
-    if X.shape[1] != len(_G["names"]) - sum(n.startswith("!") for n in _G["names"]):
-        raise ValueError(f"{vid}: {X.shape[1]} atoms, vocabulary {len(_G['names'])}")
-    return vid, X[t] if len(t) else np.zeros((0, X.shape[1]), bool), t, o, onsets
+    """The rows of one video of an ego head (concept_loop): (vid, X rows, row frames, onset per row, onsets)."""
+    (out,) = process_units(path)
+    return out
 
 
 # ---------------------------------------------------------------- bit sets and search (pure)
@@ -872,12 +1164,20 @@ def event_counts(f, onsets, active, gap, lead):
     f = f & ~active
     tp = fp = 0
     on = np.asarray(onsets, dtype=np.int64)
-    for a, b in episodes(f, gap):
-        if ((on >= a) & (on <= b + lead)).any():
+    eps = episodes(f, gap)
+    for a, b in eps:
+        m = (on >= a) & (on <= b + lead)
+        if MAX_EARLY:               # the episode began at most MAX_EARLY frames before the onset (no "always on")
+            m &= on - a <= MAX_EARLY
+        if m.any():
             tp += 1
         else:
             fp += 1
-    det = sum(bool(f[max(0, o - lead):o].any()) for o in onsets)
+    if MAX_EARLY:
+        det = sum(any(a < o and b >= o - lead and o - a <= MAX_EARLY and f[max(a, o - lead):min(b, o - 1) + 1].any()
+                      for a, b in eps) for o in onsets)
+    else:
+        det = sum(bool(f[max(0, o - lead):o].any()) for o in onsets)
     return tp, fp, det, len(onsets), int((~active).sum())
 
 
@@ -1101,10 +1401,20 @@ def main():
                         help="concept_loop spec.json: invented predicates (ORs of rules over the primitives) as atoms")
     parser.add_argument("--pr_extra", type=str, default="",
                         help="concept_lag spec.json: extra atoms (windowed scene / concept quantities; p4)")
+    parser.add_argument("--pr_abk", type=str, default="auto",
+                        help="agent heads (--pr_head Car:Brake): the ego's background knowledge transferred to the "
+                             "target agent as abk: atoms (right of way of its arm, distance / time to its stop line, "
+                             "required deceleration, headway / TTC to its lead, conflicts near it; SUMO truth, tier C); "
+                             "auto: on with bk:")
+    parser.add_argument("--pr_max_early", type=int, default=-1,
+                        help="frames an alarm episode may begin before the onset it detects (0: no limit; -1 auto: 50 "
+                             "for agent heads, where one alarm over a whole track would otherwise count, 0 for ego)")
     parser.add_argument("--pr_threads", type=int, default=8,
                         help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
+    global MAX_EARLY
+    MAX_EARLY = args.pr_max_early if args.pr_max_early >= 0 else (50 if agent_head(args.pr_head) else 0)
     if args.pr_window > 0:              # this process and the (forked or spawned) workers
         global WINDOW, NEG_AFTER
         os.environ["PR_WINDOW"] = str(args.pr_window)
@@ -1172,6 +1482,25 @@ def main():
         truth["bk_cuts"] = bk_cuts(Qs, concept_loop.QUANT)
         BKN = bk_names(truth["bk_cuts"])
         names = names[:len(names) - len(neg_of)] + BKN + names[len(names) - len(neg_of):]
+    ah = agent_head(args.pr_head)
+    abk_on = False
+    if ah is not None:          # agent mode: the target agent's own atoms, its abk: (after every scene atom)
+        sn, sneg = self_names(vocab, ah)
+        add = list(sn)
+        abk_on = truth is not None and (args.pr_abk == "True" or (args.pr_abk == "auto" and bk))
+        if abk_on:
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                     initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, [], (),
+                                               None, None, None, truth)) as ex:
+                Qa = np.concatenate(list(ex.map(abk_quantities, paths["train"][:300], chunksize=8)))
+            truth["abk_cuts"] = abk_cuts(Qa)
+            add += abk_names(truth["abk_cuts"])
+            print(f"[Prim] agent bk abk: on, {len(Qa)} target-agent frames for the cuts; "
+                  + ", ".join(f"{q} {len(c)}" for q, c in truth["abk_cuts"].items()), flush=True)
+        names = names[:len(names) - len(neg_of)] + add + ["!" + n for n in neg_of + sneg]
+        neg_of = neg_of + sneg
+        print(f"[Prim] agent head {args.pr_head}: target {ah[0]} (group {head_group(ah)}), label {ah[1]}; "
+              f"{len(sn)} self: atoms; abk {'on' if abk_on else 'off'} (--pr_abk {args.pr_abk})", flush=True)
     K0 = len(names) - len(neg_of)
     pos_of = {n: i for i, n in enumerate(names)}
     neg_src = np.array([pos_of[n] for n in neg_of], dtype=np.int64)
@@ -1182,7 +1511,7 @@ def main():
                                        names_prim, truth, bk, ac)) as ex:
         for s in ("train", "val", "test"):
             Xs, keys, rowinfo, n_on = [], [], [], 0
-            for vid, X, t, o, onsets in ex.map(process, paths[s], chunksize=4):
+            for vid, X, t, o, onsets in fmap(ex, process_units, paths[s]):
                 Xs.append(X)
                 keys += [(vid, int(x)) if x >= 0 else None for x in o]
                 rowinfo += [(vid, int(x)) for x in t]
@@ -1222,7 +1551,7 @@ def main():
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                                  initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
                                            extra, inv, names_prim, truth, bk, ac)) as ex:
-            for _vid, Xf, _Bf, onsets, active in ex.map(process_full, paths["val"], chunksize=4):
+            for _vid, Xf, _Bf, onsets, active in fmap(ex, process_full, paths["val"]):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src], np.ones((len(Xf), 1), bool)], axis=1)
                 a_, b_, c_ = rule_events(Xf, R[pre], onsets, active, args.pr_episode_gap, args.pr_event_lead)
                 vframes.append((Xf[:, :-1], onsets, active))
@@ -1674,7 +2003,8 @@ def main():
         onset_cases = []
         ext = {}                                 # model -> {video: {frame: score}} of the head (--pr_ext)
         if args.pr_ext:
-            ej = json.loads(Path(args.pr_ext).read_text())["heads"].get(f"av:{args.pr_head}", {})
+            ej = json.loads(Path(args.pr_ext).read_text())["heads"].get(
+                args.pr_head if ah is not None else f"av:{args.pr_head}", {})      # agent heads: {tube uid: ...}
             ext = {m: {v: dict((int(t), float(sc)) for t, sc in fr) for v, fr in per.items()} for m, per in ej.items()}
         ext_scores = {m: [] for m in ext}
         leads = [int(round(x * FPS)) for x in LEADS_S]
@@ -1716,10 +2046,13 @@ def main():
             hz[key]["risk"] += int((~active).sum())
             hz[key]["n"] += len(onsets)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
-            for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
+            for vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["test"]):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                 for m, per in ext.items():
-                    fr = per.get(vid, {})
+                    k_, lo_ = split_key(vid)
+                    fr = per.get(k_, {})
+                    if lo_:
+                        fr = {t_ - lo_: sc_ for t_, sc_ in fr.items()}
                     ext_scores[m].append((vid, len(Xf), fr, onsets, active))
                 for h in hyp_ok:
                     m = np.ones(len(Xf), bool)
@@ -1904,7 +2237,7 @@ def main():
                 return armed, X_.astype(np.float32), y_, u
             TX, TY = [], []
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
-                for _vid, Xf, Bf, onsets, active in ex.map(process_full, paths["train"], chunksize=4):
+                for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["train"]):
                     Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                     armed, X_, y_, _u = tm_feats(Xf, Bf, active, onsets)
                     TX.append(X_[armed]); TY.append(y_[armed])
@@ -1912,7 +2245,7 @@ def main():
                 tm = _HGB(max_iter=200, random_state=0).fit(TX, TY) if TY.any() and (~TY).any() else None
                 vals = []
                 if tm is not None:
-                    for _vid, Xf, Bf, onsets, active in ex.map(process_full, paths["val"], chunksize=4):
+                    for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["val"]):
                         Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                         armed, X_, _y, u = tm_feats(Xf, Bf, active, onsets)
                         p_ = np.zeros(len(Xf))
@@ -1944,7 +2277,7 @@ def main():
                     early_fixed = early = 0
                     tm_cases = {}
                     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
-                        for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
+                        for vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["test"]):
                             Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                             armed, X_, _y, u = tm_feats(Xf, Bf, active, onsets)
                             p_ = np.zeros(len(Xf))
@@ -2119,6 +2452,12 @@ def main():
     ref = {"sumo_ped_l0s": "0.55 (best hand-made iteration: onset)", "sumo_ped_l1": "0.59 (base / onset+geosize / bp onsets)"}
     md = [f"# Rules over primitive predicates {VERSION} ({args.exp}, head {args.pr_head})", "",
           f"Atoms: {len(names)} ({len(neg_of)} negations) from the primitives; label vocabulary {vocab}.", "",
+          (f"**Agent head** ({ah[0]}, label {ah[1]}): one row per (target agent, frame); scene atoms + the agent's own "
+           f"`self:` atoms" + (" + its background knowledge `abk:` (SUMO truth, tier C)" if abk_on else "")
+           + f"; onsets after >= {AGENT_SEEN} visible frames; events per agent track, FA/min per agent-minute of "
+           f"visible time." if ah is not None else "Ego head.")
+          + (f" An alarm episode counts for an onset only if it began at most {MAX_EARLY / FPS:g} s before it "
+             f"(--pr_max_early)." if MAX_EARLY else ""), "",
           (f"Extra atoms (p4, concept_lag {args.pr_extra}): {len(extra['atoms'])} windowed scene / concept quantities "
            f"(cl: box quantities, cn: concept-model counts / probabilities; rules of cn: atoms only dropped: {n_cn})."
            if extra else "Extra atoms: none."), "",
@@ -2377,7 +2716,8 @@ def main():
     tag_ = ("_truth" if truth and truth["cands"] else "") + ("_bk" if bk else "") + ("_inv" if inv else "") \
         + (f"_w{WINDOW}" if args.pr_window > 0 else "") \
         + ("_ac" if ac else "") \
-        + ("_cl" if extra else "")
+        + ("_cl" if extra else "") \
+        + (("_ag" + ("_abk" if abk_on else "")) if ah is not None else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     with open(out / "prim_rules.json", "w") as fh:

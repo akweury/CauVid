@@ -448,3 +448,11 @@ Summary: sumo_ped_l2/sync/<time>_lead_hw_all/summary.md (./sync_results.sh -e su
 bk:): rule lab + MLP, AtomFormer, alarm_eval export, prim_rules --pr_ext per ego head. L1 on gallus / felis, L2 on felis:
 LEVELS=l2 screen -dmS navbl bash -c "bash scripts/nav_baselines.sh 3; exec bash"
 Summary: sumo_ped_l2/sync/<time>_nav_baselines_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## agent_heads (2026-12-06): the ego's contributions carried over to the other agents' heads (prim_rules agent mode,
+--pr_head <class>:<label>): per head box (self: + scene) and abk (+ the agent's bk: right of way of its arm, distance /
+time to its stop line, required deceleration, headway / TTC to its lead, lead brakes; SUMO truth) with residual
+invention + timing corrector; baselines GBM / AtomFormer / rule-lab rules (alarm_eval --ae_export per tube uid) in the
+same per-track event evaluation. L2 on gallus (atoms in its local cache); PAR=6 prim runs at once:
+screen -dmS agents bash -c "bash scripts/agent_heads.sh 3; exec bash"
+Summary: sumo_ped_l2/sync/<time>_agent_heads_all/summary.md (./sync_results.sh -e sumo_ped_l2)
