@@ -331,14 +331,16 @@ def truth_cols(vid, T):
         return np.stack([(Q[:, j] < c) if op == "<" else (Q[:, j] > c) for _n, j, op, c in tr["cands"]], axis=1)
 
 
-BK = ["bk:must_yield", "bk:has_priority", "bk:ped_priority"]
+BK = ["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right"]
 
 
 def bk_cols(vid, T):
     """(T, len(BK)) bool background knowledge (--pr_bk; traffic law, defined by hand like the primitives, no head in
     it): must yield = all-way stop, or a priority junction from its side road, or red / amber; has priority = a
-    priority junction from its main road, or green; pedestrian priority = a pedestrian on a crossing within 30 m.
-    Grounded here by SUMO's map and world truth (tier C: the knowledge's inputs, assumed observed)."""
+    priority junction from its main road, or green; pedestrian priority = a pedestrian on a crossing within 30 m;
+    the route (navigation, 2026-12-06): the ego turns at the coming junction (> 30 deg), left (> 45), right (< -45),
+    before and in the junction. Grounded here by SUMO's map, route and world truth (tier C: the knowledge's inputs,
+    assumed observed)."""
     if not _G.get("bk"):
         return np.zeros((T, 0), bool)
     from src.exp_roadpp import concept_loop
@@ -351,7 +353,9 @@ def bk_cols(vid, T):
         must = allway | (prio & side) | red
         has = (prio & main) | green
         ped = q("pcross_d") < 30
-    return np.stack([must, has, ped], axis=1)
+        tn = q("ego_turn_next") > 0.5
+        tl_, tr_ = q("ego_turn_deg") > 45, q("ego_turn_deg") < -45
+    return np.stack([must, has, ped, tn, tl_, tr_], axis=1)
 
 
 def truth_quantities(path):
@@ -975,7 +979,7 @@ def main():
                         help="upper-bound analysis: SUMO world quantities of the ego x deciles as atoms (wq:, tier C)")
     parser.add_argument("--pr_bk", type=str, default="False",
                         help="background knowledge atoms bk: (traffic law: must yield / has priority / pedestrian "
-                             "priority), grounded by SUMO truth")
+                             "priority; the route: turn next / left / right), grounded by SUMO truth")
     parser.add_argument("--pr_keep_event", type=str, default="False",
                         help="keep rules by their val EVENT precision (alarm episodes, as the final evaluation) instead "
                              "of the frame precision: a rule for a situation fires on more frames than the 5 before an "

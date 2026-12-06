@@ -408,3 +408,8 @@ Summary: sumo_ped_l2/sync/<time>_l2_all/summary.md (./sync_results.sh -e sumo_pe
 ## l2_turn (2026-12-06): L2 turn intent (q4: ego_turn_deg / ego_turn_next / ped_exit_cross_n) truth + hypotheses h5
 screen -dmS l2turn bash -c "bash scripts/l2_turn.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_l2_turn/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## l2_bk (2026-12-06): L2 with the route (bk:turn_next/left/right) + right of way as background knowledge
+bk / full (bk + perception + agent concepts) at W 5 / 20, truth + h5 (exit crossing fixed, q5). felis:
+screen -dmS l2bk bash -c "bash scripts/l2_bk.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_l2_bk/summary.md (./sync_results.sh -e sumo_ped_l2)
