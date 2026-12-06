@@ -331,7 +331,10 @@ def truth_cols(vid, T):
         return np.stack([(Q[:, j] < c) if op == "<" else (Q[:, j] > c) for _n, j, op, c in tr["cands"]], axis=1)
 
 
-BK = ["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right"]
+BK_DIST = (10, 20, 30, 40, 60)          # m to the stop line on the route (navigation)
+BK_TIME = (1, 2, 3, 4, 6)               # s = that distance / the ego's speed (odometry)
+BK = (["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right",
+       "bk:in_junction"] + [f"bk:dist_junction<{d}" for d in BK_DIST] + [f"bk:t_junction<{t}" for t in BK_TIME])
 
 
 def bk_cols(vid, T):
@@ -339,7 +342,8 @@ def bk_cols(vid, T):
     it): must yield = all-way stop, or a priority junction from its side road, or red / amber; has priority = a
     priority junction from its main road, or green; pedestrian priority = a pedestrian on a crossing within 30 m;
     the route (navigation, 2026-12-06): the ego turns at the coming junction (> 30 deg), left (> 45), right (< -45),
-    before and in the junction. Grounded here by SUMO's map, route and world truth (tier C: the knowledge's inputs,
+    before and in the junction; the ego in the junction; the distance to the stop line on the route (navigation) on
+    the ladder BK_DIST and the time to it at the current speed (odometry) on BK_TIME. Grounded here by SUMO's map, route and world truth (tier C: the knowledge's inputs,
     assumed observed)."""
     if not _G.get("bk"):
         return np.zeros((T, 0), bool)
@@ -355,7 +359,10 @@ def bk_cols(vid, T):
         ped = q("pcross_d") < 30
         tn = q("ego_turn_next") > 0.5
         tl_, tr_ = q("ego_turn_deg") > 45, q("ego_turn_deg") < -45
-    return np.stack([must, has, ped, tn, tl_, tr_], axis=1)
+        inj = q("in_junction") > 0.5
+        dj = [q("to_junction") < d for d in BK_DIST]
+        tj = [q("t_junction") < t for t in BK_TIME]
+    return np.stack([must, has, ped, tn, tl_, tr_, inj] + dj + tj, axis=1)
 
 
 def truth_quantities(path):

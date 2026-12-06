@@ -421,3 +421,7 @@ Results: sumo_ped_l2/sync/<time>_fail_viz/ (./sync_results.sh -e sumo_ped_l2)
 ## timing (2026-12-06): rules say that, a model says when (prim_rules --pr_timing True), L1 / L2 base and full
 screen -dmS timing bash -c "bash scripts/timing.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_timing_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## bk_nav (2026-12-06): navigation (route + distance / time to the stop line) as bk:, L1 / L2 bk and full, + timing
+screen -dmS bknav bash -c "bash scripts/bk_nav.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_bk_nav_all/summary.md (./sync_results.sh -e sumo_ped_l2)
