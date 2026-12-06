@@ -1247,6 +1247,7 @@ def rule_events(Xf, R, onsets, active, gap, lead, batch=4000):
 # ---------------------------------------------------------------- timing rules (p6b, 2026-12-06)
 TM_LAST = (0, 5, 10, 20, 40)        # frames since R last alarmed
 TM_FIRST = (5, 10, 20, 40)          # frames the corrector has been armed
+TM_LAMBDAS = (0.05, 0.1, 0.2, 0.4, 0.8)   # false alarms weighed against onsets in the greedy selection
 
 
 def tm_names(names, tm_cols, n_rules):
@@ -1301,9 +1302,10 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
     cands = search(bt, args)
     L = args.pr_max_len
     R = pad(cands, L, Kt)
-    pc, nc, _cov = bt.stats(R)
+    pc, nc, cov_ = bt.stats(R)
     lb = wilson(pc, pc + nc)
-    top = np.argsort(-lb)[:args.pr_tm_cands]
+    # candidates spread over the train onsets (each covered by a few; else the narrow, precise rules fill the list)
+    top = np.array(spread_beam(np.argsort(-lb), cov_, args.pr_tm_cands, per_onset=5), dtype=np.int64)
     R, cands = R[top], [cands[i] for i in top]
     if (Kt - 1,) not in cands:             # R's own alarm now ("tm:R_now") is always a candidate
         cands.append((Kt - 1,))
@@ -1337,28 +1339,37 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
     r_now = len(cands) - 1 if cands[-1] == (Kt - 1,) else -1
     pool = [i for i, a in enumerate(single) if i != r_now and a[2] >= args.pr_min_val_onsets
             and a[0] / max(a[0] + a[1], 1) >= 0.3]
-    chosen, cur = [], [np.zeros(len(v[1]), bool) for v in va]
-    best_acc = [0, 0, 0, 0, 0]
-    while len(chosen) < args.pr_tm_max and pool:
-        best = None
-        for i in pool:
-            acc = total([c | f for c, f in zip(cur, fires[i])])
-            fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
-            gain, cost = acc[2] - best_acc[2], acc[1] - best_acc[1]
-            if fa > faR or gain <= 0:
-                continue
-            score = gain / (max(cost, 0) + 1)
-            if best is None or (score, gain) > (best[2], best[1][2] - best_acc[2]):
-                best = (i, acc, score)
-        if best is None:
-            break
-        chosen.append(best[0])
-        pool.remove(best[0])
-        best_acc = best[1]
-        cur = [c | f for c, f in zip(cur, fires[best[0]])]
+
+    def greedy(lam):
+        """Add the rule with the most onsets gained - lam x false alarms added, within FA/min <= R's."""
+        chosen, cur, acc0 = [], [np.zeros(len(v[1]), bool) for v in va], [0, 0, 0, 0, 0]
+        left = list(pool)
+        while len(chosen) < args.pr_tm_max and left:
+            best = None
+            for i in left:
+                acc = total([c | f for c, f in zip(cur, fires[i])])
+                fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
+                gain, cost = acc[2] - acc0[2], acc[1] - acc0[1]
+                if fa > faR or gain <= 0 or gain - lam * cost <= 0:
+                    continue
+                if best is None or (gain - lam * cost, gain) > (best[2], best[1][2] - acc0[2]):
+                    best = (i, acc, gain - lam * cost)
+            if best is None:
+                break
+            chosen.append(best[0])
+            left.remove(best[0])
+            acc0 = best[1]
+            cur = [c | f for c, f in zip(cur, fires[best[0]])]
+        return chosen, acc0
+    runs = {lam: greedy(lam) for lam in TM_LAMBDAS}
+    lam_best = max(runs, key=lambda l_: (runs[l_][1][2], -runs[l_][1][1]))
+    chosen, best_acc = runs[lam_best]
+    print("[Prim] timing rules, val onsets per lambda: " + ", ".join(
+        f"{l_:g}: {runs[l_][1][2]} ({len(runs[l_][0])} rules)" for l_ in TM_LAMBDAS) + f"; R {accR[2]}", flush=True)
     del va, fires
     res = {"train_frames": int(len(Xtr)), "candidates": int(len(pc)), "val": {"R_det": accR[2], "R_fa": faR,
-           "det": best_acc[2], "onsets": accR[3]}}
+           "det": best_acc[2], "onsets": accR[3], "lambda": lam_best,
+           "per_lambda": {str(l_): [runs[l_][1][2], len(runs[l_][0])] for l_ in TM_LAMBDAS}}}
     text = lambda r: " & ".join(tnames[a] for a in r)
     res["rules"] = [{"rule": text(cands[i]), "val_det": single[i][2],
                      "val_event_precision": single[i][0] / max(single[i][0] + single[i][1], 1)} for i in chosen]
