@@ -8,6 +8,9 @@
 #   5 prim_rules bk + perception (W 5, the reference; its missed train onsets) -> agent_concepts -> prim_rules
 #     full = bk + perception + agent concepts at W = 5 and 20
 #   6 fail_viz (failure cases as images + videos)
+#   7 every other ego head (AV labels with >= 50 train onsets): base / bk / AV-Brake predicates (xfer) / its own
+#     perception predicates + agent concepts (own, W 5 and 20); same code and settings (generality)
+#   GPU track in the background from step 2: rule lab rules + OnsetMLP, AtomFormer on EVERY head (ego and agents)
 # Steps whose result exists are skipped (rerun after a failure). Run from the repo root (felis):
 #   screen -dmS pedl2 bash -c "bash scripts/ped_l2.sh [GPU] [VEHICLE_RATE] [PERSON_RATE]; exec bash"
 # Logs: logs/l2_<step>.log; summary: sumo_ped_l2/sync/<time>_l2_all/summary.md (sync_results.sh -e sumo_ped_l2).
@@ -46,6 +49,16 @@ grep -E "^\[SUMO\].*(targets|stop|simulations)|R1|R3" logs/l2_gen.log 2>/dev/nul
 # 2 atoms + split
 [ -e "$ROOT/step_dataset_output/atoms/split.json" ] && echo "[l2] dataset: exists" || {
   run dataset "$GPU" -- $COMMON --dataset_only True || exit 1; }
+# GPU track in the background: the baselines on EVERY head (ego and agents) - rule lab (rules, relaxed+exh_nn) with
+# the OnsetMLP as the reference, then the AtomFormer (factor attention); test AP per head
+gpu_track() {
+  run lab_prepare "$GPU" --rule_lab -- $COMMON --lab_prepare_only True --lab_mlp True --lab_eval_split valtest || return
+  run lab_rules "$GPU" --rule_lab -- $COMMON --lab_mlp True --lab_fast True --lab_variants relaxed+exh_nn \
+      --lab_check True --lab_tag l2all
+  run lab_former "$GPU" --rule_lab -- $COMMON --lab_mlp_only True --lab_former factor
+}
+gpu_track &
+GPU_PID=$!
 # 3 causes
 run brake_causes none --brake_causes -- --exp $NAME --machine dgx-jing
 sed -n '/^| category/,/^$/p' logs/l2_brake_causes.log
@@ -72,6 +85,34 @@ wait
 run fail_viz none --fail_viz -- --exp $NAME --machine dgx-jing --fv_workers 12 --fv_spec "$INV" --fv_num 2 \
     --fv_video True
 
+# 7 every other ego head (AV labels with >= 50 train onsets; HEADS overrides), unchanged code and settings:
+#   base (primitives) and bk (+ right of way) at W 5; own = the whole pipeline run for that head: its own perception
+#   predicates (concept_loop --cp_head) and agent concepts (agent_concepts --ac_head, relevance on its own residual)
+#   at W 5 and 20; xfer = the AV-Brake predicates (do they transfer?)
+HEADS=${HEADS:-$(python3 scripts/count_heads.py "$DATA" "$ROOT" 50)}
+echo "[l2] other heads: ${HEADS:-none}"
+for H in $HEADS; do
+  h=$(echo "$H" | tr -c 'A-Za-z0-9\n' '_')
+  prim "head_${h}_base" --pr_head "$H" &
+  sleep 2; prim "head_${h}_bk" --pr_head "$H" --pr_bk True &
+  sleep 2; prim "head_${h}_xfer" --pr_head "$H" --pr_bk True ${INV:+--pr_inv "$INV"} ${AC:+--pr_agent_concepts "$AC"} &
+  sleep 2; run "head_${h}_cp" none --concept_loop -- --exp $NAME --machine dgx-jing --cp_workers 12 --cp_head "$H" \
+      --cp_force_top 3 --cp_exclude "$EXCL" &
+  wait
+  INVH=$(spec_of "head_${h}_cp")
+  prim "head_${h}_ref" --pr_head "$H" --pr_bk True ${INVH:+--pr_inv "$INVH"}
+  PJH=$(md_of "head_${h}_ref" "prim_rules[a-z0-9_]*"); PJH=${PJH%.md}.json
+  run "head_${h}_ac" none --agent_concepts -- --exp $NAME --machine dgx-jing --ac_workers 16 --ac_head "$H" \
+      --ac_missed "$PJH"
+  ACH=$(spec_of "head_${h}_ac")
+  prim "head_${h}_own" --pr_head "$H" --pr_bk True ${INVH:+--pr_inv "$INVH"} ${ACH:+--pr_agent_concepts "$ACH"} &
+  sleep 2; prim "head_${h}_own_w20" --pr_head "$H" --pr_window 20 --pr_bk True ${INVH:+--pr_inv "$INVH"} \
+      ${ACH:+--pr_agent_concepts "$ACH"} &
+  wait
+done
+echo "[l2] waiting for the GPU baselines ($(date '+%F %T'))"
+wait $GPU_PID
+
 # summary
 OUT=$ROOT/sync/$(date '+%Y%m%d-%H%M%S')_l2_all
 mkdir -p "$OUT"
@@ -93,6 +134,27 @@ mkdir -p "$OUT"
       echo "missing (logs/l2_${step}.log)"; tail -n 12 "logs/l2_${step}.log"
     fi
   done
+  echo; echo "## Other ego heads (unchanged code and settings)"; echo
+  echo "| head | variant | rules R | event P | event R | FA/min | GBM at R's FA/min (P / R / FA) |"
+  echo "|---|---|---|---|---|---|---|"
+  for H in $HEADS; do
+    h=$(echo "$H" | tr -c 'A-Za-z0-9\n' '_')
+    for v in base bk xfer own own_w20; do
+      p=$(md_of "head_${h}_${v}" "prim_rules[a-z0-9_]*")
+      [ -n "$p" ] && [ -f "$p" ] || { echo "| $H | $v | missing | | | | |"; continue; }
+      cp "$p" "$OUT/head_${h}_${v}.md"
+      r=$(grep -E "^\| R: " "$p" | awk -F'|' '{print $3"|"$7"|"$8"|"$9}')
+      g=$(grep -E "^\| gradient-boosted model at FA/min <= R" "$p" | awk -F'|' '{print $7" /"$8" /"$9}')
+      echo "| $H | $v | $r | $g |"
+    done
+  done
+  echo; echo "## Baselines on every head (rule lab: rules vs OnsetMLP; AtomFormer), test AP"; echo
+  for step in lab_rules lab_former; do
+    echo "### $step"; echo '```'
+    sed -n '/accuracy vs size\|per action\|per head AP/,$p' "logs/l2_${step}.log" 2>/dev/null | head -120
+    grep -E "macro AP|--lab_mlp_only" "logs/l2_${step}.log" 2>/dev/null | tail -3
+    echo '```'
+  done
   for step in approach_profile concept_loop agent_concepts fail_viz; do
     p=$(md_of $step "$step")
     echo; echo "## $step"; echo
@@ -101,7 +163,7 @@ mkdir -p "$OUT"
   done
 } > "$OUT/summary.md"
 echo "=================== L2 summary ==================="
-grep -E "^## |^\| (A|R): |^\| gradient-boosted model at FA/min <= R|^\| (approach, straight|approach, turning|pedestrian ahead \(no R1\)|in junction, turning|red / amber light|R1 pedestrian \(injected\)|R3 lead brakes \(injected\)) \| [0-9]+ \| [0-9.]+ \|" "$OUT/summary.md" | head -120
+grep -E "^## |^\| AV-|^\| (A|R): |^\| gradient-boosted model at FA/min <= R|^\| (approach, straight|approach, turning|pedestrian ahead \(no R1\)|in junction, turning|red / amber light|R1 pedestrian \(injected\)|R3 lead brakes \(injected\)) \| [0-9]+ \| [0-9.]+ \|" "$OUT/summary.md" | head -120
 echo "L1 for comparison (W 5): base R event P 0.82 R 0.65 FA 0.48 | GBM 0.86 / 0.72 / 0.38; approach straight 0.21"
 echo "L1 full W 20: R 0.80 / 0.71 / 1.04 at 2 s; approach straight 0.43, pedestrian ahead 0.74, turning 0.59"
 echo "[l2] all done ($(date '+%F %T')); summary: $OUT/summary.md"
