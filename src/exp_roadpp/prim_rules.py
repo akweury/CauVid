@@ -841,27 +841,44 @@ def extra_cols(T, agents):
     return concept_lag.extra_atoms(concept_lag.scene_scalars(T, agents, m["models"], m["thr"]), sp["atoms"])
 
 
+def label_names(labels, kind):
+    """id -> name of one label kind ("agent", "action", "loc", "av_action"), None for a label outside the training set:
+    ROAD++ ids index all_<kind>_labels and only the names in <kind>_labels are used (the ROAD loader's filter); SUMO's
+    label.json has only <kind>_labels."""
+    keep = labels[f"{kind}_labels"]
+    full = labels.get(f"all_{kind}_labels")
+    if not full:
+        return list(keep)
+    ks = set(keep)
+    return [n if n in ks else None for n in full]
+
+
 def parse_video(data, labels):
     """(T, {uid: {"group", "box" (T, 4), "lab": {label: (T,) bool}}}, ego labels per frame [set])."""
     T = int(data.get("numf") or max(int(f) for f in data["frames"]))
     agents, ego = {}, [set() for _ in range(T)]
+    AG, AC, LO, AV = (label_names(labels, k) for k in ("agent", "action", "loc", "av_action"))
     for f, fr in data["frames"].items():
         k = int(f) - 1
         if not 0 <= k < T:
             continue
         for i in fr.get("av_action_ids") or []:
-            ego[k].add(labels["av_action_labels"][i])
-        for a in fr["annos"].values():
-            cls_ = labels["agent_labels"][a["agent_ids"][0]]
+            if i < len(AV) and AV[i] is not None:
+                ego[k].add(AV[i])
+        for a in (fr.get("annos") or {}).values():         # ROAD++: frames without annotation have none
+            ids = a.get("agent_ids") or []
+            cls_ = AG[ids[0]] if ids and ids[0] < len(AG) else None
             g = GROUP_OF.get(cls_)
-            if g is None:
+            if g is None or "tube_uid" not in a:
                 continue
             rec = agents.get(a["tube_uid"])
             if rec is None:
                 rec = agents[a["tube_uid"]] = {"group": g, "cls": cls_, "box": np.full((T, 4), np.nan), "lab": {}}
             rec["box"][k] = a["box"]
-            for n in [labels["action_labels"][i] for i in a["action_ids"]] + \
-                     [labels["loc_labels"][i] for i in a["loc_ids"]]:
+            for n in [AC[i] for i in a.get("action_ids") or [] if i < len(AC)] + \
+                     [LO[i] for i in a.get("loc_ids") or [] if i < len(LO)]:
+                if n is None:
+                    continue
                 if n not in rec["lab"]:
                     rec["lab"][n] = np.zeros(T, dtype=bool)
                 rec["lab"][n][k] = True
