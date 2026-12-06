@@ -481,3 +481,8 @@ Results: sumo_ped_l2/sync/<time>_fail_viz/ (./sync_results.sh -e sumo_ped_l2)
 -> ego AV-Brake with --pr_cascade (predicted agent label p:Brake in the language); vs the ego without it; W 5 / 20:
 screen -dmS cascade bash -c "bash scripts/cascade_rules.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_cascade_rules_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## fail_lead (2026-12-06): --pr_min_lead 5 (an alarm must come >= 0.5 s before the onset) + per missed onset the
+candidate rules that held and why they were dropped; then fail_viz (failures of R + timing, candidates per case):
+screen -dmS faillead bash -c "bash scripts/fail_lead.sh; exec bash"
+Results: sumo_ped_l2/sync/<time>_prim_rules_bk_ml5/, <time>_fail_viz/ (./sync_results.sh -e sumo_ped_l2)

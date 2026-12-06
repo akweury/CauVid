@@ -371,6 +371,7 @@ def main():
             br_ = c["series"]["brake"]
             c["series"]["gbm_alarm"] = [int(x >= c["gbm_thr"] and not br_[i]) for i, x in enumerate(c["series"]["gbm"])] \
                 + [0] * (len(c["series"]["t"]) - len(c["series"]["gbm"]))     # no alarm while the head is active (as R)
+            c["cands"], c["n_cands"] = p_.get("cands"), p_.get("n_cands")
             c["rules_fired"] = []
             for k, rf in enumerate(p_.get("rules_fired") or []):
                 names_ = []
@@ -433,7 +434,14 @@ def main():
         st = Path(p).with_suffix("").name
         md += [f"### {c['cause']} | {c['control']}, {c['road']} road, route {c.get('route', '-')} | {c['group']} | "
                f"{c['vid']} f{c['onset'] + 1}",
-               "", f"![](cases/{Path(p).name})", "",
+               "", f"![](cases/{Path(p).name})", ""]
+        if c.get("cands") is not None:
+            md += [f"Candidate rules holding in the 2 s before the onset: {c.get('n_cands', 0)}"
+                   + (" (the best by val precision):" if c["cands"] else " - none."), ""]
+            md += [f"- `{x['rule']}`: val P {x['val_precision']:.2f}, {x['val_onsets']} val onsets, LB "
+                   f"{x['val_lb']:.2f} - {x['why']}" for x in c["cands"]]
+            md.append("")
+        md += [
                f"Full size: `cases/{st}/key_*.png`" + (f"; video (5 fps, 4 s before .. 1.5 s after): "
                                                       f"`cases/{st}/clip.mp4`" if args.fv_video == "True" else ""), ""]
     (out / "fail_viz.md").write_text("\n".join(md) + "\n")

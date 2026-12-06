@@ -100,6 +100,8 @@ WINDOW = int(os.environ.get("PR_WINDOW", 5))          # --pr_window (frames pred
 NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW), 2      # spawned workers see it too)
 LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
 BUDGETS = (0.25, 0.5, 1.0, 1.5)                       # false alarms per minute of the fixed-budget comparison
+MIN_LEAD = 0            # --pr_min_lead (frames): an alarm detects an onset only if it comes at least this early (the
+                        # last MIN_LEAD frames before an onset are ignored: neither a detection nor a false alarm)
 MAX_EARLY = 0           # --pr_max_early (frames; 0: off): an alarm episode counts for an onset only if it began at most
                         # this long before it (agent heads: 50; else one alarm over a whole track is a true episode)
 TARGET_CAUSES = ("approach, straight", "pedestrian ahead (no R1)", "approach, turning")
@@ -1266,6 +1268,10 @@ def event_counts(f, onsets, active, gap, lead):
     (head not active) is true if an onset lies in [start, end + lead]; an onset is detected if an alarm lies in
     [onset - lead, onset - 1] (the same 2 s on both sides)."""
     f = f & ~active
+    if MIN_LEAD:                    # alarms in the last MIN_LEAD frames before an onset: no warning, ignored
+        f = f.copy()
+        for o in onsets:
+            f[max(0, o - MIN_LEAD):o] = False
     tp = fp = 0
     on = np.asarray(onsets, dtype=np.int64)
     eps = episodes(f, gap)
@@ -1281,7 +1287,7 @@ def event_counts(f, onsets, active, gap, lead):
         det = sum(any(a < o and b >= o - lead and o - a <= MAX_EARLY and f[max(a, o - lead):min(b, o - 1) + 1].any()
                       for a, b in eps) for o in onsets)
     else:
-        det = sum(bool(f[max(0, o - lead):o].any()) for o in onsets)
+        det = sum(bool(f[max(0, o - lead):max(0, o - MIN_LEAD)].any()) for o in onsets)
     return tp, fp, det, len(onsets), int((~active).sum())
 
 
@@ -1302,6 +1308,8 @@ def rule_events(Xf, R, onsets, active, gap, lead, batch=4000):
         for j in range(1, Rb.shape[1]):
             f &= Xf[:, Rb[:, j]]
         f &= ~active[:, None]
+        for o in on if MIN_LEAD else ():
+            f[max(0, o - MIN_LEAD):o] = False
         cs = np.cumsum(np.r_[np.zeros((1, f.shape[1]), np.int64), f.astype(np.int64)], axis=0)
         dil = (cs[1:] - cs[np.maximum(np.arange(T) + 1 - gap, 0)]) > 0       # an alarm in [t - gap + 1, t]
         starts = dil & ~np.r_[np.zeros((1, f.shape[1]), bool), dil[:-1]]
@@ -1313,7 +1321,7 @@ def rule_events(Xf, R, onsets, active, gap, lead, batch=4000):
         tp[b:b + batch] += n_true
         fp[b:b + batch] += n_runs - n_true
         for o in on:
-            det[b:b + batch] += f[max(0, o - lead):o].any(0)
+            det[b:b + batch] += f[max(0, o - lead):max(0, o - MIN_LEAD)].any(0)
     return tp, fp, det
 
 
@@ -1411,7 +1419,7 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
         useful = np.zeros(T, bool)                     # an onset in (t, t + lead]: R's alarm at t detects it
         for o in sorted(onsets, reverse=True):
             on_of[max(0, o - WINDOW):o] = o
-            useful[max(0, o - Lw):o] = True
+            useful[max(0, o - Lw):max(0, o - MIN_LEAD)] = True
         ia = np.nonzero(armed)[0]
         Xs.append(Xb)
         ks += [(vid, int(on_of[t])) if y_[t] and on_of[t] >= 0 else None for t in ia]
@@ -1531,7 +1539,7 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
             per_rule[k] += event_counts(f_, onsets, active, args.pr_episode_gap, Lw)[:2]
         for o in onsets:
             cz = cause((vid, o))
-            dU, dT = bool(u[max(0, o - Lw):o].any()), bool(g[max(0, o - Lw):o].any())
+            dU, dT = bool(u[max(0, o - Lw):max(0, o - MIN_LEAD)].any()), bool(g[max(0, o - Lw):max(0, o - MIN_LEAD)].any())
             czN[cz] += 1
             czU[cz] += dU
             czT[cz] += dT
@@ -1756,6 +1764,9 @@ def main():
                              "target agent as abk: atoms (right of way of its arm, distance / time to its stop line, "
                              "required deceleration, headway / TTC to its lead, conflicts near it; SUMO truth, tier C); "
                              "auto: on with bk:")
+    parser.add_argument("--pr_min_lead", type=int, default=0,
+                        help="frames an alarm must come before the onset to detect it (e.g. 5: >= 0.5 s warning; the "
+                             "last frames before an onset count neither as a detection nor as a false alarm)")
     parser.add_argument("--pr_max_early", type=int, default=-1,
                         help="frames an alarm episode may begin before the onset it detects (0: no limit; -1 auto: 50 "
                              "for agent heads, where one alarm over a whole track would otherwise count, 0 for ego)")
@@ -1767,7 +1778,8 @@ def main():
                         help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
-    global MAX_EARLY
+    global MAX_EARLY, MIN_LEAD
+    MIN_LEAD = max(args.pr_min_lead, 0)
     MAX_EARLY = args.pr_max_early if args.pr_max_early >= 0 else (50 if agent_head(args.pr_head) else 0)
     if args.pr_window > 0:              # this process and the (forked or spawned) workers
         global WINDOW, NEG_AFTER
@@ -1902,6 +1914,7 @@ def main():
     print(f"[Prim] {len(rules)} candidates ({n_cn} of concept-model atoms only dropped); search {t_se:.0f} s")
     L, K = args.pr_max_len, len(names)
     R = pad(rules, L, K)
+    Rcand = R                               # every candidate (the missed-onset diagnosis: which ones held, why dropped)
     vb = bits["val"]
     vpc, vnc, vcov = vb.stats(R)
     vprec = vpc / np.maximum(vpc + w * vnc, 1e-9)
@@ -2399,7 +2412,7 @@ def main():
                 b_["acc"][k] = [x + y for x, y in zip(b_["acc"][k], c_)]
                 ua = u & ~active
                 for o in onsets:
-                    if ua[max(0, o - args.pr_event_lead):o].any():
+                    if ua[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any():
                         b_["cz"][k][cause((vid, o))] += 1
             if key == "R":
                 for o in onsets:
@@ -2413,6 +2426,31 @@ def main():
             hz[key]["warn"] += [(cause((vid, o)), w_) for o, w_ in zip(onsets, wn_)]
             hz[key]["risk"] += int((~active).sum())
             hz[key]["n"] += len(onsets)
+        kept_set = set(int(i) for i in kept)
+        okc = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & (vlb >= args.pr_min_lb)
+
+        def missed_candidates(Xf, active, o, args, top=8):
+            """The candidate rules (beam search) holding in the 2 s before a missed onset: the best by val precision,
+            with why each was not kept (val precision / val onsets / Wilson bound below the bars, or a near copy)."""
+            lo_w, hi_w = max(0, o - args.pr_event_lead), max(0, o - MIN_LEAD)
+            rows = np.arange(lo_w, hi_w)
+            rows = rows[~active[rows]] if len(rows) else rows
+            if not len(rows):
+                return {"n_cands": 0, "cands": []}
+            Xw = np.concatenate([Xf[rows], np.ones((len(rows), 1), bool)], axis=1)
+            F = Xw[:, Rcand[:, 0]].copy()
+            for j in range(1, Rcand.shape[1]):
+                F &= Xw[:, Rcand[:, j]]
+            idx = np.nonzero(F.any(axis=0))[0]
+            out = []
+            for i in idx[np.argsort(-vprec[idx])][:top]:
+                why = ("kept (p1), not in R's alarm" if int(i) in kept_set else "near copy of a kept rule" if okc[i] else
+                       "val precision < %g" % args.pr_min_prec if vprec[i] < args.pr_min_prec else
+                       "val onsets < %d" % args.pr_min_val_onsets if von[i] < args.pr_min_val_onsets else
+                       "Wilson bound < %g" % args.pr_min_lb)
+                out.append({"rule": text(rules[i]), "val_precision": round(float(vprec[i]), 3),
+                            "val_onsets": int(von[i]), "val_lb": round(float(vlb[i]), 3), "why": why})
+            return {"n_cands": int(len(idx)), "cands": out}
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["test"]):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
@@ -2431,7 +2469,7 @@ def main():
                         m, onsets, active, args.pr_episode_gap, args.pr_event_lead))]
                     ma_ = m & ~active                   # the test onsets it detects (per-case lookups)
                     h.setdefault("det_onsets", []).extend(
-                        [vid, int(o)] for o in onsets if ma_[max(0, o - args.pr_event_lead):o].any())
+                        [vid, int(o)] for o in onsets if ma_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
                 for nm_, rs in sets.items():
                     fs = [fires(r, "test", Xf, Bf) for r in rs]
                     u = np.logical_or.reduce(fs) if fs else np.zeros(len(Xf), bool)
@@ -2444,7 +2482,7 @@ def main():
                             lo_, hi_ = max(0, o - 60), min(len(u), o + 21)
                             ua_ = u[lo_:hi_] & ~active[lo_:hi_]
                             fired = [j for j, f in enumerate(fs)
-                                     if (f & ~active)[max(0, o - args.pr_event_lead):o].any()][:4]
+                                     if (f & ~active)[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any()][:4]
                             rf = []
                             for j in fired:
                                 r_ = rs[j]
@@ -2455,17 +2493,19 @@ def main():
                                     atoms_.append({"name": lit_name(l_), "on": [int(x) + lo_ for x in np.nonzero(col_)[0]]})
                                 rf.append({"rule": j, "form": r_.get("form"), "theta": r_.get("theta"),
                                            "n_ev": len(r_["ev"]), "atoms": atoms_})
-                            onset_cases.append({"vid": vid, "onset": int(o), "cause": cause((vid, o)), "lo": lo_,
-                                                "det_R": bool((u & ~active)[max(0, o - args.pr_event_lead):o].any()),
-                                                "alarm_R": [int(x) + lo_ for x in np.nonzero(ua_)[0]],
-                                                "rules_fired": rf})
+                            det_ = bool((u & ~active)[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
+                            oc_ = {"vid": vid, "onset": int(o), "cause": cause((vid, o)), "lo": lo_, "det_R": det_,
+                                   "alarm_R": [int(x) + lo_ for x in np.nonzero(ua_)[0]], "rules_fired": rf}
+                            if not det_:            # the candidates that held before it, and why they were dropped
+                                oc_.update(missed_candidates(Xf, active, o, args))
+                            onset_cases.append(oc_)
                     if nm_ in bud:
                         bud_add(nm_, fs, onsets, active, vid)
                     ua = u & ~active
                     for o in onsets:
                         cz = cause((vid, o))
                         det_cause[nm_][cz][0] += 1
-                        det_cause[nm_][cz][1] += int(ua[max(0, o - args.pr_event_lead):o].any())
+                        det_cause[nm_][cz][1] += int(ua[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
                     if nm_ in per_rule:
                         for j, f in enumerate(fs):
                             tp_, fp_, *_r = event_counts(f, onsets, active, args.pr_episode_gap, args.pr_event_lead)
@@ -2520,7 +2560,7 @@ def main():
                     for o in o_:
                         cz = cause((vid, o))
                         rc[cz][0] += 1
-                        rc[cz][1] += int(fg[max(0, o - args.pr_event_lead):o].any())
+                        rc[cz][1] += int(fg[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
                 best_r["by_cause"] = {k: tuple(v) for k, v in rc.items()}
             inv_rep["gbm_R"] = best_r
             if best_r is not None:
@@ -2531,13 +2571,13 @@ def main():
                     for o in o_:
                         c_ = gidx.get((vid, int(o)))
                         if c_ is not None:
-                            c_["det_gbm"] = bool(fg_[max(0, o - args.pr_event_lead):o].any())
+                            c_["det_gbm"] = bool(fg_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
                             c_["gbm"] = [round(float(x), 3) for x in sc[c_["lo"]:min(len(sc), o + 21)]]
                             c_["gbm_thr"] = best_r["threshold"]
             # which onsets only the model detects (vs rule set A): causes and the atoms that hold 0.5 s before them
             if best_g is not None:
                 lead = args.pr_event_lead
-                det = lambda f, a_, o: bool((f & ~a_)[max(0, o - lead):o].any())
+                det = lambda f, a_, o: bool((f & ~a_)[max(0, o - lead):max(0, o - MIN_LEAD)].any())
                 gcause, gonly, aonly, xs_only = defaultdict(lambda: [0, 0]), [], [], []
                 for sc, o_, a_, vid, uA, xon in gbm_scores:
                     fg = sc >= best_g["threshold"]
@@ -2664,12 +2704,12 @@ def main():
                             for o in onsets:
                                 lo_ = max(0, o - 60)
                                 tm_cases[(vid, int(o))] = {
-                                    "det_T": bool(g[max(0, o - L_):o].any()),
+                                    "det_T": bool(g[max(0, o - L_):max(0, o - MIN_LEAD)].any()),
                                     "alarm_T": [int(x) + lo_ for x in np.nonzero(g[lo_:min(len(g), o + 21)])[0]],
-                                    "late_R": bool(not u[max(0, o - L_):o].any() and raw[o:min(len(Xf), o + L_)].any())}
+                                    "late_R": bool(not u[max(0, o - L_):max(0, o - MIN_LEAD)].any() and raw[o:min(len(Xf), o + L_)].any())}
                                 cz = cause((vid, o))
                                 czN[cz] += 1
-                                dU, dT = bool(u[max(0, o - L_):o].any()), bool(g[max(0, o - L_):o].any())
+                                dU, dT = bool(u[max(0, o - L_):max(0, o - MIN_LEAD)].any()), bool(g[max(0, o - L_):max(0, o - MIN_LEAD)].any())
                                 czU[cz] += dU
                                 czT[cz] += dT
                                 if not dU and u[max(0, o - H):max(0, o - L_)].any():       # R only too early
@@ -2697,7 +2737,7 @@ def main():
                                                                                 args.pr_event_lead))]
                                 fa_ = f_ & ~a_
                                 for o in o_:
-                                    czg[cause((vid, o))] += bool(fa_[max(0, o - args.pr_event_lead):o].any())
+                                    czg[cause((vid, o))] += bool(fa_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
                             fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
                             if fa <= target and (bg is None or acc[2] > bg[0][2]):
                                 bg = (acc, czg)
@@ -2771,7 +2811,7 @@ def main():
                                                                   args.pr_event_lead))]
                     for o in onsets:
                         czn[cause((vid, o))] += 1
-                        czd[cause((vid, o))] += bool((f_ & ~active)[max(0, o - args.pr_event_lead):o].any())
+                        czd[cause((vid, o))] += bool((f_ & ~active)[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
                 gb_ = None
                 if gbm_scores:                     # the GBM at the card's test FA/min
                     allsc_ = np.concatenate([g_[0] for g_ in gbm_scores])
@@ -2815,7 +2855,7 @@ def main():
                                                                          args.pr_event_lead))]
                         fa_ = f_ & ~a_
                         for o in o_:
-                            if fa_[max(0, o - args.pr_event_lead):o].any():
+                            if fa_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any():
                                 czc[cause((vid, o))] += 1
                     fa = acc_[1] / max(acc_[4] / FPS / 60, 1e-9)
                     if fa <= B and (bestg is None or acc_[2] > bestg["det"]):
@@ -2865,7 +2905,7 @@ def main():
                         fa_ = f_ & ~a_
                         for o in o_:
                             czn[cause((vid, o))] += 1
-                            czc[cause((vid, o))] += bool(fa_[max(0, o - args.pr_event_lead):o].any())
+                            czc[cause((vid, o))] += bool(fa_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
                     fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
                     if fa <= target and (bg is None or acc[2] > bg["det"]):
                         bg = {"det": acc[2], "event_precision": acc[0] / max(acc[0] + acc[1], 1),
@@ -2921,7 +2961,9 @@ def main():
            + f"; onsets after >= {AGENT_SEEN} visible frames; events per agent track, FA/min per agent-minute of "
            f"visible time." if ah is not None else "Ego head.")
           + (f" An alarm episode counts for an onset only if it began at most {MAX_EARLY / FPS:g} s before it "
-             f"(--pr_max_early)." if MAX_EARLY else ""), "",
+             f"(--pr_max_early)." if MAX_EARLY else "")
+          + (f" An alarm detects an onset only if it comes >= {MIN_LEAD / FPS:g} s before it (--pr_min_lead; the "
+             f"last {MIN_LEAD / FPS:g} s before an onset are ignored)." if MIN_LEAD else ""), "",
           (f"Extra atoms (p4, concept_lag {args.pr_extra}): {len(extra['atoms'])} windowed scene / concept quantities "
            f"(cl: box quantities, cn: concept-model counts / probabilities; rules of cn: atoms only dropped: {n_cn})."
            if extra else "Extra atoms: none."), "",
@@ -3236,7 +3278,8 @@ def main():
         + (f"_w{WINDOW}" if args.pr_window > 0 else "") \
         + ("_ac" if ac else "") \
         + ("_cl" if extra else "") \
-        + (("_ag" + ("_abk" if abk_on else "")) if ah is not None else "")
+        + (("_ag" + ("_abk" if abk_on else "")) if ah is not None else "") \
+        + (f"_ml{MIN_LEAD}" if MIN_LEAD else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     if inv_rep and inv_rep.get("cascade_spec"):
