@@ -1267,15 +1267,20 @@ def tm_bool(X_, n_cols, n_rules):
 
 
 def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause, rule_text):
-    """Rules say WHEN (--pr_tm_rules): on the frames armed by an R alarm (the last --pr_tm_hold frames), short rules
-    over the timing corrector's features as binary atoms (the same beam search as the head rules; positives: armed
-    frames within WINDOW of an onset, negatives: every other armed frame, e.g. 2-6 s too early); kept greedily on val:
-    the most onsets at FA/min <= R's; test as the GBM corrector. An alarm = R alarmed lately & a timing rule."""
+    """Rules say WHEN (--pr_tm_rules), as the GBM corrector does it: keep R's alarms, hold back the premature ones,
+    alarm again at a better moment. Over the timing corrector's features as binary atoms (frames armed by an R alarm
+    in the last --pr_tm_hold frames), two kinds of rules found by the head rules' beam search:
+      veto   "R alarms too early here": on R's alarm frames, positives = no onset in the next --pr_event_lead frames
+      when   "the onset comes now": on the armed frames, positives = within WINDOW of an onset
+    Alarm = (R now & no veto) | a when-rule. A local search from R on val (start: R itself, so never below it on val):
+    add the veto / when-rule with the most onsets gained - lambda x false alarms added (a veto removes false alarms),
+    within FA/min <= R's; per lambda (TM_LAMBDAS) the best val detection. Test as the GBM corrector."""
     from concurrent.futures import ProcessPoolExecutor
     t0 = time.time()
     nR, nC = len(rsR), len(tm_cols)
     tnames = tm_names(names, tm_cols, nR)
     Kt = len(tnames)
+    Lw, H, L = args.pr_event_lead, args.pr_tm_hold, args.pr_max_len
 
     def split(s):
         out = []
@@ -1286,113 +1291,144 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
                 Xb = tm_bool(X_, nC, nR) & armed[:, None]
                 out.append((vid, armed, Xb if s != "train" else Xb[armed], y_, onsets, active, u))
         return out
+
+    def candidates(X, keys, label):
+        if not any(k is not None for k in keys):
+            return [], np.zeros((0, L), np.int64), 0
+        bt = Bits(X, keys, 1.0)
+        cs = search(bt, args)
+        Rc = pad(cs, L, Kt)
+        pc, nc, cov_ = bt.stats(Rc)
+        top = np.array(spread_beam(np.argsort(-wilson(pc, pc + nc)), cov_, args.pr_tm_cands, per_onset=5), np.int64)
+        print(f"[Prim] timing rules ({label}): {len(X)} frames ({sum(k is not None for k in keys)} positive), "
+              f"{len(cs)} candidates, {len(top)} kept; {time.time() - t0:.0f} s", flush=True)
+        return [cs[i] for i in top], Rc[top], len(cs)
     tr = split("train")
-    Xs, ks = [], []
-    for vid, armed, Xb, y_, onsets, active, _u in tr:
-        on_of = np.full(len(y_), -1)
+    Xs, ks, Xv, kv = [], [], [], []
+    for vid, armed, Xb, y_, onsets, active, u in tr:
+        T = len(y_)
+        on_of = np.full(T, -1)
+        useful = np.zeros(T, bool)                     # an onset in (t, t + lead]: R's alarm at t detects it
         for o in sorted(onsets, reverse=True):
             on_of[max(0, o - WINDOW):o] = o
+            useful[max(0, o - Lw):o] = True
+        ia = np.nonzero(armed)[0]
         Xs.append(Xb)
-        ks += [(vid, int(on_of[t])) if y_[t] and on_of[t] >= 0 else None for t in np.nonzero(armed)[0]]
-    Xtr = np.concatenate(Xs) if Xs else np.zeros((0, Kt), bool)
-    del tr, Xs
-    if not any(k is not None for k in ks):
-        return {"error": "no armed positive frames"}
-    bt = Bits(Xtr, ks, 1.0)
-    cands = search(bt, args)
-    L = args.pr_max_len
-    R = pad(cands, L, Kt)
-    pc, nc, cov_ = bt.stats(R)
-    lb = wilson(pc, pc + nc)
-    # candidates spread over the train onsets (each covered by a few; else the narrow, precise rules fill the list)
-    top = np.array(spread_beam(np.argsort(-lb), cov_, args.pr_tm_cands, per_onset=5), dtype=np.int64)
-    R, cands = R[top], [cands[i] for i in top]
-    if (Kt - 1,) not in cands:             # R's own alarm now ("tm:R_now") is always a candidate
-        cands.append((Kt - 1,))
-        R = np.concatenate([R, pad([(Kt - 1,)], L, Kt)])
-    print(f"[Prim] timing rules: {len(Xtr)} armed train frames ({sum(k is not None for k in ks)} positive), "
-          f"{len(pc)} candidates, top {len(top)}; {time.time() - t0:.0f} s", flush=True)
-    # val: every candidate's alarms (armed only: the features are zero elsewhere, the pad column = armed)
-    va = split("val")
-    fires = [[] for _ in range(len(R))]
-    accR = [0, 0, 0, 0, 0]
-    for vid, armed, Xb, y_, onsets, active, u in va:
-        Xp = np.concatenate([Xb, armed[:, None]], axis=1)
-        F = Xp[:, R[:, 0]].copy()
-        for j in range(1, R.shape[1]):
-            F &= Xp[:, R[:, j]]
-        for i in range(len(R)):
-            fires[i].append(F[:, i])
-        accR = [x + y for x, y in zip(accR, event_counts(u, onsets, active, args.pr_episode_gap, args.pr_event_lead))]
-    faR = accR[1] / max(accR[4] / FPS / 60, 1e-9)
+        ks += [(vid, int(on_of[t])) if y_[t] and on_of[t] >= 0 else None for t in ia]
+        r_on = u[ia]
+        Xv.append(Xb[r_on])
+        kv += [(vid, int(t) // 10) if not useful[t] else None for t in ia[r_on]]
+    Xtr, Xvt = np.concatenate(Xs), np.concatenate(Xv)
+    del tr, Xs, Xv
+    c_when, R_when, n_when = candidates(Xtr, ks, "when")
+    c_veto, R_veto, n_veto = candidates(Xvt, kv, "veto")
+    n_tr = len(Xtr)
+    del Xtr, Xvt
+    if not c_when and not c_veto:
+        return {"error": "no candidates"}
+    cands = [("when", c) for c in c_when] + [("veto", c) for c in c_veto]
+    Rall = np.concatenate([R_when, R_veto]) if len(c_veto) else R_when
 
-    def total(sel_f):
+    def fire(Xb, armed, Rr):
+        Xp = np.concatenate([Xb, armed[:, None]], axis=1)          # the pad column = armed
+        F = Xp[:, Rr[:, 0]].copy()
+        for j in range(1, Rr.shape[1]):
+            F &= Xp[:, Rr[:, j]]
+        return F
+    va = split("val")
+    Fv = [fire(Xb, armed, Rall) for _vid, armed, Xb, *_r in va]
+    U = [v[6] for v in va]
+
+    def total(alarms):
         acc = [0, 0, 0, 0, 0]
         for k, (_vid, _a, _X, _y, onsets, active, _u) in enumerate(va):
-            acc = [x + y for x, y in zip(acc, event_counts(sel_f[k], onsets, active, args.pr_episode_gap,
-                                                            args.pr_event_lead))]
+            acc = [x + y for x, y in zip(acc, event_counts(alarms[k], onsets, active, args.pr_episode_gap, Lw))]
         return acc
-    single = [total(f) for f in fires]
-    # the alarms are the union of the chosen timing rules: they REPLACE R's alarms (R's own alarm alone, tm:R_now,
-    # is no start: it spends the whole FA budget, nothing could be added). Greedy by onsets gained per false alarm
-    # added, within FA/min <= R's on val.
-    r_now = len(cands) - 1 if cands[-1] == (Kt - 1,) else -1
-    pool = [i for i, a in enumerate(single) if i != r_now and a[2] >= args.pr_min_val_onsets
-            and a[0] / max(a[0] + a[1], 1) >= 0.3]
+    fa_of = lambda acc: acc[1] / max(acc[4] / FPS / 60, 1e-9)
+    accR = total(U)
+    faR = fa_of(accR)
+    nW = len(c_when)
+    single = []
+    for i in range(len(cands)):
+        if i < nW:
+            single.append(total([F[:, i] for F in Fv]))
+        else:
+            single.append(total([u & ~F[:, i] for u, F in zip(U, Fv)]))
+    pw = [i for i in range(nW) if single[i][2] >= args.pr_min_val_onsets and single[i][0] / max(single[i][0] + single[i][1], 1) >= 0.3]
+    pv = [i for i in range(nW, len(cands)) if single[i][1] < accR[1]]
+    pv = sorted(pv, key=lambda i: -((accR[1] - single[i][1]) - 3 * (accR[2] - single[i][2])))[:args.pr_tm_cands // 2]
+    pw = sorted(pw, key=lambda i: -single[i][2])[:args.pr_tm_cands // 2]
+    pool = pw + pv
 
-    def greedy(lam):
-        """Add the rule with the most onsets gained - lam x false alarms added, within FA/min <= R's."""
-        chosen, cur, acc0 = [], [np.zeros(len(v[1]), bool) for v in va], [0, 0, 0, 0, 0]
-        left = list(pool)
+    def local(lam):
+        VU = [np.zeros(len(u), bool) for u in U]
+        TU = [np.zeros(len(u), bool) for u in U]
+        chosen, acc0, left = [], accR, list(pool)
+        best_state = (accR, [])
         while len(chosen) < args.pr_tm_max and left:
             best = None
             for i in left:
-                acc = total([c | f for c, f in zip(cur, fires[i])])
-                fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
-                gain, cost = acc[2] - acc0[2], acc[1] - acc0[1]
-                if fa > faR or gain <= 0 or gain - lam * cost <= 0:
+                if i < nW:
+                    al = [(u & ~v) | (t | F[:, i]) for u, v, t, F in zip(U, VU, TU, Fv)]
+                else:
+                    al = [(u & ~(v | F[:, i])) | t for u, v, t, F in zip(U, VU, TU, Fv)]
+                acc = total(al)
+                if fa_of(acc) > faR:
                     continue
-                if best is None or (gain - lam * cost, gain) > (best[2], best[1][2] - acc0[2]):
-                    best = (i, acc, gain - lam * cost)
+                sc = (acc[2] - acc0[2]) - lam * (acc[1] - acc0[1])
+                if sc > 0 and (best is None or sc > best[2]):
+                    best = (i, acc, sc)
             if best is None:
                 break
-            chosen.append(best[0])
-            left.remove(best[0])
+            i = best[0]
+            chosen.append(i)
+            left.remove(i)
             acc0 = best[1]
-            cur = [c | f for c, f in zip(cur, fires[best[0]])]
-        return chosen, acc0
-    runs = {lam: greedy(lam) for lam in TM_LAMBDAS}
+            if i < nW:
+                TU = [t | F[:, i] for t, F in zip(TU, Fv)]
+            else:
+                VU = [v | F[:, i] for v, F in zip(VU, Fv)]
+            if acc0[2] > best_state[0][2] or (acc0[2] == best_state[0][2] and acc0[1] < best_state[0][1]):
+                best_state = (acc0, list(chosen))
+        return best_state[1], best_state[0]
+    runs = {lam: local(lam) for lam in TM_LAMBDAS}
     lam_best = max(runs, key=lambda l_: (runs[l_][1][2], -runs[l_][1][1]))
     chosen, best_acc = runs[lam_best]
-    print("[Prim] timing rules, val onsets per lambda: " + ", ".join(
-        f"{l_:g}: {runs[l_][1][2]} ({len(runs[l_][0])} rules)" for l_ in TM_LAMBDAS) + f"; R {accR[2]}", flush=True)
-    del va, fires
-    res = {"train_frames": int(len(Xtr)), "candidates": int(len(pc)), "val": {"R_det": accR[2], "R_fa": faR,
-           "det": best_acc[2], "onsets": accR[3], "lambda": lam_best,
-           "per_lambda": {str(l_): [runs[l_][1][2], len(runs[l_][0])] for l_ in TM_LAMBDAS}}}
+    print("[Prim] timing rules, val onsets (FA/min) per lambda: " + ", ".join(
+        f"{l_:g}: {runs[l_][1][2]} ({fa_of(runs[l_][1]):.2f}, {len(runs[l_][0])} rules)" for l_ in TM_LAMBDAS)
+        + f"; R {accR[2]} ({faR:.2f})", flush=True)
+    del va, Fv, U
+    res = {"train_frames": n_tr, "candidates": n_when + n_veto,
+           "val": {"R_det": accR[2], "R_fa": faR, "det": best_acc[2], "fa": fa_of(best_acc), "onsets": accR[3],
+                   "lambda": lam_best, "per_lambda": {str(l_): [runs[l_][1][2], len(runs[l_][0])] for l_ in TM_LAMBDAS}}}
     text = lambda r: " & ".join(tnames[a] for a in r)
-    res["rules"] = [{"rule": text(cands[i]), "val_det": single[i][2],
-                     "val_event_precision": single[i][0] / max(single[i][0] + single[i][1], 1)} for i in chosen]
+    res["rules"] = []
+    for i in chosen:
+        kind, c = cands[i]
+        a_ = single[i]
+        res["rules"].append({"kind": kind, "rule": text(c),
+                             "val_det": int(a_[2] - (accR[2] if kind == "veto" else 0)),
+                             "val_event_precision": a_[0] / max(a_[0] + a_[1], 1)})
     if not chosen:
         res["test"] = None
+        res["R_rules"] = [rule_text(r) for r in rsR]
         return res
-    # test
-    Rs = R[chosen]
+    Rs = Rall[chosen]
+    isw = np.array([cands[i][0] == "when" for i in chosen])
     accT, accU = [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]
     czN, czU, czT = Counter(), Counter(), Counter()
     early = early_fixed = 0
     per_rule = np.zeros((len(chosen), 2), np.int64)
-    H, Lw = args.pr_tm_hold, args.pr_event_lead
     for vid, armed, Xb, y_, onsets, active, u in split("test"):
-        Xp = np.concatenate([Xb, armed[:, None]], axis=1)
-        F = Xp[:, Rs[:, 0]].copy()
-        for j in range(1, Rs.shape[1]):
-            F &= Xp[:, Rs[:, j]]
-        g = F.any(axis=1)
+        F = fire(Xb, armed, Rs)
+        W_ = F[:, isw].any(axis=1) if isw.any() else np.zeros(len(u), bool)
+        V_ = F[:, ~isw].any(axis=1) if (~isw).any() else np.zeros(len(u), bool)
+        g = (u & ~V_) | W_
         accT = [x + y for x, y in zip(accT, event_counts(g, onsets, active, args.pr_episode_gap, Lw))]
         accU = [x + y for x, y in zip(accU, event_counts(u, onsets, active, args.pr_episode_gap, Lw))]
-        for i in range(len(chosen)):
-            per_rule[i] += event_counts(F[:, i], onsets, active, args.pr_episode_gap, Lw)[:2]
+        for k in range(len(chosen)):
+            f_ = F[:, k] if isw[k] else u & ~F[:, k]
+            per_rule[k] += event_counts(f_, onsets, active, args.pr_episode_gap, Lw)[:2]
         for o in onsets:
             cz = cause((vid, o))
             dU, dT = bool(u[max(0, o - Lw):o].any()), bool(g[max(0, o - Lw):o].any())
@@ -1406,12 +1442,13 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
                     "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
     res["test"] = {"R": ev(accU), "timed": ev(accT), "early_only": early, "early_fixed": early_fixed,
                    "by_cause": {c: (czN[c], czU[c] / max(czN[c], 1), czT[c] / max(czN[c], 1)) for c in czN}}
-    for k, i in enumerate(range(len(chosen))):
-        tp_, fp_ = per_rule[i]
+    for k in range(len(chosen)):
+        tp_, fp_ = per_rule[k]
         res["rules"][k]["test_event_precision"] = float(tp_ / max(tp_ + fp_, 1))
     res["R_rules"] = [rule_text(r) for r in rsR]
     res["time_s"] = time.time() - t0
-    print(f"[Prim] timing rules: {len(chosen)} kept; test {res['test']['timed']}; {res['time_s']:.0f} s", flush=True)
+    print(f"[Prim] timing rules: {len(chosen)} kept ({int((~isw).sum())} vetoes); test {res['test']['timed']}; "
+          f"{res['time_s']:.0f} s", flush=True)
     return res
 
 
@@ -2828,8 +2865,8 @@ def main():
                    f"The corrector's features as binary atoms; beam search on {trr.get('train_frames', 0)} armed train "
                    f"frames ({trr.get('candidates', 0)} candidates); kept greedily on val: the most onsets at FA/min "
                    f"<= R's (val: R {trr.get('val', {}).get('R_det')} -> {trr.get('val', {}).get('det')} of "
-                   f"{trr.get('val', {}).get('onsets')} onsets). An alarm: R alarmed in the last {args.pr_tm_hold / FPS:g} "
-                   "s and a timing rule holds.", ""]
+                   f"{trr.get('val', {}).get('onsets')} onsets). Alarm = (R now and no veto) or a when-rule (armed: "
+                   f"R alarmed in the last {args.pr_tm_hold / FPS:g} s).", ""]
             if TR_:
                 md += ["| alarms | event P / R / FA/min |", "|---|---|",
                        f"| R (rules alone) | {f_(TR_['R'])} |", f"| R + timing rules | {f_(TR_['timed'])} |",
@@ -2840,11 +2877,13 @@ def main():
                        "| cause | test onsets | R | R + timing rules | R + timing corrector |", "|---|---|---|---|---|"]
                 for c, (n, rr, tt) in sorted(TR_["by_cause"].items(), key=lambda x: -x[1][0])[:10]:
                     md.append(f"| {c} | {n} | {rr:.2f} | {tt:.2f} | {T_['by_cause'].get(c, (0, 0, float('nan')))[2]:.2f} |")
-                md += ["", "| # | timing rule (after an R alarm) | val onsets | val event P | test event P |",
-                       "|---|---|---|---|---|"]
+                md += ["", "In the order chosen. veto: R's alarm is held back while it holds (val onsets: the change of R's "
+                       "detections, event P: of R without these alarms); when: an alarm (val onsets / event P of its "
+                       "own alarms).", "",
+                       "| # | kind | rule | val onsets | val event P | test event P |", "|---|---|---|---|---|---|"]
                 for k, r_ in enumerate(trr["rules"]):
-                    md.append(f"| {k + 1} | {r_['rule']} | {r_['val_det']} | {r_['val_event_precision']:.2f} | "
-                              f"{r_.get('test_event_precision', float('nan')):.2f} |")
+                    md.append(f"| {k + 1} | {r_.get('kind', 'when')} | {r_['rule']} | {r_['val_det']} | "
+                              f"{r_['val_event_precision']:.2f} | {r_.get('test_event_precision', float('nan')):.2f} |")
                 md += ["", "R's rules (tm:Rj): " + "; ".join(f"R{j + 1} = {t}" for j, t in enumerate(trr.get("R_rules", [])))]
             else:
                 md.append(f"No timing rule kept ({trr.get('error', 'none raises the val detections at R FA/min')}).")
