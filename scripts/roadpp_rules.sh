@@ -24,7 +24,7 @@ log() { echo "[rp] $* ($(date '+%F %T'))"; }
 LAB=$DATA/gt/label.json
 SPLIT=$OUT_ROOT/$EXP/step_dataset_output/atoms/split.json
 [ -f "$LAB" ] || { log "missing $LAB (run step01 first)"; exit 1; }
-[ -f "$SPLIT" ] || { log "missing $SPLIT (step_dataset of $EXP; on another machine the atoms may be a dangling link)"; exit 1; }
+[ -f "$SPLIT" ] || log "no $SPLIT (step_dataset atoms missing here, maybe a link to another machine's local cache): prim_rules makes its own split from the gt split_ids (official val -> test); the AtomFormer baselines need the atoms and may fail"
 # the heads the label file has (ego: av_action_labels; agents: the class and the action / location label)
 has() { grep -q "\"$1\"" "$LAB"; }
 EGO_OK=""; for h in $EGO; do has "$h" && EGO_OK="$EGO_OK $h" || log "no ego label $h: skipped"; done

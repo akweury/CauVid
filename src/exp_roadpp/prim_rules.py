@@ -1699,6 +1699,36 @@ def invent_linear(Ep, oid, En, w, target, min_onsets, n_on, kmax):
 
 
 # ---------------------------------------------------------------- main
+def load_split(output_dir, dataset, val_share=0.15):
+    """{train, val, test: [video ids]}: the step_dataset split (<output_dir>/step_dataset_output/atoms/split.json);
+    without it (e.g. the atoms a dangling link to another machine's local cache) a split of its own from the ground
+    truth's split_ids, saved to <output_dir>/prim_split.json and reused: the official val videos -> test, the train
+    videos -> train / val by a hash of the video id (val_share)."""
+    f = Path(output_dir) / "step_dataset_output" / "atoms" / "split.json"
+    if f.exists():
+        return json.loads(f.read_text())["splits"]
+    own = Path(output_dir) / "prim_split.json"
+    if own.exists():
+        print(f"[Prim] split: {own} (step_dataset split.json missing)", flush=True)
+        return json.loads(own.read_text())["splits"]
+    out = {"train": [], "val": [], "test": []}
+    for g in sorted((Path(dataset) / "gt").glob("*_gt.json")):
+        vid = g.name[:-len("_gt.json")]
+        with open(g) as fh:
+            head = fh.read(4096)                     # split_ids sit near the top; else the whole file
+        m = re.search(r'"split_ids"\s*:\s*\[([^\]]*)\]', head)
+        ids = m.group(1) if m else json.dumps(json.loads(g.read_text())["data"].get("split_ids", []))
+        if "val" in ids or "test" in ids:
+            out["test"].append(vid)
+        elif "train" in ids:
+            out["val" if zlib.crc32(vid.encode()) % 1000 < val_share * 1000 else "train"].append(vid)
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text(json.dumps({"splits": out, "note": "prim_rules own split: official val -> test, train hashed"}))
+    print(f"[Prim] split.json missing: own split from the gt split_ids -> {own}: "
+          + ", ".join(f"{k} {len(v)}" for k, v in out.items()), flush=True)
+    return out
+
+
 def main():
     import glob
     from concurrent.futures import ProcessPoolExecutor
@@ -1820,7 +1850,7 @@ def main():
     t0 = time.time()
     dataset = Path(args.dataset_path)
     labels_json = json.loads((dataset / "gt" / "label.json").read_text())
-    split = json.loads((args.output_dir / "step_dataset_output" / "atoms" / "split.json").read_text())["splits"]
+    split = load_split(args.output_dir, dataset)
     paths = {s: [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split[s])[:args.pr_videos or None]
                  if (dataset / "gt" / f"{v}_gt.json").exists()] for s in ("train", "val", "test")}
     ego_labels = [a for a in labels_json["av_action_labels"] if a != args.pr_head]
