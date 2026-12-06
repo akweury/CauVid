@@ -404,3 +404,7 @@ gen -> atoms -> brake_causes -> approach_profile, prim base W5/W20, truth + hypo
 prim bk+inv -> agent_concepts -> prim full W5/W20 -> fail_viz. felis:
 screen -dmS pedl2 bash -c "bash scripts/ped_l2.sh 3; exec bash"
 Summary: sumo_ped_l2/sync/<time>_l2_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## l2_turn (2026-12-06): L2 turn intent (q4: ego_turn_deg / ego_turn_next / ped_exit_cross_n) truth + hypotheses h5
+screen -dmS l2turn bash -c "bash scripts/l2_turn.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_l2_turn/summary.md (./sync_results.sh -e sumo_ped_l2)

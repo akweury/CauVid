@@ -64,7 +64,7 @@ def video_cases(path):
     spec = cl.map_spec(_W["dataset"], vid)
     if wpath.exists():
         with gzip.open(wpath, "rt") as fh:
-            Q = cl.world_quantities(json.load(fh), spec)
+            Q = cl.world_quantities(json.load(fh), spec, cl.ego_route(_W["dataset"], vid))
     else:
         Q = np.full((T, len(cl.QUANT)), np.nan, dtype=np.float32)
     Qf = np.full((T, len(cl.QUANT)), np.nan, dtype=np.float32)

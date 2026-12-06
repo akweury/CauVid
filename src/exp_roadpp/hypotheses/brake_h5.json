@@ -1,0 +1,17 @@
+{"note": "Diagnosis only (2026-12-06), batch 5: the ego's turn intent at the junction (route from meta/results) and pedestrians on the crossing of the exit arm (L2: the ego may turn; approach-turning is 19 % of the brakes and the truth upper bound misses it). SUMO truth (wq:, tier C); never part of the learned model.",
+ "hypotheses": [
+  {"name": "approach alone 3 s", "rule": ["wq:t_junction<3", "ego:AV-Mov"]},
+  {"name": "approach & will turn", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:ego_turn_next>0.5"]},
+  {"name": "approach & straight on (control)", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:ego_turn_next<0.5"]},
+  {"name": "approach & will turn left", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:ego_turn_deg>45"]},
+  {"name": "approach & will turn right", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:ego_turn_deg<-45"]},
+  {"name": "approach 5 s & will turn & fast", "rule": ["wq:t_junction<5", "wq:ego_turn_next>0.5", "wq:speed>6"]},
+  {"name": "will turn & signal not red", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:ego_turn_next>0.5", "wq:jc_tl>0.5", "!wq:tl_red>0.5"]},
+  {"name": "will turn & priority main road", "rule": ["wq:t_junction<3", "ego:AV-Mov", "wq:ego_turn_next>0.5", "wq:jc_priority>0.5", "wq:ego_main_road>0.5"]},
+  {"name": "will turn & pedestrian on the exit crossing", "rule": ["wq:t_junction<5", "ego:AV-Mov", "wq:ego_turn_next>0.5", "wq:ped_exit_cross_n>0.5"]},
+  {"name": "straight & pedestrian on the exit crossing", "rule": ["wq:t_junction<5", "ego:AV-Mov", "wq:ego_turn_next<0.5", "wq:ped_exit_cross_n>0.5"]},
+  {"name": "pedestrian on the exit crossing (no turn)", "rule": ["wq:t_junction<5", "ego:AV-Mov", "wq:ped_exit_cross_n>0.5"]},
+  {"name": "pedestrian on the entry crossing", "rule": ["wq:t_junction<5", "ego:AV-Mov", "wq:ped_entry_cross_n>0.5"]},
+  {"name": "will turn left & vehicle in the junction", "rule": ["wq:t_junction<4", "ego:AV-Mov", "wq:ego_turn_deg>45", "wq:vinj_d<30"]},
+  {"name": "in junction & turning & pedestrian on the exit crossing", "rule": ["wq:in_junction>0.5", "ego:AV-Mov", "wq:ego_turn_next>0.5", "wq:ped_exit_cross_n>0.5"]}
+ ]}

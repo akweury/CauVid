@@ -309,7 +309,8 @@ def world_q(vid, T):
             return np.full((T, len(concept_loop.QUANT)), np.nan, dtype=np.float32)
         import gzip
         with gzip.open(wpath, "rt") as fh:
-            Q = concept_loop.world_quantities(json.load(fh), concept_loop.map_spec(tr["dataset"], vid))
+            Q = concept_loop.world_quantities(json.load(fh), concept_loop.map_spec(tr["dataset"], vid),
+                                              concept_loop.ego_route(tr["dataset"], vid))
         try:
             np.save(cpath, Q)
         except OSError:

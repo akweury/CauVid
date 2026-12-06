@@ -36,21 +36,42 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "q3"       # q2: + the junction control and the right of way (meta/maps.json); q3: + the queue
+VERSION = "q4"       # q2: control / right of way; q3: the queue; q4: the ego's turn intent (meta/results ego_route)
 FPS = 10
 QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_dist", "t_tl", "tl_red", "tl_green",
          "lead_gap", "t_lead", "lead_ttc", "lead_closing", "lead_speed", "veh_near_d", "t_veh_near", "veh_n25",
          "veh_n50", "vinj_d", "t_vinj", "ped_near_d", "t_ped_near", "ped_n25", "ped_n50", "pcross_d", "t_pcross",
          "jc_tl", "jc_priority", "jc_allway", "ego_main_road",       # the junction's control, the ego on its main road
-         "lead_before_stopline", "queue_n"]     # on an incoming edge: the lead not yet in the junction; cars ahead in lane
+         "lead_before_stopline", "queue_n",     # on an incoming edge: the lead not yet in the junction; cars ahead in lane
+         "ego_turn_deg", "ego_turn_next",       # the ego's turn at the junction (route; + left), before / in the junction
+         "ped_exit_cross_n", "ped_entry_cross_n"]   # pedestrians on the crossing of the exit / entry arm
 DECILES = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
 
 # ---------------------------------------------------------------- world quantities (pure given the frames)
-def world_quantities(world, spec=None):
+def turn_angle(spec, route):
+    """Signed turn (deg, + left / counter-clockwise) of a route [<a>2C, C2<b>] through the single junction C of spec."""
+    if not spec or not route or len(route) < 2 or "arms" not in spec:
+        return float("nan")
+    a, b = route[0][:-2] if route[0].endswith("2C") else None, route[1][2:] if route[1].startswith("C2") else None
+    if a not in spec["arms"] or b not in spec["arms"]:
+        return float("nan")
+    h_in = spec["arms"][a]["angle"] + 180.0           # driving from arm a towards the centre
+    h_out = spec["arms"][b]["angle"]                  # from the centre out along arm b
+    return ((h_out - h_in + 180.0) % 360.0) - 180.0
+
+
+def world_quantities(world, spec=None, route=None):
     """(T, len(QUANT)) float32 of the ego's relations per world frame (nan: n/a); spec: the video's map spec
-    (meta/maps.json; single junction "C": its control, the main road's arms) for the right-of-way quantities."""
+    (meta/maps.json; single junction "C" at the origin: its control, the main road's arms, the arm angles) for the
+    right-of-way quantities; route: the ego's route (meta/results ego_route) for its turn intent."""
     T = len(world)
+    turn = turn_angle(spec, route)
+    arm_ang = None
+    if spec and route and len(route) >= 2 and "arms" in spec:
+        a_, b_ = route[0][:-2], route[1][2:]
+        if a_ in spec["arms"] and b_ in spec["arms"]:
+            arm_ang = (spec["arms"][b_]["angle"], spec["arms"][a_]["angle"])     # exit, entry
     out = np.full((T, len(QUANT)), np.nan, dtype=np.float32)
     qi = {q: i for i, q in enumerate(QUANT)}
     arm = None
@@ -99,6 +120,19 @@ def world_quantities(world, spec=None):
             if v.get("lane") == e.get("lane") and 0 < v["lane_pos"] - e["lane_pos"] <= 100:
                 if lead is None or v["lane_pos"] < lead["lane_pos"]:
                     lead = v
+        if turn == turn and (road.endswith("2C") or road.startswith(":")):     # before / in the junction
+            r["ego_turn_deg"] = turn
+            r["ego_turn_next"] = float(abs(turn) > 30.0)
+        if arm_ang is not None:            # pedestrians on a crossing whose bearing from the centre is the exit / entry arm
+            def bearing_n(ang):
+                n_ = 0
+                for p in fr["ped"].values():
+                    rd = p.get("road", "")
+                    if rd.startswith(":") and "_c" in rd and math.hypot(p["x"], p["y"]) < 40:
+                        db = abs(((math.degrees(math.atan2(p["y"], p["x"])) - ang + 180.0) % 360.0) - 180.0)
+                        n_ += db < 35.0
+                return float(n_)
+            r["ped_exit_cross_n"], r["ped_entry_cross_n"] = bearing_n(arm_ang[0]), bearing_n(arm_ang[1])
         if road.endswith("2C"):            # the queue before the stop line in the ego's lane
             r["lead_before_stopline"] = float(lead is not None and lead.get("road") == road)
             r["queue_n"] = float(sum(1 for vid, v in fr["veh"].items() if vid != "ego" and v.get("lane") == e.get("lane")
@@ -175,6 +209,15 @@ def greedy_cover(cov, prec, k):
 _MAPS = {}
 
 
+def ego_route(dataset, vid):
+    """The ego's route of a video (meta/results/<vid>.json "ego_route"), or None."""
+    f = Path(dataset) / "meta" / "results" / f"{vid}.json"
+    try:
+        return json.loads(f.read_text()).get("ego_route")
+    except (OSError, ValueError):
+        return None
+
+
 def map_spec(dataset, vid):
     """The map spec of a video (meta/maps.json of multi-map datasets), or None."""
     key = str(dataset)
@@ -201,7 +244,7 @@ def video_pack(args_):
         wpath = Path(world_dir) / f"{vid}.json.gz"
         if wpath.exists():
             with gzip.open(wpath, "rt") as fh:
-                Q = world_quantities(json.load(fh), spec)
+                Q = world_quantities(json.load(fh), spec, ego_route(Path(world_dir).parent.parent, vid))
         else:
             Q = np.full((T, len(QUANT)), np.nan, dtype=np.float32)
         try:
