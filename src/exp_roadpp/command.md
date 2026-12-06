@@ -486,3 +486,9 @@ Summary: sumo_ped_l2/sync/<time>_cascade_rules_all/summary.md (./sync_results.sh
 candidate rules that held and why they were dropped; then fail_viz (failures of R + timing, candidates per case):
 screen -dmS faillead bash -c "bash scripts/fail_lead.sh; exec bash"
 Results: sumo_ped_l2/sync/<time>_prim_rules_bk_ml5/, <time>_fail_viz/ (./sync_results.sh -e sumo_ped_l2)
+
+## overnight (2026-12-06): the current best method (p6 + nav bk + timing corrector / rules + cascade p:Brake) on every
+ego head (L2: Brake / Stop / Mov / TurLft / TurRht, L1: Brake / Stop / Mov; min lead 0 and 0.5 s) and 8 L2 agent heads
+(box / abk), vs GBM / AtomFormer / rule-lab rules (all with nav knowledge) in one event evaluation; 2 GPUs:
+GPUS="3 4" screen -dmS night bash -c "bash scripts/overnight.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_overnight_all/summary.md (./sync_results.sh -e sumo_ped_l2)
