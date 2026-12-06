@@ -498,3 +498,7 @@ ego speed from standing vehicles, no nav bk), every ego head x min lead 0 / 0.5 
 vs GBM / AtomFormer / rule-lab rules (trained if missing, run 20261206-rpp). dgx-g:
 GPU=5 screen -dmS rpp bash -c "bash scripts/roadpp_rules.sh; exec bash"        (EXP=medium for a quicker run)
 Summary: full/sync/<time>_roadpp_rules_all/summary.md (./sync_results.sh -e full)
+
+## l1_finish (2026-12-06): finish L1 of overnight.sh (its rule lab was killed): rule lab (nav), export, L1 heads with
+the baselines; when the machine is free:
+GPU=3 screen -dmS l1fin bash -c "bash scripts/l1_finish.sh; exec bash"
