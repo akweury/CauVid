@@ -292,6 +292,8 @@ def main():
     parser.add_argument("--fv_seed", type=int, default=0)
     parser.add_argument("--fv_controls", type=int, default=0,
                         help="detected onsets (R hit / fired) drawn per cause as controls (default: failures only)")
+    parser.add_argument("--fv_by", type=str, default="timed", choices=("timed", "rules"),
+                        help="failures of the final system R + timing corrector (timed, default) or of R alone")
     parser.add_argument("--fv_prim", type=str, default="",
                         help="prim_rules.json with onset_cases: groups by rule set R / GBM detection (else by --fv_spec)")
     args = utils_pipe.parse_args(parser)
@@ -347,7 +349,9 @@ def main():
             if p_ is None:
                 c["group"] = "-"
                 continue
-            dr, dg = p_.get("det_R"), p_.get("det_gbm")         # the rules R alone (the GBM timing corrector: a row)
+            dr, dg = p_.get("det_R"), p_.get("det_gbm")
+            if args.fv_by == "timed" and p_.get("det_T"):        # the final system detects it: no failure
+                dr = True
             o_ = c["onset"]
             br_s = np.array(c["series"]["brake"], int)               # other onsets in the window: an alarm in the
             others = [c["series"]["t"][i] for i in np.nonzero(np.diff(np.r_[0, br_s]) == 1)[0]]   # 2 s before one of
