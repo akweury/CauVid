@@ -137,16 +137,36 @@ def timeline_image(case, width):
     s = case["series"]
     o = case["onset"]
     t = (np.array(s["t"]) - o) / 10
-    rows = [("brake", "#d62728")] + ([("rules_R", "#17becf"), ("gbm_alarm", "#8c564b")] if "rules_R" in s else []) \
+    palette = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#e377c2", "#8c564b"]
+    rule_rows = []                       # (series key, label, colour) of every literal of the rules that alarmed
+    for k, rf in enumerate(case.get("rules_fired", [])):
+        col = palette[k % len(palette)]
+        for key, nm in rf["atoms"]:
+            rule_rows.append((key, (nm if len(nm) <= 48 else nm[:45] + "..."), col))
+    rows = [("brake onset (GT)", "#d62728")] \
+        + ([("rules_R", "#17becf"), ("gbm_alarm", "#8c564b")] if "rules_R" in s else []) \
+        + [(key, col) for key, _l, col in rule_rows] \
         + [(n, "#2ca02c") for n in case["fired"]] + [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")] \
         + ([("turn_next", "#e377c2")] if "turn_next" in s else [])
-    fig, (ax0, ax) = plt.subplots(2, 1, figsize=(18, 4.2), sharex=True,
+    labels = {key: lab for key, lab, _c in rule_rows}
+    colours = {key: col for key, _l, col in rule_rows}
+    fig, (ax0, ax) = plt.subplots(2, 1, figsize=(18, 3.0 + 0.28 * len(rows)), sharex=True,
                                   gridspec_kw={"height_ratios": [0.35 * len(rows), 2.2]})
     for k_, (n, col) in enumerate(rows):
+        if n == "brake onset (GT)":      # an event: one key frame at its start, no range
+            b = np.array(s["brake"], int)
+            starts = np.nonzero(np.diff(np.r_[0, b]) == 1)[0]
+            ax0.scatter(t[starts], np.full(len(starts), k_), marker="v", s=90, color=col, zorder=3)
+            for x in t[starts]:
+                ax0.axvline(x, color=col, lw=0.8, alpha=0.4)
+            continue
         v = np.array(s[n], bool)
         ax0.fill_between(t, k_ - 0.3, k_ + 0.3, where=v, color=col, step="mid")
     ax0.set_yticks(range(len(rows)))
-    ax0.set_yticklabels([n for n, _c in rows], fontsize=10)
+    ax0.set_yticklabels([labels.get(n, n) for n, _c in rows], fontsize=9)
+    for tick, (n, _c) in zip(ax0.get_yticklabels(), rows):
+        if n in colours:
+            tick.set_color(colours[n])
     ax0.set_ylim(-0.6, len(rows) - 0.4)
     ax0.invert_yaxis()
     ax0.axvline(0, color="k", ls="--", lw=1)
@@ -305,8 +325,19 @@ def main():
             g_ = p_.get("gbm") or []
             c["series"]["gbm"] = g_[:len(c["series"]["t"])]
             c["gbm_thr"] = p_.get("gbm_thr", 1.0)
-            c["series"]["gbm_alarm"] = [int(x >= c["gbm_thr"]) for x in c["series"]["gbm"]] + \
-                [0] * (len(c["series"]["t"]) - len(c["series"]["gbm"]))
+            br_ = c["series"]["brake"]
+            c["series"]["gbm_alarm"] = [int(x >= c["gbm_thr"] and not br_[i]) for i, x in enumerate(c["series"]["gbm"])] \
+                + [0] * (len(c["series"]["t"]) - len(c["series"]["gbm"]))     # no alarm while the head is active (as R)
+            c["rules_fired"] = []
+            for k, rf in enumerate(p_.get("rules_fired") or []):
+                names_ = []
+                for i, at in enumerate(rf["atoms"]):
+                    key = f"rf{k}_{i}"
+                    on_ = set(at["on"])
+                    c["series"][key] = [int(t in on_) for t in c["series"]["t"]]
+                    names_.append((key, at["name"]))
+                c["rules_fired"].append({"rule": rf["rule"], "atoms": names_, "form": rf.get("form"),
+                                         "theta": rf.get("theta"), "n_ev": rf.get("n_ev", 0)})
     print(f"[FV] {len(cases)} onsets on {len(paths)} {args.fv_split} videos; {time.time() - t0:.0f} s", flush=True)
     # counts
     tab = defaultdict(Counter)

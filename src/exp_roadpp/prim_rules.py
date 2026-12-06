@@ -1617,13 +1617,26 @@ def main():
                     ev_acc[nm_] = [x + y for x, y in zip(ev_acc[nm_], c_)]
                     if nm_ in ("A", "R"):
                         hz_add(nm_, u, onsets, active, vid)
-                    if nm_ == "R":          # per test onset: R's alarms in [o - 60, o + 20] (fail_viz)
-                        for o in onsets:
-                            lo_ = max(0, o - 60)
-                            ua_ = u[lo_:min(len(u), o + 21)] & ~active[lo_:min(len(u), o + 21)]
+                    if nm_ == "R":          # per test onset: R's alarms in [o - 60, o + 20] (fail_viz) and the rules
+                        for o in onsets:        # that alarmed in the 2 s before it, with every literal's frames
+                            lo_, hi_ = max(0, o - 60), min(len(u), o + 21)
+                            ua_ = u[lo_:hi_] & ~active[lo_:hi_]
+                            fired = [j for j, f in enumerate(fs)
+                                     if (f & ~active)[max(0, o - args.pr_event_lead):o].any()][:4]
+                            rf = []
+                            for j in fired:
+                                r_ = rs[j]
+                                lits_ = [r_["core"]] + list(r_["ev"])
+                                atoms_ = []
+                                for l_ in lits_[:8]:
+                                    col_ = lit_col("test", l_, Xf, Bf)[lo_:hi_]
+                                    atoms_.append({"name": lit_name(l_), "on": [int(x) + lo_ for x in np.nonzero(col_)[0]]})
+                                rf.append({"rule": j, "form": r_.get("form"), "theta": r_.get("theta"),
+                                           "n_ev": len(r_["ev"]), "atoms": atoms_})
                             onset_cases.append({"vid": vid, "onset": int(o), "cause": cause((vid, o)), "lo": lo_,
                                                 "det_R": bool((u & ~active)[max(0, o - args.pr_event_lead):o].any()),
-                                                "alarm_R": [int(x) + lo_ for x in np.nonzero(ua_)[0]]})
+                                                "alarm_R": [int(x) + lo_ for x in np.nonzero(ua_)[0]],
+                                                "rules_fired": rf})
                     if nm_ in bud:
                         bud_add(nm_, fs, onsets, active, vid)
                     ua = u & ~active
