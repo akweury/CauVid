@@ -1331,7 +1331,12 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
                                                             args.pr_event_lead))]
         return acc
     single = [total(f) for f in fires]
-    pool = [i for i, a in enumerate(single) if a[2] >= args.pr_min_val_onsets and a[0] / max(a[0] + a[1], 1) >= 0.3]
+    # the alarms are the union of the chosen timing rules: they REPLACE R's alarms (R's own alarm alone, tm:R_now,
+    # is no start: it spends the whole FA budget, nothing could be added). Greedy by onsets gained per false alarm
+    # added, within FA/min <= R's on val.
+    r_now = len(cands) - 1 if cands[-1] == (Kt - 1,) else -1
+    pool = [i for i, a in enumerate(single) if i != r_now and a[2] >= args.pr_min_val_onsets
+            and a[0] / max(a[0] + a[1], 1) >= 0.3]
     chosen, cur = [], [np.zeros(len(v[1]), bool) for v in va]
     best_acc = [0, 0, 0, 0, 0]
     while len(chosen) < args.pr_tm_max and pool:
@@ -1339,8 +1344,12 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
         for i in pool:
             acc = total([c | f for c, f in zip(cur, fires[i])])
             fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
-            if fa <= faR and acc[2] > best_acc[2] and (best is None or (acc[2], -acc[1]) > (best[1][2], -best[1][1])):
-                best = (i, acc)
+            gain, cost = acc[2] - best_acc[2], acc[1] - best_acc[1]
+            if fa > faR or gain <= 0:
+                continue
+            score = gain / (max(cost, 0) + 1)
+            if best is None or (score, gain) > (best[2], best[1][2] - best_acc[2]):
+                best = (i, acc, score)
         if best is None:
             break
         chosen.append(best[0])
@@ -1577,7 +1586,7 @@ def main():
                         help="with --pr_timing: also timing RULES (the corrector's features as binary atoms, the head "
                              "rules' beam search on the armed frames, kept greedily on val at FA/min <= R's)")
     parser.add_argument("--pr_tm_cands", type=int, default=400, help="timing-rule candidates checked on val")
-    parser.add_argument("--pr_tm_max", type=int, default=15, help="timing rules kept at most")
+    parser.add_argument("--pr_tm_max", type=int, default=30, help="timing rules kept at most")
     parser.add_argument("--pr_ext", type=str, default="",
                         help="alarm_eval --ae_export json: other models' per-frame scores (AtomFormer, rule-lab rules) "
                              "of the head, evaluated with the same events at the FA/min of R (and of R + timing)")
