@@ -1,0 +1,18 @@
+{"note": "Diagnosis only (2026-12-06), batch 7 (the user on cases 046 / 055 / 044: the ego brakes because it closes in on a slower / standing vehicle in its lane, the gap shrinking): time to contact (gap / closing speed) instead of the headway (gap / own speed); truth (wq:) and the perceived p6 primitives (depth from the box bottom, closing speed from the depth and the box size, the object's speed = ego speed (odometry) - closing, selector lead = nearest in the ego's lane) side by side. Never part of the learned model.",
+ "hypotheses": [
+  {"name": "truth: TTC < 3 s", "rule": ["wq:lead_ttc<3", "ego:AV-Mov"]},
+  {"name": "truth: TTC < 4.6 s", "rule": ["wq:lead_ttc<4.6", "ego:AV-Mov"]},
+  {"name": "truth: TTC < 6 s", "rule": ["wq:lead_ttc<6", "ego:AV-Mov"]},
+  {"name": "truth: lead stands & headway < 4 s", "rule": ["wq:lead_speed<0.5", "wq:t_lead<4", "ego:AV-Mov"]},
+  {"name": "truth: lead stands & headway < 6 s", "rule": ["wq:lead_speed<0.5", "wq:t_lead<6", "ego:AV-Mov"]},
+  {"name": "truth: closing > 1 m/s & headway < 4 s", "rule": ["wq:lead_closing>1", "wq:t_lead<4", "ego:AV-Mov"]},
+  {"name": "perceived: lead TTC < 3 s", "rule": ["veh.lead:ttc<3", "ego:AV-Mov"]},
+  {"name": "perceived: lead TTC < 4 s", "rule": ["veh.lead:ttc<4", "ego:AV-Mov"]},
+  {"name": "perceived: lead TTC < 6 s", "rule": ["veh.lead:ttc<6", "ego:AV-Mov"]},
+  {"name": "perceived: lead TTC < 4 s, entered", "rule": ["veh.lead:ttc<4@[0-5)", "ego:AV-Mov"]},
+  {"name": "perceived: lead stands & headway < 4 s", "rule": ["veh.lead:v_obj<1", "veh.lead:hw<4", "ego:AV-Mov"]},
+  {"name": "perceived: closing > 3 m/s & headway < 4 s", "rule": ["veh.lead:closing>3", "veh.lead:hw<4", "ego:AV-Mov"]},
+  {"name": "perceived: lead Stop label & headway < 4 s", "rule": ["veh.lead:Stop", "veh.lead:hw<4", "ego:AV-Mov"]},
+  {"name": "perceived: lead brakes (R3, the lead)", "rule": ["veh.lead:Brake@[0-20)", "ego:AV-Mov"]},
+  {"name": "perceived: centre brakes (R3, the centre box)", "rule": ["veh.centre:Brake@[0-20)", "ego:AV-Mov"]}
+ ]}

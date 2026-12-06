@@ -72,13 +72,13 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "p5"
+VERSION = "p6"      # p6 (2026-12-06): depth-based closing speed / TTC / object speed / own lane, selector "lead"
 FPS = 10
 GROUPS = {"veh": ("Car", "Bus", "MedVeh", "LarVeh", "EmVeh"), "ped": ("Ped",), "cyc": ("Cyc", "Mobike"),
           "tl": ("TL",)}
 GROUP_OF = {c: g for g, cs in GROUPS.items() for c in cs}
-SELECTORS = {"veh": ("any", "centre", "largest"), "ped": ("any", "centre", "largest"),
-             "cyc": ("any", "centre", "largest"), "tl": ("largest",)}
+SELECTORS = {"veh": ("any", "centre", "largest", "lead"), "ped": ("any", "centre", "largest"),
+             "cyc": ("any", "centre", "largest", "lead"), "tl": ("largest",)}     # lead: the nearest in the ego's lane
 H_CUTS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32)
 OFF_CUTS = (0.025, 0.05, 0.1, 0.2, 0.4)
 Y_CUTS = (0.55, 0.6, 0.7, 0.8, 0.9)
@@ -88,6 +88,9 @@ LAT_CUTS = (0.02, 0.08)             # |d off / dt| image widths per s
 TAU_CUTS = (1, 2, 3, 4, 6, 8)
 TAU_LAT_CUTS = (1, 2, 4)
 HW_CUTS = (1, 2, 3, 4)              # s to reach the agent's position at the ego's speed (headway; depth from the box bottom)
+TTC_CUTS = (2, 3, 4, 6)             # s: depth / closing speed (time to contact along the line of sight)
+CLOSE_CUTS = (1, 3, 6)              # m/s closing speed (the depth shrinks)
+VOBJ_CUTS = (1, 3)                  # m/s: the object's own speed along the line of sight (ego speed - closing): ~0 stopped
 COUNT_CUTS = (1, 2, 4, 8)
 EGO_LOOM_CUTS = (0.05, 0.1, 0.2, 0.4)
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -125,7 +128,9 @@ GEO = ([f"h>{c}" for c in H_CUTS] + [f"h<{c}" for c in H_CUTS] + [f"off<{c}" for
        + [f"grows>{c}" for c in LOOM_CUTS] + [f"shrinks>{c}" for c in LOOM_CUTS] + ["size_steady"]
        + [f"to_centre>{c}" for c in LAT_CUTS] + [f"from_centre>{c}" for c in LAT_CUTS] + ["lateral_steady"]
        + [f"tau<{c}" for c in TAU_CUTS] + [f"tau_lat<{c}" for c in TAU_LAT_CUTS]
-       + [f"hw<{c}" for c in HW_CUTS] + [f"hw>={c}" for c in HW_CUTS])
+       + [f"hw<{c}" for c in HW_CUTS] + [f"hw>={c}" for c in HW_CUTS]
+       + [f"ttc<{c}" for c in TTC_CUTS] + [f"closing>{c}" for c in CLOSE_CUTS] + [f"v_obj<{c}" for c in VOBJ_CUTS]
+       + ["in_lane"])
 
 
 def families(labels):
@@ -211,16 +216,17 @@ def agent_quantities(box):
 def geo_states(q):
     """(T, len(GEO)) bool of one agent's quantities (nan: false)."""
     h, off, y, lo, la, tau, tl = (q[k] for k in ("h", "off", "bottom", "loom", "lat", "tau", "tau_lat"))
-    hw = q.get("hw")
-    if hw is None:
-        hw = np.full(len(h), np.nan)
+    nan = np.full(len(h), np.nan)
+    hw, ttc, vc, vo, ln = (q.get(k, nan) for k in ("hw", "ttc", "closing", "v_obj", "in_lane"))
     with np.errstate(invalid="ignore"):
         cols = ([h > c for c in H_CUTS] + [h < c for c in H_CUTS] + [off < c for c in OFF_CUTS]
                 + [off > c for c in OFF_CUTS] + [y > c for c in Y_CUTS] + [y < c for c in Y_CUTS]
                 + [lo > c for c in LOOM_CUTS] + [lo < -c for c in LOOM_CUTS] + [np.abs(lo) < LOOM_CUTS[0]]
                 + [la < -c for c in LAT_CUTS] + [la > c for c in LAT_CUTS] + [np.abs(la) < LAT_CUTS[0]]
                 + [tau < c for c in TAU_CUTS] + [tl < c for c in TAU_LAT_CUTS]
-                + [hw < c for c in HW_CUTS] + [np.isfinite(hw) & (hw >= c) for c in HW_CUTS])
+                + [hw < c for c in HW_CUTS] + [np.isfinite(hw) & (hw >= c) for c in HW_CUTS]
+                + [ttc < c for c in TTC_CUTS] + [vc > c for c in CLOSE_CUTS] + [vo < c for c in VOBJ_CUTS]
+                + [ln > 0.5])
     return np.stack(cols, axis=1)
 
 
@@ -230,6 +236,13 @@ def select_index(qs, present, which):
     T = present.shape[1] if present.ndim == 2 else 0
     if not len(qs):
         return np.full(T, -1)
+    if which == "lead":             # the nearest agent in the ego's lane (ground-plane depth / lateral offset)
+        Zs = np.stack([np.where(np.nan_to_num(q.get("in_lane", np.zeros(T)), nan=0.0) > 0.5, q["Z"], np.inf)
+                       if "Z" in q else np.full(T, np.inf) for q in qs])
+        Zs = np.where(present & np.isfinite(Zs), Zs, np.inf)
+        idx = Zs.argmin(axis=0)
+        idx[~np.isfinite(Zs.min(axis=0))] = -1
+        return idx
     H = np.stack([np.nan_to_num(q["h"], nan=-1.0) for q in qs])           # (A, T)
     ok = present.copy()
     if which == "centre":
@@ -279,23 +292,41 @@ def calibrate_horizon(agents):
 
 
 def add_headway(vid, T, agents):
-    """Headway of every agent (s to reach its position at the ego's speed): depth from the box bottom on the ground
-    plane (geo3d: Z = F_Y * CAM_H / (y2 - horizon), the horizon fitted per video) / the ego's speed (odometry,
-    background knowledge; only with --pr_bk on, else unknown)."""
-    if not _G.get("bk") or not _G.get("truth"):
-        return
-    from src.exp_roadpp import concept_loop
-    from src.exp_roadpp.geo3d import CAM_H, F_Y, MAX_Z
-    sp = world_q(vid, T)[:, concept_loop.QUANT.index("speed")]
+    """Depth quantities of every agent (p6; stored as r["dq"], read by the GEO states): the ground-plane depth Z from
+    the box bottom (geo3d: Z = F_Y * CAM_H / (y2 - horizon), the horizon fitted per video) and the lateral offset X;
+    in_lane = |X| < half a lane (+ a depth tolerance); the closing speed = the mean of -dZ/dt and Z * d ln h / dt
+    (over RATE_K frames); ttc = Z / closing (closing > 0.5 m/s). With the ego's speed (odometry, background knowledge:
+    --pr_bk on, else unknown): the headway Z / speed and the object's own speed along the line of sight
+    v_obj = speed - closing (~0: it stands)."""
+    from src.exp_roadpp.geo3d import CAM_H, DEPTH_TOL, F_X, F_Y, LANE_W, MAX_Z
+    sp = None
+    if _G.get("bk") and _G.get("truth"):
+        from src.exp_roadpp import concept_loop
+        sp = world_q(vid, T)[:, concept_loop.QUANT.index("speed")]
     hz = calibrate_horizon(agents)
+    dt = RATE_K / FPS
     for r in agents.values():
         if r["group"] == "tl":
             continue
-        d = r["box"][:, 3] - hz
+        b = r["box"]
+        d = b[:, 3] - hz
         with np.errstate(invalid="ignore", divide="ignore"):
             Z = np.where((d > 1e-3), F_Y * CAM_H / d, np.nan)
             Z = np.where(Z <= MAX_Z, Z, np.nan)
-            r["hw"] = Z / np.maximum(sp, 0.5)
+            X = (0.5 - (b[:, 0] + b[:, 2]) / 2) * Z / F_X
+            lane = np.where(np.isfinite(X), (np.abs(X) < LANE_W / 2 + DEPTH_TOL * Z).astype(float), np.nan)
+            vd = np.full(T, np.nan)
+            if T > RATE_K:
+                vd[RATE_K:] = -(Z[RATE_K:] - Z[:-RATE_K]) / dt
+            vs = Z * np.expm1(agent_quantities(b)["loom"] * dt) / dt     # Z ~ 1 / h: = Z(t - dt) - Z(t) per dt
+            vc = np.where(np.isfinite(vd) & np.isfinite(vs), (vd + vs) / 2, np.where(np.isfinite(vd), vd, vs))
+            ttc = np.where(vc > 0.5, Z / vc, np.inf)
+            ttc[~np.isfinite(vc)] = np.nan
+            dq = {"Z": Z, "in_lane": lane, "closing": vc, "ttc": ttc}
+            if sp is not None:
+                dq["hw"] = Z / np.maximum(sp, 0.5)
+                dq["v_obj"] = sp - vc
+        r["dq"] = dq
 
 
 def add_agent_concepts(T, agents):
@@ -753,8 +784,8 @@ def label_counts(path):
 
 def agent_state(r, q, voc, fam, T):
     """(T, len(group_states)) bool states of one agent: GEO, its labels, its label families."""
-    if "hw" in r:
-        q = {**q, "hw": r["hw"]}
+    if "dq" in r:
+        q = {**q, **r["dq"]}
     lab = np.stack([r["lab"].get(n, np.zeros(T, bool)) for n in voc], axis=1) if voc else np.zeros((T, 0), bool)
     fm = (np.stack([lab[:, [voc.index(m) for m in mem]].any(axis=1) for mem in fam.values()], axis=1)
           if fam else np.zeros((T, 0), bool))
@@ -770,7 +801,7 @@ def video_atoms(T, agents, ego, vocab, ego_labels):
         fam = families(voc)
         st_names = group_states(voc)
         recs = [r for r in agents.values() if r["group"] == g]
-        qs = [agent_quantities(r["box"]) for r in recs]
+        qs = [{**agent_quantities(r["box"]), **r.get("dq", {})} for r in recs]
         if g != "tl":
             ego_loom += [q["loom"] for q in qs]
         S, E = [], []
@@ -2061,6 +2092,9 @@ def main():
                         m &= ~c_ if a.startswith("!") else c_
                     hyp_ev[h["name"]] = [x + y for x, y in zip(hyp_ev[h["name"]], event_counts(
                         m, onsets, active, args.pr_episode_gap, args.pr_event_lead))]
+                    ma_ = m & ~active                   # the test onsets it detects (per-case lookups)
+                    h.setdefault("det_onsets", []).extend(
+                        [vid, int(o)] for o in onsets if ma_[max(0, o - args.pr_event_lead):o].any())
                 for nm_, rs in sets.items():
                     fs = [fires(r, "test", Xf, Bf) for r in rs]
                     u = np.logical_or.reduce(fs) if fs else np.zeros(len(Xf), bool)
@@ -2729,7 +2763,7 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW,
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep,
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
                    "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()
                                                            if k in ("event_precision", "event_recall", "fa_per_min")},

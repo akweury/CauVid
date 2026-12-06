@@ -456,3 +456,8 @@ invention + timing corrector; baselines GBM / AtomFormer / rule-lab rules (alarm
 same per-track event evaluation. L2 on gallus (atoms in its local cache); PAR=6 prim runs at once:
 screen -dmS agents bash -c "bash scripts/agent_heads.sh 3; exec bash"
 Summary: sumo_ped_l2/sync/<time>_agent_heads_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## lead_ttc (2026-12-06): prim_rules p6 - closing speed / TTC / standing lead (v_obj) / own lane from the box depth and
+the ego's speed (odometry), selector veh.lead (nearest in the ego's lane); main + truth with hypotheses/brake_h7.json:
+screen -dmS leadttc bash -c "bash scripts/lead_ttc.sh; exec bash"          (LEVELS="l1 l2" for both levels)
+Summary: sumo_ped_l2/sync/<time>_lead_ttc_all/summary.md (./sync_results.sh -e sumo_ped_l2)
