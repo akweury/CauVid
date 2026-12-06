@@ -336,10 +336,15 @@ BK_TIME = (1, 2, 3, 4, 6)               # s = that distance / the ego's speed (o
 BK_SINCE = (0.5, 1, 2, 3)               # s since crossing the stop line (in the junction)
 BK_IN_D = (5, 10, 20)                   # m driven since the stop line
 BK_EXIT_T = (1, 2, 3)                   # s to the junction's exit at the current speed
-BK = (["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right",
-       "bk:in_junction"] + [f"bk:dist_junction<{d}" for d in BK_DIST] + [f"bk:t_junction<{t}" for t in BK_TIME]
-      + [f"bk:t_since_stopline<{t}" for t in BK_SINCE] + [f"bk:d_in_junction<{d}" for d in BK_IN_D]
-      + [f"bk:t_exit<{t}" for t in BK_EXIT_T])
+BK_STATE = ["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right",
+            "bk:in_junction"]
+BK_LADDER = ([f"bk:dist_junction<{d}" for d in BK_DIST] + [f"bk:t_junction<{t}" for t in BK_TIME]
+             + [f"bk:t_since_stopline<{t}" for t in BK_SINCE] + [f"bk:d_in_junction<{d}" for d in BK_IN_D]
+             + [f"bk:t_exit<{t}" for t in BK_EXIT_T])
+BK_EVENTS = ("[0-5)", "[5-10)", "[0-20)")      # "became true a..b frames ago" of every ladder atom (onset timing)
+# every ladder atom also as ">=" (intervals: < hi & >= lo) and as its onset events (a few frames suffice)
+BK = (BK_STATE + BK_LADDER + [n.replace("<", ">=") for n in BK_LADDER]
+      + [f"{n}@{w}" for n in BK_LADDER for w in BK_EVENTS])
 
 
 def bk_cols(vid, T):
@@ -371,7 +376,16 @@ def bk_cols(vid, T):
         ts = [q("t_since_stopline") < t for t in BK_SINCE]
         di = [q("d_since_stopline") < d for d in BK_IN_D]
         te = [q("t_exit") < t for t in BK_EXIT_T]
-    return np.stack([must, has, ped, tn, tl_, tr_, inj] + dj + tj + ts + di + te, axis=1)
+        vals = [q("to_junction")] * len(BK_DIST) + [q("t_junction")] * len(BK_TIME) \
+            + [q("t_since_stopline")] * len(BK_SINCE) + [q("d_since_stopline")] * len(BK_IN_D) \
+            + [q("t_exit")] * len(BK_EXIT_T)
+        lad = dj + tj + ts + di + te
+        ge = [np.isfinite(v) & ~l for v, l in zip(vals, lad)]          # defined and not below the cut
+    L = np.stack(lad, axis=1)
+    ev = in_ranges(run_ages(L))                                        # (T, ladder, RANGES)
+    ridx = [RANGE_NAMES.index(w) for w in BK_EVENTS]
+    evs = [ev[:, i, r] for i in range(L.shape[1]) for r in ridx]
+    return np.stack([must, has, ped, tn, tl_, tr_, inj] + lad + ge + evs, axis=1)
 
 
 def truth_quantities(path):
