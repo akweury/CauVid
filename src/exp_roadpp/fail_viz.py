@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 TARGET = ("approach, turning", "pedestrian ahead (no R1)", "approach, straight", "in junction, turning",
-          "red / amber light", "R3 lead brakes (injected)", "R1 pedestrian (injected)")
+          "red / amber light", "slower lead", "car following", "R3 lead brakes (injected)", "R1 pedestrian (injected)")
 KEYS_S = (3.0, 2.0, 1.0, 0.5, 0.0)
 LOOK = 30                                   # frames before the onset the perception predicate may fire
 
@@ -43,7 +43,7 @@ def _winit(cfg):
     _W.update(cfg)
     from src.exp_roadpp import prim_rules as pr
     pr._init(cfg["labels"], cfg["vocab"], cfg["ego_labels"], cfg["head"], 1.0, cfg["names"], (), None, cfg["inv"],
-             cfg["names_prim"])
+             cfg["names_prim"], cfg.get("truth"), bool(cfg.get("truth")))
 
 
 def video_cases(path):
@@ -55,6 +55,16 @@ def video_cases(path):
     onsets = pr.head_onsets(ego, pr._G["head"], T)
     if not onsets:
         return []
+    lead_ttc = np.full(T, np.nan)            # perceived (p6): the TTC of the nearest vehicle in the ego's lane
+    if pr._G.get("truth"):
+        pr.add_headway(vid, T, agents)
+        recs = [r for r in agents.values() if r["group"] == "veh" and "dq" in r]
+        if recs:
+            qs = [{**pr.agent_quantities(r["box"]), **r["dq"]} for r in recs]
+            present = np.stack([~np.isnan(q["h"]) for q in qs])
+            idx = pr.select_index(qs, present, "lead")
+            for t_ in np.nonzero(idx >= 0)[0]:
+                lead_ttc[t_] = qs[idx[t_]]["ttc"][t_]
     X = pr.video_atoms(T, agents, ego, pr._G["vocab"], pr._G["ego_labels"])
     P = pr.inv_cols(X, pr._G["names_prim"], pr._G["inv"]) if pr._G["inv"] else np.zeros((T, 0), bool)
     tl = np.zeros(T, bool)
@@ -86,6 +96,7 @@ def video_cases(path):
                                "to_junction": q("to_junction")[lo:hi].tolist(), "speed": q("speed")[lo:hi].tolist(),
                                "must_yield": must[lo:hi].astype(int).tolist(), "tl_box": tl[lo:hi].astype(int).tolist(),
                                "turn_deg": q("ego_turn_deg")[lo:hi].tolist(),
+                               "ttc_truth": q("lead_ttc")[lo:hi].tolist(), "ttc_lead": lead_ttc[lo:hi].tolist(),
                                "turn_next": np.nan_to_num(q("ego_turn_next")[lo:hi], nan=0).astype(int).tolist(),
                                "brake": active[lo:hi].astype(int).tolist(),
                                **{pd["name"]: P[lo:hi, j].astype(int).tolist()
@@ -180,6 +191,11 @@ def timeline_image(case, width):
     tj = np.clip(np.array(s["t_junction"], float), 0, 8)
     ax.plot(t, tj, color="#1f77b4", lw=2, label="truth: s to the stop line (clip 8)")
     ax.plot(t, np.array(s["speed"], float) / 2, color="#7f7f7f", lw=1, label="speed / 2 (m/s)")
+    if "ttc_truth" in s:                 # closing in on the lead: truth vs perceived (box depth, p6)
+        ax.plot(t, np.clip(np.array(s["ttc_truth"], float), 0, 8), color="#2ca02c", lw=1.8,
+                label="truth: TTC to the lead (s, clip 8)")
+        ax.plot(t, np.clip(np.array(s["ttc_lead"], float), 0, 8), color="#2ca02c", lw=1.2, ls="--",
+                label="perceived: TTC veh.lead (s, clip 8)")
     if s.get("gbm"):
         gs = np.array(s["gbm"], float)
         ax.plot(t[:len(gs)], gs * 8, color="#8c564b", lw=1.5, label="GBM score x 8")
@@ -306,8 +322,14 @@ def main():
             if (vid, o + d) in causes:
                 return causes[(vid, o + d)]
         return "unknown"
+    truth = None
+    if (dataset / "meta" / "world").exists():      # the ego's speed (odometry) for the perceived TTC (p6)
+        from src.exp_roadpp import concept_loop as cl_
+        truth = {"world_dir": str(dataset / "meta" / "world"), "dataset": str(dataset),
+                 "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / cl_.VERSION / args.exp)}
+        Path(truth["cache_dir"]).mkdir(parents=True, exist_ok=True)
     cfg = {"labels": labels_json, "vocab": vocab, "ego_labels": ego_labels, "head": args.fv_head, "names": names,
-           "names_prim": names_prim, "inv": inv, "dataset": str(dataset)}
+           "names_prim": names_prim, "inv": inv, "dataset": str(dataset), "truth": truth}
     cases = []
     with ProcessPoolExecutor(args.fv_workers, initializer=_winit, initargs=(cfg,)) as ex:
         for cs in ex.map(video_cases, paths, chunksize=4):
@@ -325,9 +347,11 @@ def main():
             if p_ is None:
                 c["group"] = "-"
                 continue
-            dr, dg = p_.get("det_T", p_.get("det_R")), p_.get("det_gbm")     # the final system: R + timing if run
-            c["group"] = "R hit" if dr else ("R late" if p_.get("late_R") else
-                                             ("R missed, GBM hit" if dg else "both missed"))
+            dr, dg = p_.get("det_R"), p_.get("det_gbm")         # the rules R alone (the GBM timing corrector: a row)
+            o_ = c["onset"]
+            early_ = any(o_ - 60 <= a < o_ - 20 for a in p_.get("alarm_R", []))
+            c["group"] = "R hit" if dr else ("R late" if p_.get("late_R") else ("R early" if early_ else
+                                             ("R missed, GBM hit" if dg else "both missed")))
             if "alarm_T" in p_:
                 alT = set(p_["alarm_T"])
                 c["series"]["rules_R+timing"] = [int(t in alT) for t in c["series"]["t"]]

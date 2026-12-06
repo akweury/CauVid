@@ -471,3 +471,8 @@ Summary: sumo_ped_l2/sync/<time>_tm_rules_all/summary.md (./sync_results.sh -e s
 alarm one of them), alarm at a val threshold (FA/min <= R's); vs R and the GBM at the same FA/min. L2 brake / stop, L1:
 screen -dmS cards bash -c "bash scripts/scorecards.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_scorecards_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## fail_now (2026-12-06): the current failures of L2 AV-Brake (rules R of p6, groups R hit / early / late / GBM only /
+both missed; timeline with the TTC to the lead, truth and perceived):
+screen -dmS failnow bash -c "bash scripts/fail_now.sh; exec bash"
+Results: sumo_ped_l2/sync/<time>_fail_viz/ (./sync_results.sh -e sumo_ped_l2)
