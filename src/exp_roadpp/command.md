@@ -461,3 +461,8 @@ Summary: sumo_ped_l2/sync/<time>_agent_heads_all/summary.md (./sync_results.sh -
 the ego's speed (odometry), selector veh.lead (nearest in the ego's lane); main + truth with hypotheses/brake_h7.json:
 screen -dmS leadttc bash -c "bash scripts/lead_ttc.sh; exec bash"          (LEVELS="l1 l2" for both levels)
 Summary: sumo_ped_l2/sync/<time>_lead_ttc_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## tm_rules (2026-12-06): timing RULES (--pr_tm_rules, default on with --pr_timing): the corrector's features as binary
+atoms, beam search on the frames after an R alarm, kept greedily on val at R's FA/min; vs the GBM corrector.
+screen -dmS tmrules bash -c "bash scripts/tm_rules.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_tm_rules_all/summary.md (./sync_results.sh -e sumo_ped_l2)
