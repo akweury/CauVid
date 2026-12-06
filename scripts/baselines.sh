@@ -39,13 +39,18 @@ level() {   # level <ds> <exp> <run_id> <rule-lab tag>
   echo "[bl] $ds done ($(date '+%F %T'))"
 }
 echo "[bl] start ($(date '+%F %T')); heads $HEADS"
-level l1 sumo_ped_l1 20261204-pedl1_lab pedl1
-level l2 sumo_ped_l2 20261206-pedl2 l2all
+LEVELS=${LEVELS:-"l1 l2"}           # e.g. LEVELS=l2 (the L2 atoms live on felis, the machine of ped_l2.sh)
+for L in $LEVELS; do
+  case $L in
+    l1) level l1 sumo_ped_l1 20261204-pedl1_lab pedl1 ;;
+    l2) level l2 sumo_ped_l2 20261206-pedl2 l2all ;;
+  esac
+done
 OUT=$OUT_ROOT/sumo_ped_l2/sync/$(date '+%Y%m%d-%H%M%S')_baselines_all
 mkdir -p "$OUT"
 {
   echo "# Rules vs GBM vs AtomFormer vs rule-lab rules, one event evaluation (L1, L2)"
-  for ds in l1 l2; do
+  for ds in $LEVELS; do
     for H in $HEADS; do
       p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/bl_${ds}_${H}.log" | tail -1)
       echo; echo "## $ds $H"; echo
