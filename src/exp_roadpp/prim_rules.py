@@ -1244,6 +1244,33 @@ def rule_events(Xf, R, onsets, active, gap, lead, batch=4000):
     return tp, fp, det
 
 
+# ---------------------------------------------------------------- scorecards (p6c, 2026-12-06)
+SC_SIZES = (4, 6, 8, 12)            # literals per card at most
+
+
+def fit_card(F, y, w, M, max_pts=5):
+    """A scorecard: <= M literals of F (rows, bool) with integer points in [-max_pts, max_pts]: an L1 logistic path
+    (weighted rows) picks the literals (the largest C with <= M non-zero), an L2 refit on them gives the weights,
+    scaled to the largest |weight| = max_pts and rounded (zero points dropped). Returns (columns, points)."""
+    from sklearn.linear_model import LogisticRegression
+    Ff = F.astype(np.float32)
+    sw = w / w.mean()
+    best = None
+    for C in np.logspace(-4, 1, 26):
+        m = LogisticRegression(penalty="l1", solver="liblinear", C=C, max_iter=300).fit(Ff, y, sample_weight=sw)
+        nz = np.nonzero(m.coef_[0])[0]
+        if len(nz) > M:
+            break
+        best = nz
+    if best is None or not len(best):
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    m = LogisticRegression(C=1.0, max_iter=1000).fit(Ff[:, best], y, sample_weight=sw)
+    c = m.coef_[0]
+    pts = np.round(c / max(np.abs(c).max(), 1e-9) * max_pts).astype(np.int64)
+    keep = pts != 0
+    return best[keep], pts[keep]
+
+
 # ---------------------------------------------------------------- timing rules (p6b, 2026-12-06)
 TM_LAST = (0, 5, 10, 20, 40)        # frames since R last alarmed
 TM_FIRST = (5, 10, 20, 40)          # frames the corrector has been armed
@@ -1634,6 +1661,12 @@ def main():
                         help="with --pr_timing: also timing RULES (the corrector's features as binary atoms, the head "
                              "rules' beam search on the armed frames, kept greedily on val at FA/min <= R's)")
     parser.add_argument("--pr_tm_cands", type=int, default=400, help="timing-rule candidates checked on val")
+    parser.add_argument("--pr_scorecard", type=str, default="True",
+                        help="scorecards: integer points over <= 4 / 6 / 8 / 12 literals (R's alarm one of them; L1 "
+                             "logistic selection, rounded weights), alarm when the sum reaches a threshold (val: the "
+                             "most onsets at FA/min <= R's); vs the GBM at the same test FA/min")
+    parser.add_argument("--pr_sc_pool", type=int, default=300, help="candidate literals of the cards (most enriched)")
+    parser.add_argument("--pr_sc_points", type=int, default=5, help="points of the strongest literal")
     parser.add_argument("--pr_tm_max", type=int, default=30, help="timing rules kept at most")
     parser.add_argument("--pr_ext", type=str, default="",
                         help="alarm_eval --ae_export json: other models' per-frame scores (AtomFormer, rule-lab rules) "
@@ -2586,6 +2619,84 @@ def main():
             tmr["time_s"] = time.time() - t_tm
             inv_rep["timing"] = tmr
             print(f"[Prim] timing corrector: {tmr.get('test', {}).get('timed')}; {tmr['time_s']:.0f} s", flush=True)
+        # scorecards (2026-12-06): integer points over a few literals (R's alarm one of them), alarm at a threshold
+        if args.pr_scorecard == "True" and sets.get("R"):
+            t_sc = time.time()
+            rsR_ = sets["R"]
+
+            def r_col(s_, X=None, B=None):
+                fs = [fires(r, s_, X, B) for r in rsR_]
+                return np.logical_or.reduce(fs)
+            Xtr_, ytr_ = data["train"]["X"], yv["train"]
+            dif_ = np.abs(Xtr_[ytr_].mean(0) - Xtr_[~ytr_].mean(0))
+            learned_ = np.array([learned(a) for a in range(Xtr_.shape[1])])
+            dif_[learned_] = -1                      # a concept-model literal never alone; keep them out of the cards
+            cols_ = np.argsort(-dif_)[:args.pr_sc_pool]
+            Ftr = np.concatenate([Xtr_[:, cols_], r_col("train")[:, None]], axis=1)
+            fnames = [names[c] for c in cols_] + ["R alarms (rule set R)"]
+            cards = {}
+            for M in SC_SIZES:
+                cards[M] = fit_card(Ftr, ytr_, np.where(ytr_, 1.0, w), M, args.pr_sc_points)
+                print(f"[Prim] scorecard {M}: " + ", ".join(f"{p_:+d} {fnames[j]}" for j, p_ in zip(*cards[M])),
+                      flush=True)
+            del Ftr
+            per_ = {"val": [], "test": []}
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+                for s_ in ("val", "test"):
+                    for vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths[s_]):
+                        Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                        u_ = r_col(s_, Xf, Bf)
+                        Ff = np.concatenate([Xf[:, cols_], u_[:, None]], axis=1)
+                        scs = {M: (Ff[:, sel].astype(np.int32) @ pts if len(sel) else np.zeros(len(Xf), np.int32))
+                               for M, (sel, pts) in cards.items()}
+                        per_[s_].append((vid, scs, u_, onsets, active))
+
+            def acc_of(lst, f_of):
+                acc = [0, 0, 0, 0, 0]
+                for vid, scs, u_, onsets, active in lst:
+                    acc = [x + y for x, y in zip(acc, event_counts(f_of(scs, u_), onsets, active, args.pr_episode_gap,
+                                                                    args.pr_event_lead))]
+                return acc
+            fa_ = lambda a: a[1] / max(a[4] / FPS / 60, 1e-9)
+            ev_ = lambda a: {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
+                             "fa_per_min": fa_(a)}
+            accRv = acc_of(per_["val"], lambda scs, u_: u_)
+            sc_rep = {"R_val": ev_(accRv), "R_test": ev_(acc_of(per_["test"], lambda scs, u_: u_)), "cards": {}}
+            for M, (sel, pts) in cards.items():
+                vals_ = np.unique(np.concatenate([v[1][M] for v in per_["val"]])) if per_["val"] else []
+                best_ = None
+                for th in vals_:
+                    a = acc_of(per_["val"], lambda scs, u_, M=M, th=th: scs[M] >= th)
+                    if fa_(a) <= fa_(accRv) and (best_ is None or (a[2], -a[1]) > (best_[1][2], -best_[1][1])):
+                        best_ = (int(th), a)
+                if best_ is None:
+                    continue
+                th = best_[0]
+                at = [0, 0, 0, 0, 0]
+                czn, czd = Counter(), Counter()
+                for vid, scs, u_, onsets, active in per_["test"]:
+                    f_ = scs[M] >= th
+                    at = [x + y for x, y in zip(at, event_counts(f_, onsets, active, args.pr_episode_gap,
+                                                                  args.pr_event_lead))]
+                    for o in onsets:
+                        czn[cause((vid, o))] += 1
+                        czd[cause((vid, o))] += bool((f_ & ~active)[max(0, o - args.pr_event_lead):o].any())
+                gb_ = None
+                if gbm_scores:                     # the GBM at the card's test FA/min
+                    allsc_ = np.concatenate([g_[0] for g_ in gbm_scores])
+                    for th2 in np.unique(np.quantile(allsc_, np.linspace(0.5, 0.9995, 80))):
+                        a2 = [0, 0, 0, 0, 0]
+                        for sc2, o_, a_, *_r in gbm_scores:
+                            a2 = [x + y for x, y in zip(a2, event_counts(sc2 >= th2, o_, a_, args.pr_episode_gap,
+                                                                          args.pr_event_lead))]
+                        if fa_(a2) <= fa_(at) and (gb_ is None or a2[2] > gb_[2]):
+                            gb_ = a2
+                sc_rep["cards"][M] = {"items": [[int(p_), fnames[j]] for j, p_ in zip(sel, pts)], "threshold": th,
+                                      "val": ev_(best_[1]), "test": ev_(at), "gbm": ev_(gb_) if gb_ else None,
+                                      "by_cause": {c: (czn[c], czd[c] / max(czn[c], 1)) for c in czn}}
+                print(f"[Prim] scorecard {M} (>= {th}): test {ev_(at)}; GBM {ev_(gb_) if gb_ else None}", flush=True)
+            sc_rep["time_s"] = time.time() - t_sc
+            inv_rep["scorecards"] = sc_rep
         # the budgets: the largest prefix within each budget; the GBM's best threshold within it
         n_cz = bud.get("n_cz", Counter())
         btab = {}
@@ -2888,6 +2999,31 @@ def main():
             else:
                 md.append(f"No timing rule kept ({trr.get('error', 'none raises the val detections at R FA/min')}).")
             md.append("")
+    scr = inv_rep.get("scorecards") if inv_rep else None
+    if scr:
+        g3 = lambda d: "-" if not d else f"{d['event_precision']:.3f} / {d['event_recall']:.3f} / {d['fa_per_min']:.2f}"
+        md += ["## Scorecards: points over a few literals, alarm when the sum reaches a threshold", "",
+               f"Per card <= M literals from the {args.pr_sc_pool} most enriched atoms and R's alarm (L1 logistic "
+               f"selection on the train rows, L2 refit, weights rounded to integer points, the strongest "
+               f"{args.pr_sc_points}); threshold on val: the most onsets at FA/min <= R's (val R: {g3(scr['R_val'])}). "
+               "Test cells: event P / R / FA/min; the GBM at the card's test FA/min.", "",
+               "| card | threshold | test | GBM at its FA/min | R (rules alone) |", "|---|---|---|---|---|"]
+        for M, c in scr["cards"].items():
+            md.append(f"| <= {M} literals ({len(c['items'])}) | >= {c['threshold']} | {g3(c['test'])} | {g3(c['gbm'])} | "
+                      f"{g3(scr['R_test'])} |")
+        md.append("")
+        for M, c in scr["cards"].items():
+            md += [f"Card <= {M} (alarm at >= {c['threshold']} points): "
+                   + "; ".join(f"{p_:+d} {n_}" for p_, n_ in sorted(c["items"], key=lambda x: -abs(x[0]))), ""]
+        causes_ = sorted({k for c in scr["cards"].values() for k in c["by_cause"]},
+                         key=lambda k: -max(c["by_cause"].get(k, (0, 0))[0] for c in scr["cards"].values()))
+        md += ["| cause | test onsets | " + " | ".join(f"card <= {M}" for M in scr["cards"]) + " |",
+               "|---|---|" + "---|" * len(scr["cards"])]
+        for k in causes_[:10]:
+            n_ = max(c["by_cause"].get(k, (0, 0))[0] for c in scr["cards"].values())
+            md.append(f"| {k} | {n_} | " + " | ".join(f"{c['by_cause'].get(k, (0, float('nan')))[1]:.2f}"
+                                                     for c in scr["cards"].values()) + " |")
+        md.append("")
     btab = inv_rep.get("budgets") if inv_rep else None
     if btab:
         md += ["## Fixed false-alarm budgets (events, tolerance %.0f s)" % (args.pr_event_lead / FPS), "",
@@ -3010,6 +3146,7 @@ def main():
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
                    "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep,
+                   "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
                    "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()
                                                            if k in ("event_precision", "event_recall", "fa_per_min")},

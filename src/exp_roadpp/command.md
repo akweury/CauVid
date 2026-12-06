@@ -466,3 +466,8 @@ Summary: sumo_ped_l2/sync/<time>_lead_ttc_all/summary.md (./sync_results.sh -e s
 atoms, beam search on the frames after an R alarm, kept greedily on val at R's FA/min; vs the GBM corrector.
 screen -dmS tmrules bash -c "bash scripts/tm_rules.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_tm_rules_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## scorecards (2026-12-06): prim_rules p6c --pr_scorecard (default on): integer points over <= 4/6/8/12 literals (R's
+alarm one of them), alarm at a val threshold (FA/min <= R's); vs R and the GBM at the same FA/min. L2 brake / stop, L1:
+screen -dmS cards bash -c "bash scripts/scorecards.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_scorecards_all/summary.md (./sync_results.sh -e sumo_ped_l2)
