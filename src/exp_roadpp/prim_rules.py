@@ -86,6 +86,7 @@ LOOM_CUTS = (0.05, 0.2)             # |d ln h / dt| per s: the first is the stea
 LAT_CUTS = (0.02, 0.08)             # |d off / dt| image widths per s
 TAU_CUTS = (1, 2, 3, 4, 6, 8)
 TAU_LAT_CUTS = (1, 2, 4)
+HW_CUTS = (1, 2, 3, 4)              # s to reach the agent's position at the ego's speed (headway; depth from the box bottom)
 COUNT_CUTS = (1, 2, 4, 8)
 EGO_LOOM_CUTS = (0.05, 0.1, 0.2, 0.4)
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -120,7 +121,8 @@ GEO = ([f"h>{c}" for c in H_CUTS] + [f"h<{c}" for c in H_CUTS] + [f"off<{c}" for
        + [f"off>{c}" for c in OFF_CUTS] + [f"bottom>{c}" for c in Y_CUTS] + [f"bottom<{c}" for c in Y_CUTS]
        + [f"grows>{c}" for c in LOOM_CUTS] + [f"shrinks>{c}" for c in LOOM_CUTS] + ["size_steady"]
        + [f"to_centre>{c}" for c in LAT_CUTS] + [f"from_centre>{c}" for c in LAT_CUTS] + ["lateral_steady"]
-       + [f"tau<{c}" for c in TAU_CUTS] + [f"tau_lat<{c}" for c in TAU_LAT_CUTS])
+       + [f"tau<{c}" for c in TAU_CUTS] + [f"tau_lat<{c}" for c in TAU_LAT_CUTS]
+       + [f"hw<{c}" for c in HW_CUTS] + [f"hw>={c}" for c in HW_CUTS])
 
 
 def families(labels):
@@ -206,12 +208,16 @@ def agent_quantities(box):
 def geo_states(q):
     """(T, len(GEO)) bool of one agent's quantities (nan: false)."""
     h, off, y, lo, la, tau, tl = (q[k] for k in ("h", "off", "bottom", "loom", "lat", "tau", "tau_lat"))
+    hw = q.get("hw")
+    if hw is None:
+        hw = np.full(len(h), np.nan)
     with np.errstate(invalid="ignore"):
         cols = ([h > c for c in H_CUTS] + [h < c for c in H_CUTS] + [off < c for c in OFF_CUTS]
                 + [off > c for c in OFF_CUTS] + [y > c for c in Y_CUTS] + [y < c for c in Y_CUTS]
                 + [lo > c for c in LOOM_CUTS] + [lo < -c for c in LOOM_CUTS] + [np.abs(lo) < LOOM_CUTS[0]]
                 + [la < -c for c in LAT_CUTS] + [la > c for c in LAT_CUTS] + [np.abs(la) < LAT_CUTS[0]]
-                + [tau < c for c in TAU_CUTS] + [tl < c for c in TAU_LAT_CUTS])
+                + [tau < c for c in TAU_CUTS] + [tl < c for c in TAU_LAT_CUTS]
+                + [hw < c for c in HW_CUTS] + [np.isfinite(hw) & (hw >= c) for c in HW_CUTS])
     return np.stack(cols, axis=1)
 
 
@@ -241,6 +247,51 @@ def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra
           truth=None, bk=False, ac=None):
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
               bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth, bk=bk, ac=ac)
+
+
+def calibrate_horizon(agents):
+    """The image row of the horizon of one video (geo3d.calibrate in numpy): Car boxes on the ground, bottom y2 =
+    horizon + r * height, least squares refit without outliers; 0.5 with fewer than 20 boxes."""
+    from src.exp_roadpp.geo3d import EDGE
+    hs, ys = [], []
+    for r in agents.values():
+        if r.get("cls") != "Car":
+            continue
+        b = r["box"][~np.isnan(r["box"][:, 3])]
+        ok = (b[:, 0] > EDGE) & (b[:, 2] < 1 - EDGE) & (b[:, 1] > EDGE) & (b[:, 3] < 1 - EDGE) & (b[:, 3] - b[:, 1] > 0.01)
+        hs.append(b[ok, 3] - b[ok, 1]); ys.append(b[ok, 3])
+    h = np.concatenate(hs) if hs else np.zeros(0)
+    y2 = np.concatenate(ys) if ys else np.zeros(0)
+    if len(h) < 20:
+        return 0.5
+    A = np.stack([np.ones_like(h), h], 1)
+    keep = np.ones(len(h), bool)
+    for _ in range(2):
+        sol = np.linalg.lstsq(A[keep], y2[keep], rcond=None)[0]
+        res = np.abs(y2 - A @ sol)
+        mad = max(float(np.median(res[keep])), 1e-4)
+        keep = res <= 3 * 1.4826 * mad
+    return float(np.clip(sol[0], 0.3, 0.7))
+
+
+def add_headway(vid, T, agents):
+    """Headway of every agent (s to reach its position at the ego's speed): depth from the box bottom on the ground
+    plane (geo3d: Z = F_Y * CAM_H / (y2 - horizon), the horizon fitted per video) / the ego's speed (odometry,
+    background knowledge; only with --pr_bk on, else unknown)."""
+    if not _G.get("bk") or not _G.get("truth"):
+        return
+    from src.exp_roadpp import concept_loop
+    from src.exp_roadpp.geo3d import CAM_H, F_Y, MAX_Z
+    sp = world_q(vid, T)[:, concept_loop.QUANT.index("speed")]
+    hz = calibrate_horizon(agents)
+    for r in agents.values():
+        if r["group"] == "tl":
+            continue
+        d = r["box"][:, 3] - hz
+        with np.errstate(invalid="ignore", divide="ignore"):
+            Z = np.where((d > 1e-3), F_Y * CAM_H / d, np.nan)
+            Z = np.where(Z <= MAX_Z, Z, np.nan)
+            r["hw"] = Z / np.maximum(sp, 0.5)
 
 
 def add_agent_concepts(T, agents):
@@ -331,20 +382,35 @@ def truth_cols(vid, T):
         return np.stack([(Q[:, j] < c) if op == "<" else (Q[:, j] > c) for _n, j, op, c in tr["cands"]], axis=1)
 
 
-BK_DIST = (10, 20, 30, 40, 60)          # m to the stop line on the route (navigation)
-BK_TIME = (1, 2, 3, 4, 6)               # s = that distance / the ego's speed (odometry)
-BK_SINCE = (0.5, 1, 2, 3)               # s since crossing the stop line (in the junction)
-BK_IN_D = (5, 10, 20)                   # m driven since the stop line
-BK_EXIT_T = (1, 2, 3)                   # s to the junction's exit at the current speed
 BK_STATE = ["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right",
             "bk:in_junction"]
-BK_LADDER = ([f"bk:dist_junction<{d}" for d in BK_DIST] + [f"bk:t_junction<{t}" for t in BK_TIME]
-             + [f"bk:t_since_stopline<{t}" for t in BK_SINCE] + [f"bk:d_in_junction<{d}" for d in BK_IN_D]
-             + [f"bk:t_exit<{t}" for t in BK_EXIT_T])
+# the continuous navigation / odometry quantities (concept_loop.QUANT names -> atom stems); their cut points are the
+# quantiles of the train distribution (bk_cuts: no head, no hand-picked ladder; 2026-12-06)
+BK_QUANT = [("to_junction", "dist_junction"), ("t_junction", "t_junction"), ("t_since_stopline", "t_since_stopline"),
+            ("d_since_stopline", "d_in_junction"), ("t_exit", "t_exit"), ("a_req_stop", "a_req_stop"),
+            ("a_req_turn", "a_req_turn")]
+BK_LEVELS = (0.01, 0.02, 0.04, 0.07, 0.1, 0.15, 0.25, 0.4, 0.6, 0.75, 0.85, 0.9, 0.93, 0.96, 0.98, 0.99)
+# quantile levels of the cut points: dense in both tails (near the stop line / large decelerations are rare frames)
 BK_EVENTS = ("[0-5)", "[5-10)", "[0-20)")      # "became true a..b frames ago" of every ladder atom (onset timing)
-# every ladder atom also as ">=" (intervals: < hi & >= lo) and as its onset events (a few frames suffice)
-BK = (BK_STATE + BK_LADDER + [n.replace("<", ">=") for n in BK_LADDER]
-      + [f"{n}@{w}" for n in BK_LADDER for w in BK_EVENTS])
+
+
+def bk_cuts(Qs, quant_names, levels=BK_LEVELS):
+    """{quantity: [cuts]} at the quantile levels of the finite values of each BK_QUANT quantity (train frames)."""
+    out = {}
+    for q, _stem in BK_QUANT:
+        x = Qs[:, quant_names.index(q)]
+        x = x[np.isfinite(x)]
+        if len(np.unique(x)) < 2:
+            out[q] = []
+            continue
+        out[q] = sorted({float(f"{v:.2g}") for v in np.quantile(x, levels)})
+    return out
+
+
+def bk_names(cuts):
+    """The bk: atom names: the states, every quantity's cuts as < and >=, and the < atoms' onset events."""
+    lad = [f"bk:{stem}<{c:g}" for q, stem in BK_QUANT for c in cuts.get(q, [])]
+    return BK_STATE + lad + [n.replace("<", ">=") for n in lad] + [f"{n}@{w}" for n in lad for w in BK_EVENTS]
 
 
 def bk_cols(vid, T):
@@ -371,18 +437,15 @@ def bk_cols(vid, T):
         tn = q("ego_turn_next") > 0.5
         tl_, tr_ = q("ego_turn_deg") > 45, q("ego_turn_deg") < -45
         inj = q("in_junction") > 0.5
-        dj = [q("to_junction") < d for d in BK_DIST]
-        tj = [q("t_junction") < t for t in BK_TIME]
-        ts = [q("t_since_stopline") < t for t in BK_SINCE]
-        di = [q("d_since_stopline") < d for d in BK_IN_D]
-        te = [q("t_exit") < t for t in BK_EXIT_T]
-        vals = [q("to_junction")] * len(BK_DIST) + [q("t_junction")] * len(BK_TIME) \
-            + [q("t_since_stopline")] * len(BK_SINCE) + [q("d_since_stopline")] * len(BK_IN_D) \
-            + [q("t_exit")] * len(BK_EXIT_T)
-        lad = dj + tj + ts + di + te
+        cuts = _G["truth"]["bk_cuts"]
+        vals, lad = [], []
+        for qn, _stem in BK_QUANT:
+            for c in cuts.get(qn, []):
+                vals.append(q(qn))
+                lad.append(q(qn) < c)
         ge = [np.isfinite(v) & ~l for v, l in zip(vals, lad)]          # defined and not below the cut
-    L = np.stack(lad, axis=1)
-    ev = in_ranges(run_ages(L))                                        # (T, ladder, RANGES)
+    L = np.stack(lad, axis=1) if lad else np.zeros((T, 0), bool)
+    ev = in_ranges(run_ages(L)) if lad else np.zeros((T, 0, len(RANGES)), bool)                                        # (T, ladder, RANGES)
     ridx = [RANGE_NAMES.index(w) for w in BK_EVENTS]
     evs = [ev[:, i, r] for i in range(L.shape[1]) for r in ridx]
     return np.stack([must, has, ped, tn, tl_, tr_, inj] + lad + ge + evs, axis=1)
@@ -431,12 +494,13 @@ def parse_video(data, labels):
         for i in fr.get("av_action_ids") or []:
             ego[k].add(labels["av_action_labels"][i])
         for a in fr["annos"].values():
-            g = GROUP_OF.get(labels["agent_labels"][a["agent_ids"][0]])
+            cls_ = labels["agent_labels"][a["agent_ids"][0]]
+            g = GROUP_OF.get(cls_)
             if g is None:
                 continue
             rec = agents.get(a["tube_uid"])
             if rec is None:
-                rec = agents[a["tube_uid"]] = {"group": g, "box": np.full((T, 4), np.nan), "lab": {}}
+                rec = agents[a["tube_uid"]] = {"group": g, "cls": cls_, "box": np.full((T, 4), np.nan), "lab": {}}
             rec["box"][k] = a["box"]
             for n in [labels["action_labels"][i] for i in a["action_ids"]] + \
                      [labels["loc_labels"][i] for i in a["loc_ids"]]:
@@ -459,6 +523,8 @@ def label_counts(path):
 
 def agent_state(r, q, voc, fam, T):
     """(T, len(group_states)) bool states of one agent: GEO, its labels, its label families."""
+    if "hw" in r:
+        q = {**q, "hw": r["hw"]}
     lab = np.stack([r["lab"].get(n, np.zeros(T, bool)) for n in voc], axis=1) if voc else np.zeros((T, 0), bool)
     fm = (np.stack([lab[:, [voc.index(m) for m in mem]].any(axis=1) for mem in fam.values()], axis=1)
           if fam else np.zeros((T, 0), bool))
@@ -548,6 +614,7 @@ def _video_rows(path):
     data = json.loads(Path(path).read_text())["data"]
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
+    add_headway(vid, T, agents)
     onsets = head_onsets(ego, _G["head"], T)
     active = np.array([_G["head"] in ego[t] for t in range(T)])
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
@@ -1102,7 +1169,9 @@ def main():
     if truth:
         names = names[:len(names) - len(neg_of)] + [c[0] for c in truth["cands"]] + names[len(names) - len(neg_of):]
     if bk:
-        names = names[:len(names) - len(neg_of)] + BK + names[len(names) - len(neg_of):]
+        truth["bk_cuts"] = bk_cuts(Qs, concept_loop.QUANT)
+        BKN = bk_names(truth["bk_cuts"])
+        names = names[:len(names) - len(neg_of)] + BKN + names[len(names) - len(neg_of):]
     K0 = len(names) - len(neg_of)
     pos_of = {n: i for i, n in enumerate(names)}
     neg_src = np.array([pos_of[n] for n in neg_of], dtype=np.int64)
@@ -2060,7 +2129,9 @@ def main():
            + ", ".join(f"{it['group']}:{it['label']}" for it in ac["labels"])
            + f"; kept rules with one: {sum(any(':c:' in names[a] for a in rules[i]) for i in kept)} of {len(kept)}."
            if ac else ""), "",
-          (f"Background knowledge (traffic law, grounded by SUMO truth): {', '.join(BK)}; kept rules with a bk: atom: "
+          (f"Background knowledge (traffic law, navigation, odometry; grounded by SUMO truth): {len(BKN)} atoms; cuts "
+           f"(train quantiles): " + "; ".join(f"{q} {truth['bk_cuts'].get(q)}" for q, _s in BK_QUANT)
+           + f"; kept rules with a bk: atom: "
            f"{sum(any(names[a].startswith('bk:') for a in rules[i]) for i in kept)} of {len(kept)}." if bk else ""), "",
           (f"Truth concepts (UPPER-BOUND ANALYSIS, tier C, not a learned predicate): {len(truth['cands'])} `wq:` atoms "
            f"= SUMO world quantities of the ego x deciles; kept rules with a wq: atom: "

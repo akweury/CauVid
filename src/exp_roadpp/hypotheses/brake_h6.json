@@ -1,0 +1,14 @@
+{"note": "Diagnosis only (2026-12-06), batch 6: the lead vehicle (time headway = gap / own speed) alone and with the junction; truth (wq:) and the perceived headway from the box bottom (veh.centre:hw) side by side. Never part of the learned model.",
+ "hypotheses": [
+  {"name": "truth: headway < 2 s", "rule": ["wq:t_lead<2", "ego:AV-Mov"]},
+  {"name": "truth: headway < 1 s", "rule": ["wq:t_lead<1", "ego:AV-Mov"]},
+  {"name": "truth: headway < 2 s & closing", "rule": ["wq:t_lead<2", "wq:lead_closing>0.5"]},
+  {"name": "truth: headway < 3 s & junction < 4 s", "rule": ["wq:t_lead<3", "wq:t_junction<4", "ego:AV-Mov"]},
+  {"name": "truth: headway < 3 s & lead before the stop line", "rule": ["wq:t_lead<3", "wq:lead_before_stopline>0.5", "ego:AV-Mov"]},
+  {"name": "perceived: headway < 2 s", "rule": ["veh.centre:hw<2", "ego:AV-Mov"]},
+  {"name": "perceived: headway < 1 s", "rule": ["veh.centre:hw<1", "ego:AV-Mov"]},
+  {"name": "perceived: headway < 2 s & closing", "rule": ["veh.centre:hw<2", "veh.centre:grows>0.05"]},
+  {"name": "perceived: entered headway < 2 s", "rule": ["veh.centre:hw<2@[0-5)", "ego:AV-Mov"]},
+  {"name": "perceived: headway < 3 s & junction < 4 s", "rule": ["veh.centre:hw<3", "bk:t_junction<4", "ego:AV-Mov"]},
+  {"name": "perceived: headway < 3 s & junction < 4 s & turn", "rule": ["veh.centre:hw<3", "bk:t_junction<4", "bk:turn_next"]}
+ ]}

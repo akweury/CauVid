@@ -36,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "q6"       # q2 control / right of way; q3 queue; q4 turn intent; q5 junction centre; q6 inside the junction
+VERSION = "q7"       # ... q6 inside the junction; q7 the required deceleration (stop line, turn speed)
 FPS = 10
 QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_dist", "t_tl", "tl_red", "tl_green",
          "lead_gap", "t_lead", "lead_ttc", "lead_closing", "lead_speed", "veh_near_d", "t_veh_near", "veh_n25",
@@ -46,7 +46,9 @@ QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_di
          "ego_turn_deg", "ego_turn_next",       # the ego's turn at the junction (route; + left), before / in the junction
          "ped_exit_cross_n", "ped_entry_cross_n",   # pedestrians on the crossing of the exit / entry arm
          "t_since_stopline", "d_since_stopline",    # after the stop line (in the junction): s and m since crossing it
-         "to_exit", "t_exit"]                       # in the junction: m / s (at the current speed) to its exit
+         "to_exit", "t_exit",                       # in the junction: m / s (at the current speed) to its exit
+         "v_turn", "a_req_stop", "a_req_turn"]      # turn speed of the route; deceleration needed to stop at the line /
+                                                    # to slow to the turn speed by the line (v^2 - v_t^2) / 2 d
 DECILES = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
 
@@ -63,6 +65,25 @@ def turn_angle(spec, route):
     return ((h_out - h_in + 180.0) % 360.0) - 180.0
 
 
+TURN_LAT_ACC = 5.5          # m/s^2: SUMO's junctions.limit-turn-speed (the speed limit of a curved internal lane)
+
+
+def turn_speed(world, turn):
+    """The route's turn speed through the junction (map geometry): sqrt(TURN_LAT_ACC * R), R the median radius v / yaw
+    rate of the ego's path on the junction's internal lanes; nan for a straight route or without such frames."""
+    if turn != turn or abs(turn) <= 30.0:
+        return float("nan")
+    rs = []
+    for t in range(1, len(world)):
+        e, p = world[t]["veh"].get("ego"), world[t - 1]["veh"].get("ego")
+        if e is None or p is None or not e.get("road", "").startswith(":C"):
+            continue
+        om = abs(math.radians(((e["angle"] - p["angle"] + 180.0) % 360.0) - 180.0)) * FPS
+        if om > 0.05 and e["speed"] > 1.0:
+            rs.append(e["speed"] / om)
+    return float(math.sqrt(TURN_LAT_ACC * float(np.median(rs)))) if rs else float("nan")
+
+
 def world_quantities(world, spec=None, route=None):
     """(T, len(QUANT)) float32 of the ego's relations per world frame (nan: n/a); spec: the video's map spec
     (meta/maps.json; single junction "C" at the origin: its control, the main road's arms, the arm angles) for the
@@ -70,6 +91,7 @@ def world_quantities(world, spec=None, route=None):
     T = len(world)
     turn = turn_angle(spec, route)
     cross_t, cross_d, prev_in = None, 0.0, False       # the frame the ego crossed the stop line, m since
+    v_turn = turn_speed(world, turn)
     arm_ang = None
     # the junction centre: SUMO shifts the network (netOffset), so not the origin - the mean position of everything on
     # the junction's internal lanes / crossings / walking areas over the clip
@@ -118,6 +140,11 @@ def world_quantities(world, spec=None, route=None):
         if road.endswith("2C"):
             r["to_junction"] = e["lane_len"] - e["lane_pos"]
             r["t_junction"] = tm(r["to_junction"])
+            d_ = max(r["to_junction"], 0.5)
+            r["a_req_stop"] = sp * sp / (2 * d_)
+            if v_turn == v_turn:
+                r["v_turn"] = v_turn
+                r["a_req_turn"] = max(sp * sp - v_turn * v_turn, 0.0) / (2 * d_)
         tl = fr.get("tl")
         if tl:
             r["tl_dist"] = tl.get("dist", float("nan"))

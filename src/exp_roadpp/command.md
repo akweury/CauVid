@@ -438,3 +438,8 @@ Summary: sumo_ped_l2/sync/<time>_baselines_all/summary.md (./sync_results.sh -e 
 ## bk_nav2 (2026-12-06): navigation inside the junction (t / d since the stop line, t to the exit) in bk:, L1 / L2
 screen -dmS bknav2 bash -c "bash scripts/bk_nav2.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_bk_nav2_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## lead_hw (2026-12-06): perceived headway (box-bottom depth / own speed) as a generic primitive + interval / onset
+bk atoms + navigation inside the junction; L1 / L2 main + truth with hypotheses h6. Supersedes bk_nav2. felis:
+screen -dmS leadhw bash -c "bash scripts/lead_hw.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_lead_hw_all/summary.md (./sync_results.sh -e sumo_ped_l2)
