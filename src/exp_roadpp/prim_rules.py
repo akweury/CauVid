@@ -1561,6 +1561,7 @@ def main():
         gbm_scores = []
         hyp_ok = [h for h in hyp_rep if "missing" not in h]
         hyp_ev = {h["name"]: [0, 0, 0, 0, 0] for h in hyp_ok}
+        onset_cases = []
         leads = [int(round(x * FPS)) for x in LEADS_S]
         hz = {nm_: {"ev": {L: [0, 0, 0] for L in leads}, "warn": [], "risk": 0, "n": 0} for nm_ in ("A", "R", "gbm")}
 
@@ -1616,6 +1617,13 @@ def main():
                     ev_acc[nm_] = [x + y for x, y in zip(ev_acc[nm_], c_)]
                     if nm_ in ("A", "R"):
                         hz_add(nm_, u, onsets, active, vid)
+                    if nm_ == "R":          # per test onset: R's alarms in [o - 60, o + 20] (fail_viz)
+                        for o in onsets:
+                            lo_ = max(0, o - 60)
+                            ua_ = u[lo_:min(len(u), o + 21)] & ~active[lo_:min(len(u), o + 21)]
+                            onset_cases.append({"vid": vid, "onset": int(o), "cause": cause((vid, o)), "lo": lo_,
+                                                "det_R": bool((u & ~active)[max(0, o - args.pr_event_lead):o].any()),
+                                                "alarm_R": [int(x) + lo_ for x in np.nonzero(ua_)[0]]})
                     if nm_ in bud:
                         bud_add(nm_, fs, onsets, active, vid)
                     ua = u & ~active
@@ -1681,8 +1689,16 @@ def main():
                 best_r["by_cause"] = {k: tuple(v) for k, v in rc.items()}
             inv_rep["gbm_R"] = best_r
             if best_r is not None:
+                gidx = {(c["vid"], c["onset"]): c for c in onset_cases}
                 for sc, o_, a_, vid, *_r in gbm_scores:
                     hz_add("gbm", sc >= best_r["threshold"], o_, a_, vid)
+                    fg_ = (sc >= best_r["threshold"]) & ~a_
+                    for o in o_:
+                        c_ = gidx.get((vid, int(o)))
+                        if c_ is not None:
+                            c_["det_gbm"] = bool(fg_[max(0, o - args.pr_event_lead):o].any())
+                            c_["gbm"] = [round(float(x), 3) for x in sc[c_["lo"]:min(len(sc), o + 21)]]
+                            c_["gbm_thr"] = best_r["threshold"]
             # which onsets only the model detects (vs rule set A): causes and the atoms that hold 0.5 s before them
             if best_g is not None:
                 lead = args.pr_event_lead
@@ -1710,6 +1726,7 @@ def main():
                 inv_rep["gbm_only"] = {"onsets": gonly, "rules_only": aonly, "atoms": lift,
                                        "by_cause": Counter(c for _v, _o, c in gonly)}
         inv_rep["horizon"] = hz
+        inv_rep["onset_cases"] = onset_cases
         # the budgets: the largest prefix within each budget; the GBM's best threshold within it
         n_cz = bud.get("n_cz", Counter())
         btab = {}
@@ -1999,6 +2016,7 @@ def main():
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
                    "missed_train": inv_rep.get("missed_train"), "window": WINDOW,
+                   "onset_cases": inv_rep.get("onset_cases"),
                    "budgets": {str(B): row for B, row in (inv_rep.get("budgets") or {}).items()},
                    "horizon": {k: {"ev": {str(L): v for L, v in h_["ev"].items()}, "n": h_["n"], "risk": h_["risk"],
                                    "warn": h_["warn"]} for k, h_ in (inv_rep.get("horizon") or {}).items()},

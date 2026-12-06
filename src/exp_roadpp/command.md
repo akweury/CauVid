@@ -413,3 +413,7 @@ Summary: sumo_ped_l2/sync/<time>_l2_turn/summary.md (./sync_results.sh -e sumo_p
 bk / full (bk + perception + agent concepts) at W 5 / 20, truth + h5 (exit crossing fixed, q5). felis:
 screen -dmS l2bk bash -c "bash scripts/l2_bk.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_l2_bk/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## l2_fail (2026-12-06): L2 failure cases grouped by rule set R / GBM detection (prim onset_cases + fail_viz --fv_prim)
+screen -dmS l2fail bash -c "bash scripts/l2_fail.sh; exec bash"
+Results: sumo_ped_l2/sync/<time>_fail_viz/ (./sync_results.sh -e sumo_ped_l2)

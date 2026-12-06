@@ -29,7 +29,8 @@ from pathlib import Path
 
 import numpy as np
 
-TARGET = ("approach, straight", "approach, turning", "pedestrian ahead (no R1)", "red / amber light")
+TARGET = ("approach, turning", "pedestrian ahead (no R1)", "approach, straight", "in junction, turning",
+          "red / amber light")
 KEYS_S = (3.0, 2.0, 1.0, 0.5, 0.0)
 LOOK = 30                                   # frames before the onset the perception predicate may fire
 
@@ -84,6 +85,8 @@ def video_cases(path):
                     "series": {"t": list(range(lo, hi)), "t_junction": q("t_junction")[lo:hi].tolist(),
                                "to_junction": q("to_junction")[lo:hi].tolist(), "speed": q("speed")[lo:hi].tolist(),
                                "must_yield": must[lo:hi].astype(int).tolist(), "tl_box": tl[lo:hi].astype(int).tolist(),
+                               "turn_deg": q("ego_turn_deg")[lo:hi].tolist(),
+                               "turn_next": np.nan_to_num(q("ego_turn_next")[lo:hi], nan=0).astype(int).tolist(),
                                "brake": active[lo:hi].astype(int).tolist(),
                                **{pd["name"]: P[lo:hi, j].astype(int).tolist()
                                   for j, pd in enumerate(pr._G["inv"])}}})
@@ -104,9 +107,19 @@ def keyframe_lines(case, frame0):
              [("junction: ", k), (f"{case['control']}, {case['road']} road", k), (" -> must yield" if
               s["must_yield"][i] else " -> has way", r if s["must_yield"][i] else g)],
              [("light box: ", k), ("visible" if s["tl_box"][i] else "none", g if s["tl_box"][i] else r)]]
+    td = s["turn_deg"][i] if "turn_deg" in s else float("nan")
+    lines.append([("route: ", k), ("straight" if td == td and abs(td) <= 30 else ("turn left" if td == td and td > 0
+                  else "turn right" if td == td else "-"), k)])
     for n in case["fired"]:
         v = s[n][i]
         lines.append([(f"{n}: ", k), ("TRUE" if v else "false", g if v else r)])
+    if "rules_R" in s:
+        v = s["rules_R"][i]
+        lines.append([("rules R: ", k), ("ALARM" if v else "silent", g if v else r)])
+    if "gbm" in s and s["gbm"]:
+        sc = s["gbm"][i] if i < len(s["gbm"]) else float("nan")
+        on = sc == sc and sc >= case.get("gbm_thr", 1.0)
+        lines.append([("GBM: ", k), (f"{sc:.2f} ({'ALARM' if on else 'silent'})", g if on else r)])
     if s["brake"][i]:
         lines.append([("AV-Brake active", r)])
     return lines
@@ -124,8 +137,9 @@ def timeline_image(case, width):
     s = case["series"]
     o = case["onset"]
     t = (np.array(s["t"]) - o) / 10
-    rows = [("brake", "#d62728")] + [(n, "#2ca02c") for n in case["fired"]] + \
-           [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")]
+    rows = [("brake", "#d62728")] + ([("rules_R", "#17becf"), ("gbm_alarm", "#8c564b")] if "rules_R" in s else []) \
+        + [(n, "#2ca02c") for n in case["fired"]] + [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")] \
+        + ([("turn_next", "#e377c2")] if "turn_next" in s else [])
     fig, (ax0, ax) = plt.subplots(2, 1, figsize=(18, 4.2), sharex=True,
                                   gridspec_kw={"height_ratios": [0.35 * len(rows), 2.2]})
     for k_, (n, col) in enumerate(rows):
@@ -141,6 +155,10 @@ def timeline_image(case, width):
     tj = np.clip(np.array(s["t_junction"], float), 0, 8)
     ax.plot(t, tj, color="#1f77b4", lw=2, label="truth: s to the stop line (clip 8)")
     ax.plot(t, np.array(s["speed"], float) / 2, color="#7f7f7f", lw=1, label="speed / 2 (m/s)")
+    if s.get("gbm"):
+        gs = np.array(s["gbm"], float)
+        ax.plot(t[:len(gs)], gs * 8, color="#8c564b", lw=1.5, label="GBM score x 8")
+        ax.axhline(case.get("gbm_thr", 0) * 8, color="#8c564b", ls=":", lw=1)
     ax.axvline(0, color="k", ls="--", lw=1)
     ax.set_xlabel("s relative to the onset")
     ax.set_ylim(0, 8.5)
@@ -231,6 +249,8 @@ def main():
     parser.add_argument("--fv_workers", type=int, default=12)
     parser.add_argument("--fv_video", type=str, default="True", help="an mp4 per case (full size, timeline cursor)")
     parser.add_argument("--fv_seed", type=int, default=0)
+    parser.add_argument("--fv_prim", type=str, default="",
+                        help="prim_rules.json with onset_cases: groups by rule set R / GBM detection (else by --fv_spec)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     t0 = time.time()
@@ -266,22 +286,43 @@ def main():
         for cs in ex.map(video_cases, paths, chunksize=4):
             cases += cs
     main_pred = inv[0]["name"] if inv else None
+    pc = {}
+    if args.fv_prim:
+        for c in json.loads(Path(args.fv_prim).read_text()).get("onset_cases") or []:
+            pc[(c["vid"], int(c["onset"]))] = c
     for c in cases:
         c["cause"] = cause(c["vid"], c["onset"])
         c["group"] = ("fired" if c["fired"].get(main_pred) else "missed") if main_pred else "-"
+        p_ = pc.get((c["vid"], c["onset"]))
+        if pc:
+            if p_ is None:
+                c["group"] = "-"
+                continue
+            dr, dg = p_.get("det_R"), p_.get("det_gbm")
+            c["group"] = "R hit" if dr else ("R missed, GBM hit" if dg else "both missed")
+            al = set(p_.get("alarm_R", []))
+            c["series"]["rules_R"] = [int(t in al) for t in c["series"]["t"]]
+            g_ = p_.get("gbm") or []
+            c["series"]["gbm"] = g_[:len(c["series"]["t"])]
+            c["gbm_thr"] = p_.get("gbm_thr", 1.0)
+            c["series"]["gbm_alarm"] = [int(x >= c["gbm_thr"]) for x in c["series"]["gbm"]] + \
+                [0] * (len(c["series"]["t"]) - len(c["series"]["gbm"]))
     print(f"[FV] {len(cases)} onsets on {len(paths)} {args.fv_split} videos; {time.time() - t0:.0f} s", flush=True)
     # counts
     tab = defaultdict(Counter)
     for c in cases:
-        tab[(c["cause"], c["control"], c["road"] if c["control"] == "priority" else "-")][c["group"]] += 1
+        td_ = [x for x, b in zip(c["series"]["turn_deg"], c["series"]["t"]) if b == c["onset"] and x == x]
+        route = "-" if not td_ else ("straight" if abs(td_[0]) <= 30 else "left" if td_[0] > 0 else "right")
+        c["route"] = route
+        tab[(c["cause"], c["control"], route)][c["group"]] += 1
     # sample cases per group (target causes)
     rng = random.Random(args.fv_seed)
     groups = defaultdict(list)
     for c in cases:
-        if c["cause"] in TARGET:
-            groups[(c["cause"], c["control"], c["group"])].append(c)
+        if c["cause"] in TARGET and c["group"] != "-":
+            groups[(c["cause"], c["group"]) if pc else (c["cause"], c["control"], c["group"])].append(c)
     picked = []
-    for key in sorted(groups, key=lambda k: (TARGET.index(k[0]), str(k[1]), k[2])):
+    for key in sorted(groups, key=lambda k: (TARGET.index(k[0]),) + tuple(str(x) for x in k[1:])):
         lst = groups[key]
         rng.shuffle(lst)
         picked += lst[:args.fv_num]
@@ -289,7 +330,8 @@ def main():
     (out / "cases").mkdir(exist_ok=True)
     jobs = []
     for i, c in enumerate(picked):
-        tag = f"{c['cause'].split(',')[0].split(' ')[0]}_{c['control']}_{c['group']}"
+        tag = (f"{c['cause'].split(',')[0].split(' ')[0]}_{c['control']}_{c.get('route', '-')}_"
+               f"{c['group'].replace(' ', '').replace(',', '_')}")
         jobs.append((c, str(out / "cases" / f"{i:03d}_{tag}_{c['vid']}_f{c['onset'] + 1}.png"), str(dataset),
                      args.fv_video == "True"))
     done = []
@@ -300,16 +342,21 @@ def main():
     md = [f"# Failure cases of the junction-approach brakes ({args.exp}, {args.fv_split}, head {args.fv_head})", "",
           f"Perception predicates (concept_loop, from the boxes): {', '.join(p['name'] for p in inv) or 'none'}. "
           f"Group: `fired` = {main_pred} true in the {LOOK / 10:.0f} s before the onset, `missed` = silent.", "",
-          "## Onsets per cause x junction control x road (fired / missed)", "",
-          "| cause | control | road | onsets | fired | missed |", "|---|---|---|---|---|---|"]
+          "## Onsets per cause x junction control x route", "",
+          ("Groups: rule set R (" + args.fv_prim + ") / the GBM at R's FA/min detect the onset (2 s before)."
+           if pc else ""), "",
+          "| cause | control | route | onsets | " + " | ".join(sorted({g for v in tab.values() for g in v})) + " |",
+          "|---|---|---|---|" + "---|" * len({g for v in tab.values() for g in v})]
+    gnames = sorted({g for v in tab.values() for g in v})
     for key in sorted(tab, key=lambda k: (-sum(tab[k].values()))):
         n = sum(tab[key].values())
-        md.append(f"| {key[0]} | {key[1]} | {key[2]} | {n} | {tab[key]['fired']} | {tab[key]['missed']} |")
+        md.append(f"| {key[0]} | {key[1]} | {key[2]} | {n} | " + " | ".join(str(tab[key][g]) for g in gnames) + " |")
     md += ["", f"## Cases ({len(done)}): keyframes 3 / 2 / 1 / 0.5 s before and at the onset, timeline of the last "
                f"6 s", ""]
     for c, (_c, p, _d, _v) in zip(picked, jobs):
         st = Path(p).with_suffix("").name
-        md += [f"### {c['cause']} | {c['control']}, {c['road']} road | {c['group']} | {c['vid']} f{c['onset'] + 1}",
+        md += [f"### {c['cause']} | {c['control']}, {c['road']} road, route {c.get('route', '-')} | {c['group']} | "
+               f"{c['vid']} f{c['onset'] + 1}",
                "", f"![](cases/{Path(p).name})", "",
                f"Full size: `cases/{st}/key_*.png`" + (f"; video (5 fps, 4 s before .. 1.5 s after): "
                                                       f"`cases/{st}/clip.mp4`" if args.fv_video == "True" else ""), ""]
