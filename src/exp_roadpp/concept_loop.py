@@ -36,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "q4"       # q2: control / right of way; q3: the queue; q4: the ego's turn intent (meta/results ego_route)
+VERSION = "q5"       # q2: control / right of way; q3: the queue; q4: the ego's turn intent; q5: junction centre fix
 FPS = 10
 QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_dist", "t_tl", "tl_red", "tl_green",
          "lead_gap", "t_lead", "lead_ttc", "lead_closing", "lead_speed", "veh_near_d", "t_veh_near", "veh_n25",
@@ -68,7 +68,12 @@ def world_quantities(world, spec=None, route=None):
     T = len(world)
     turn = turn_angle(spec, route)
     arm_ang = None
-    if spec and route and len(route) >= 2 and "arms" in spec:
+    # the junction centre: SUMO shifts the network (netOffset), so not the origin - the mean position of everything on
+    # the junction's internal lanes / crossings / walking areas over the clip
+    cpts = [(a["x"], a["y"]) for fr in world for a in list(fr["veh"].values()) + list(fr["ped"].values())
+            if a.get("road", "").startswith(":C")]
+    cx0, cy0 = (float(np.mean([p[0] for p in cpts])), float(np.mean([p[1] for p in cpts]))) if cpts else (None, None)
+    if spec and route and len(route) >= 2 and "arms" in spec and cx0 is not None:
         a_, b_ = route[0][:-2], route[1][2:]
         if a_ in spec["arms"] and b_ in spec["arms"]:
             arm_ang = (spec["arms"][b_]["angle"], spec["arms"][a_]["angle"])     # exit, entry
@@ -128,8 +133,9 @@ def world_quantities(world, spec=None, route=None):
                 n_ = 0
                 for p in fr["ped"].values():
                     rd = p.get("road", "")
-                    if rd.startswith(":") and "_c" in rd and math.hypot(p["x"], p["y"]) < 40:
-                        db = abs(((math.degrees(math.atan2(p["y"], p["x"])) - ang + 180.0) % 360.0) - 180.0)
+                    if rd.startswith(":") and "_c" in rd and math.hypot(p["x"] - cx0, p["y"] - cy0) < 40:
+                        db = abs(((math.degrees(math.atan2(p["y"] - cy0, p["x"] - cx0)) - ang + 180.0) % 360.0)
+                                 - 180.0)
                         n_ += db < 35.0
                 return float(n_)
             r["ped_exit_cross_n"], r["ped_entry_cross_n"] = bearing_n(arm_ang[0]), bearing_n(arm_ang[1])
