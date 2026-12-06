@@ -705,6 +705,78 @@ def abk_quantities(path):
     return np.concatenate(parts) if parts else np.zeros((0, len(ABK_STATE) + len(ABK_QUANT)), np.float32)
 
 
+def spec_fire(rule, X, ix):
+    """(T,) bool: one exported rule (cascade spec: literals by atom name) on the atoms X (T, K with negations)."""
+    def col(l):
+        kind, ns = l
+        idx = [ix[n] for n in ns]
+        return X[:, idx[0]] if kind == "x" else X[:, idx].any(axis=1)
+    cm = col(rule["core"])
+    if not rule["ev"]:
+        return cm
+    E = np.stack([col(l) for l in rule["ev"]], axis=1)
+    sc = E.sum(axis=1) if rule["form"] == "A" else E.astype(float) @ np.asarray(rule["w"])
+    return cm & (sc >= rule["theta"])
+
+
+def add_cascade(vid, T, agents, ego):
+    """Multi-step reasoning (--pr_cascade, 2026-12-06): the agent rules of an agent-head run (rule set R of e.g.
+    veh:Brake, its cascade_spec.json) predict per agent and frame that it will start the label soon; the alarms become
+    the agent label "p:<label>" (e.g. p:Brake), so the ego's language gets veh.lead:p:Brake, veh.any:p:Brake@[0-5), ...
+    The agent atoms are rebuilt with the agent run's configuration (vocabulary, ego labels, bk / abk cuts); cached
+    per video."""
+    cs = (_G.get("truth") or {}).get("cascade")
+    if not cs:
+        return
+    lab = "p:" + cs["head"].split(":", 1)[1]
+    cpath = Path(cs["cache_dir"]) / f"{vid}.pkl"
+    import pickle
+    got = None
+    if cpath.exists():
+        try:
+            with open(cpath, "rb") as fh:
+                got = pickle.load(fh)
+        except (OSError, EOFError, pickle.UnpicklingError):
+            got = None
+    if got is None:
+        keys = ("vocab", "ego_labels", "names", "inv", "names_prim", "extra", "truth", "bk", "ahead", "head")
+        saved = {k: _G.get(k) for k in keys}
+        try:
+            tr = dict(_G["truth"])
+            tr.update(cands=[], bk_cuts=cs["bk_cuts"], abk_cuts=cs["abk_cuts"])
+            _G.update(vocab=cs["vocab"], ego_labels=cs["ego_labels"], names=cs["names"], inv=None, names_prim=None,
+                      extra=None, truth=tr, bk=cs["bk"], ahead=agent_head(cs["head"]), head=cs["head"])
+            names = cs["names"]
+            ix = {n: i for i, n in enumerate(names)}
+            neg_src = np.array([ix[n[1:]] for n in names if n.startswith("!")], dtype=np.int64)
+            ah = _G["ahead"]
+            X = base_atoms(T, agents, ego, vid)
+            Qa = _abk_of(vid, T)
+            got = {}
+            for uid, r in agents.items():
+                if not is_target(r, ah):
+                    continue
+                present = ~np.isnan(r["box"][:, 3])
+                if not present.any():
+                    continue
+                Xu = unit_atoms(vid, T, agents, X, {"uid": uid}, Qa)
+                Xu = np.concatenate([Xu, ~Xu[:, neg_src]], axis=1)
+                f = np.zeros(T, bool)
+                for rule in cs["rules"]:
+                    f |= spec_fire(rule, Xu, ix)
+                got[uid] = f & present
+        finally:
+            _G.update(saved)
+        try:
+            with open(cpath, "wb") as fh:
+                pickle.dump(got, fh)
+        except OSError:
+            pass
+    for uid, f in got.items():
+        if uid in agents:
+            agents[uid]["lab"][lab] = f[:T] if len(f) >= T else np.r_[f, np.zeros(T - len(f), bool)]
+
+
 def unit_atoms(vid, T, agents, X, u, Qa=None):
     """The atoms of one unit's frames: the scene atoms X; in agent mode then the target agent's own states and their
     events, and its abk: atoms (--pr_abk)."""
@@ -876,6 +948,7 @@ def _video_rows(path):
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
     add_headway(vid, T, agents)
+    add_cascade(vid, T, agents, ego)
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
     ah = _G.get("ahead")
     if ah is None:                  # an ego head: one unit, the video
@@ -1686,6 +1759,10 @@ def main():
     parser.add_argument("--pr_max_early", type=int, default=-1,
                         help="frames an alarm episode may begin before the onset it detects (0: no limit; -1 auto: 50 "
                              "for agent heads, where one alarm over a whole track would otherwise count, 0 for ego)")
+    parser.add_argument("--pr_cascade", type=str, default="",
+                        help="multi-step reasoning: cascade_spec.json of an agent-head run (e.g. --pr_head veh:Brake): "
+                             "its rules R predict per agent that it will start the label soon -> agent label "
+                             "p:<label> (veh.lead:p:Brake, ...) in this run's language")
     parser.add_argument("--pr_threads", type=int, default=8,
                         help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
@@ -1719,6 +1796,13 @@ def main():
             vocab.setdefault(it["group"], [])
             if it["label"] not in vocab[it["group"]]:
                 vocab[it["group"]] = vocab[it["group"]] + [it["label"]]
+    cascade = json.loads(Path(args.pr_cascade).read_text()) if args.pr_cascade else None
+    if cascade:                 # the predicted agent label joins its group's vocabulary
+        g_c = head_group(agent_head(cascade["head"]))
+        lab_c = "p:" + cascade["head"].split(":", 1)[1]
+        vocab[g_c] = vocab.get(g_c, []) + [lab_c]
+        print(f"[Prim] cascade: {len(cascade['rules'])} agent rules of {cascade['head']} (test R: "
+              f"{cascade.get('R_test')}) -> label {g_c}:{lab_c}", flush=True)
     names, neg_of = atom_names(vocab, ego_labels)
     extra = json.loads(Path(args.pr_extra).read_text()) if args.pr_extra else None
     inv = json.loads(Path(args.pr_inv).read_text())["preds"] if args.pr_inv else None
@@ -1751,6 +1835,13 @@ def main():
                         truth["cands"].append((a.lstrip("!"), concept_loop.QUANT.index(m.group(1)), m.group(2),
                                                float(m.group(3))))
                         have.add(a.lstrip("!"))
+    if cascade:
+        if truth is None:
+            raise ValueError("--pr_cascade needs the background knowledge (bk: on, SUMO world)")
+        import hashlib
+        truth["cascade"] = dict(cascade, cache_dir=str(Path(truth["cache_dir"]) / (
+            "cascade_" + hashlib.md5(Path(args.pr_cascade).read_bytes()).hexdigest()[:10])))
+        Path(truth["cascade"]["cache_dir"]).mkdir(parents=True, exist_ok=True)
     if extra:       # the extra atoms after the positive atoms (no negations: both sides are in the spec)
         names = names[:len(names) - len(neg_of)] + [a["name"] for a in extra["atoms"]] + names[len(names) - len(neg_of):]
     if truth:
@@ -2785,6 +2876,18 @@ def main():
         inv_rep["ext"] = ext_rep
         inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M", "R")}
         inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B", "R")}
+        if ah is not None:          # the agent rules for a cascade (--pr_cascade of an ego run): rule set R by atom names
+            def lit_spec(l):
+                return ["x", [names[l[1]]]] if l[0] == "x" else ["m", [names[a] for a in l[1]]]
+            spec_rules = [{"form": r["form"], "core": lit_spec(r["core"]), "ev": [lit_spec(l) for l in r["ev"]],
+                           "theta": float(r["theta"]), "w": [float(x) for x in r.get("w", [])] or None}
+                          for r in sets["R"] if all(l[0] != "b" for l in [r["core"]] + list(r["ev"]))]
+            inv_rep["cascade_spec"] = {"head": args.pr_head, "vocab": vocab, "ego_labels": ego_labels, "names": names,
+                                       "bk": bool(bk), "bk_cuts": (truth or {}).get("bk_cuts"),
+                                       "abk_cuts": (truth or {}).get("abk_cuts"), "window": WINDOW,
+                                       "rules": spec_rules, "dropped_bound": len(sets["R"]) - len(spec_rules),
+                                       "R_test": {k: inv_rep["R"].get(k) for k in ("event_precision", "event_recall",
+                                                                                   "fa_per_min")}}
         inv_rep["clusters"] = (len(big), len(small))
         inv_rep["bound"] = len(bound_req)
         inv_rep["merged"] = n_merged
@@ -3136,6 +3239,11 @@ def main():
         + (("_ag" + ("_abk" if abk_on else "")) if ah is not None else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
+    if inv_rep and inv_rep.get("cascade_spec"):
+        with open(out / "cascade_spec.json", "w") as fh:
+            json.dump(inv_rep["cascade_spec"], fh)
+        print(f"[Prim] cascade spec (agent rules R, {len(inv_rep['cascade_spec']['rules'])} rules): "
+              f"{out}/cascade_spec.json", flush=True)
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
                    "ap_rules": ap_rules, "ap_gbm": ap_gbm, "precision": prec_rules, "canonical": canon,

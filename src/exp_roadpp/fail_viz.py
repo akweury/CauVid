@@ -349,7 +349,11 @@ def main():
                 continue
             dr, dg = p_.get("det_R"), p_.get("det_gbm")         # the rules R alone (the GBM timing corrector: a row)
             o_ = c["onset"]
-            early_ = any(o_ - 60 <= a < o_ - 20 for a in p_.get("alarm_R", []))
+            br_s = np.array(c["series"]["brake"], int)               # other onsets in the window: an alarm in the
+            others = [c["series"]["t"][i] for i in np.nonzero(np.diff(np.r_[0, br_s]) == 1)[0]]   # 2 s before one of
+            others = [x for x in others if x != o_]                   # them is for it, not too early for this one
+            early_ = any(o_ - 60 <= a < o_ - 20 and not any(a < x <= a + 20 for x in others)
+                         for a in p_.get("alarm_R", []))
             c["group"] = "R hit" if dr else ("R late" if p_.get("late_R") else ("R early" if early_ else
                                              ("R missed, GBM hit" if dg else "both missed")))
             if "alarm_T" in p_:
