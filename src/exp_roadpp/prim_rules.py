@@ -293,16 +293,34 @@ def calibrate_horizon(agents):
     return float(np.clip(sol[0], 0.3, 0.7))
 
 
+EGO_SPEED_WIN = 10      # frames of the causal median of the box-based ego speed estimate
+
+
+def ego_speed_boxes(agents, T):
+    """(T,) the ego's speed from the boxes alone (tier A, ROAD++ has no odometry): the closing speed of the vehicles
+    labelled Stop (standing: their closing speed is the ego's speed), the median per frame, then the causal median of
+    the last EGO_SPEED_WIN frames; nan without a standing vehicle in that window."""
+    cols = [np.where(r["lab"]["Stop"], r["dq"]["closing"], np.nan) for r in agents.values()
+            if r["group"] == "veh" and "dq" in r and "Stop" in r["lab"]]
+    if not cols:
+        return np.full(T, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        m = np.nanmedian(np.stack(cols), axis=0)
+        out = np.array([np.nanmedian(m[max(0, t - EGO_SPEED_WIN + 1):t + 1]) for t in range(T)])
+    return np.clip(out, 0.0, None)
+
+
 def add_headway(vid, T, agents):
     """Depth quantities of every agent (p6; stored as r["dq"], read by the GEO states): the ground-plane depth Z from
     the box bottom (geo3d: Z = F_Y * CAM_H / (y2 - horizon), the horizon fitted per video) and the lateral offset X;
     in_lane = |X| < half a lane (+ a depth tolerance); the closing speed = the mean of -dZ/dt and Z * d ln h / dt
-    (over RATE_K frames); ttc = Z / closing (closing > 0.5 m/s). With the ego's speed (odometry, background knowledge:
-    --pr_bk on, else unknown): the headway Z / speed and the object's own speed along the line of sight
-    v_obj = speed - closing (~0: it stands)."""
+    (over RATE_K frames); ttc = Z / closing (closing > 0.5 m/s). With the ego's speed: the headway Z / speed and the
+    object's own speed along the line of sight v_obj = speed - closing (~0: it stands). The ego's speed: odometry
+    (background knowledge, SUMO: --pr_bk on) or, without it (ROAD++), estimated from the boxes (`ego_speed_boxes`)."""
     from src.exp_roadpp.geo3d import CAM_H, DEPTH_TOL, F_X, F_Y, LANE_W, MAX_Z
     sp = None
-    if _G.get("bk") and _G.get("truth"):
+    if _G.get("bk") and _G.get("truth") and os.environ.get("PR_EGO_SPEED", "auto") != "boxes":
         from src.exp_roadpp import concept_loop
         sp = world_q(vid, T)[:, concept_loop.QUANT.index("speed")]
     hz = calibrate_horizon(agents)
@@ -324,11 +342,16 @@ def add_headway(vid, T, agents):
             vc = np.where(np.isfinite(vd) & np.isfinite(vs), (vd + vs) / 2, np.where(np.isfinite(vd), vd, vs))
             ttc = np.where(vc > 0.5, Z / vc, np.inf)
             ttc[~np.isfinite(vc)] = np.nan
-            dq = {"Z": Z, "in_lane": lane, "closing": vc, "ttc": ttc}
-            if sp is not None:
-                dq["hw"] = Z / np.maximum(sp, 0.5)
-                dq["v_obj"] = sp - vc
-        r["dq"] = dq
+        r["dq"] = {"Z": Z, "in_lane": lane, "closing": vc, "ttc": ttc}
+    if sp is None and os.environ.get("PR_EGO_SPEED", "auto") != "none":
+        sp = ego_speed_boxes(agents, T)
+    if sp is None:
+        return
+    for r in agents.values():
+        if "dq" in r:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                r["dq"]["hw"] = r["dq"]["Z"] / np.maximum(sp, 0.5)
+                r["dq"]["v_obj"] = sp - r["dq"]["closing"]
 
 
 def add_agent_concepts(T, agents):
@@ -1774,10 +1797,15 @@ def main():
                         help="multi-step reasoning: cascade_spec.json of an agent-head run (e.g. --pr_head veh:Brake): "
                              "its rules R predict per agent that it will start the label soon -> agent label "
                              "p:<label> (veh.lead:p:Brake, ...) in this run's language")
+    parser.add_argument("--pr_ego_speed", type=str, default="auto", choices=("auto", "boxes", "none"),
+                        help="the ego's speed for the headway / object speed atoms: auto = odometry with bk: (SUMO), "
+                             "else estimated from the boxes (standing vehicles' closing speed; ROAD++); boxes = always "
+                             "the estimate (the ROAD++ setting on SUMO); none = unknown")
     parser.add_argument("--pr_threads", type=int, default=8,
                         help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
+    os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
     global MAX_EARLY, MIN_LEAD
     MIN_LEAD = max(args.pr_min_lead, 0)
     MAX_EARLY = args.pr_max_early if args.pr_max_early >= 0 else (50 if agent_head(args.pr_head) else 0)

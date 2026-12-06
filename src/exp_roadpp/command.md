@@ -492,3 +492,9 @@ ego head (L2: Brake / Stop / Mov / TurLft / TurRht, L1: Brake / Stop / Mov; min 
 (box / abk), vs GBM / AtomFormer / rule-lab rules (all with nav knowledge) in one event evaluation; 2 GPUs:
 GPUS="3 4" screen -dmS night bash -c "bash scripts/overnight.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_overnight_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## roadpp_rules (2026-12-06): the method on ROAD++ (tier A: GT boxes + labels, p6 geometry with the Waymo camera,
+ego speed from standing vehicles, no nav bk), every ego head x min lead 0 / 0.5 s + agent heads, cascade (box),
+vs GBM / AtomFormer / rule-lab rules (trained if missing, run 20261206-rpp). dgx-g:
+GPU=5 screen -dmS rpp bash -c "bash scripts/roadpp_rules.sh; exec bash"        (EXP=medium for a quicker run)
+Summary: full/sync/<time>_roadpp_rules_all/summary.md (./sync_results.sh -e full)
