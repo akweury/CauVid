@@ -988,6 +988,11 @@ def main():
                         help="frames predicted ahead (positives: an onset in the next W frames; 0: the default 5)")
     parser.add_argument("--pr_agent_concepts", type=str, default="",
                         help="agent_concepts spec.json: learned agent concepts as agent labels c:... (tier B)")
+    parser.add_argument("--pr_timing", type=str, default="False",
+                        help="timing corrector: the rules (set R) say THAT the head will start, a gradient-boosted "
+                             "model on the context history says WHEN (armed by an R alarm in the last --pr_tm_hold)")
+    parser.add_argument("--pr_tm_hold", type=int, default=60, help="frames an R alarm keeps the corrector armed")
+    parser.add_argument("--pr_tm_top", type=int, default=300, help="context atoms (most enriched) of the corrector")
     parser.add_argument("--pr_hyp", type=str, default="",
                         help="hypothesis rules (json) evaluated per split and cause: diagnosis only, not learned; "
                              "wq:<quantity><op><cut> atoms need --pr_truth True")
@@ -1740,6 +1745,140 @@ def main():
                                        "by_cause": Counter(c for _v, _o, c in gonly)}
         inv_rep["horizon"] = hz
         inv_rep["onset_cases"] = onset_cases
+        # timing corrector (rules: that; a model on the context history: when)
+        if args.pr_timing == "True" and sets.get("R"):
+            from sklearn.ensemble import HistGradientBoostingClassifier as _HGB
+            t_tm = time.time()
+            rsR = sets["R"]
+            H = args.pr_tm_hold
+            litc = set()
+            for r in rsR:
+                for l in [r["core"]] + list(r["ev"]):
+                    if l[0] == "x":
+                        litc.add(int(l[1]))
+                    elif l[0] == "m":
+                        litc.update(int(a) for a in l[1])
+            yk_ = np.array([k is not None for k in data["train"]["keys"]])
+            Xtr_ = data["train"]["X"]
+            diff_ = np.abs(Xtr_[yk_].mean(0) - Xtr_[~yk_].mean(0))
+            tm_cols = np.array(sorted(litc | set(np.argsort(-diff_)[:args.pr_tm_top].tolist())), dtype=np.int64)
+
+            def tm_feats(Xf, Bf, active, onsets):
+                """armed frames, their features, target (an onset in the next WINDOW frames), R's alarms."""
+                T = len(Xf)
+                F = np.stack([fires(r, "train", Xf, Bf) for r in rsR], 1) & ~active[:, None]
+                u = F.any(1)
+                cs = np.r_[0, np.cumsum(u)]
+                idx = np.arange(T)
+                armed = ((cs[idx + 1] - cs[np.maximum(idx - H, 0)]) > 0) & ~active
+                csF = np.vstack([np.zeros((1, F.shape[1]), np.int64), np.cumsum(F, 0)])
+                recent = (csF[idx + 1] - csF[np.maximum(idx - H, 0)]) > 0                  # rule j alarmed lately
+                last = np.full(T, H + 1.0)
+                first = np.full(T, 0.0)
+                lt, start = -10 ** 6, None
+                for t in range(T):
+                    if u[t]:
+                        lt = t
+                    if armed[t]:
+                        start = t if start is None else start
+                        last[t], first[t] = t - lt, t - start
+                    else:
+                        start = None
+                X_ = np.concatenate([Xf[:, tm_cols], recent, last[:, None], first[:, None], u[:, None]], 1)
+                y_ = np.zeros(T, bool)
+                for o in onsets:
+                    y_[max(0, o - WINDOW):o] = True
+                return armed, X_.astype(np.float32), y_, u
+            TX, TY = [], []
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+                for _vid, Xf, Bf, onsets, active in ex.map(process_full, paths["train"], chunksize=4):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                    armed, X_, y_, _u = tm_feats(Xf, Bf, active, onsets)
+                    TX.append(X_[armed]); TY.append(y_[armed])
+                TX, TY = np.concatenate(TX), np.concatenate(TY)
+                tm = _HGB(max_iter=200, random_state=0).fit(TX, TY) if TY.any() and (~TY).any() else None
+                vals = []
+                if tm is not None:
+                    for _vid, Xf, Bf, onsets, active in ex.map(process_full, paths["val"], chunksize=4):
+                        Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                        armed, X_, _y, u = tm_feats(Xf, Bf, active, onsets)
+                        p_ = np.zeros(len(Xf))
+                        if armed.any():
+                            p_[armed] = tm.predict_proba(X_[armed])[:, 1]
+                        vals.append((p_, armed, u, onsets, active))
+            tmr = {"rows": int(len(TY)), "pos": int(TY.sum()) if len(TY) else 0, "cols": int(len(tm_cols)) + 3}
+            if tm is not None and vals:
+                accR = [0, 0, 0, 0, 0]
+                for p_, armed, u, o_, a_ in vals:
+                    accR = [x + y for x, y in zip(accR, event_counts(u, o_, a_, args.pr_episode_gap, args.pr_event_lead))]
+                faR = accR[1] / max(accR[4] / FPS / 60, 1e-9)
+                allp = np.concatenate([p_[armed] for p_, armed, *_r in vals if armed.any()])
+                best_t = None
+                for th in np.unique(np.quantile(allp, np.linspace(0.0, 0.99, 60))):
+                    acc = [0, 0, 0, 0, 0]
+                    for p_, armed, u, o_, a_ in vals:
+                        acc = [x + y for x, y in zip(acc, event_counts(armed & (p_ >= th), o_, a_, args.pr_episode_gap,
+                                                                        args.pr_event_lead))]
+                    fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
+                    if fa <= faR and (best_t is None or acc[2] > best_t[1]):
+                        best_t = (float(th), acc[2])
+                tmr["val"] = {"R_det": accR[2], "R_fa": faR, "theta": best_t[0] if best_t else None,
+                              "det": best_t[1] if best_t else None}
+                if best_t is not None:
+                    th = best_t[0]
+                    accT, accU = [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]
+                    czT, czU, czN = Counter(), Counter(), Counter()
+                    early_fixed = early = 0
+                    with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+                        for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
+                            Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                            armed, X_, _y, u = tm_feats(Xf, Bf, active, onsets)
+                            p_ = np.zeros(len(Xf))
+                            if armed.any():
+                                p_[armed] = tm.predict_proba(X_[armed])[:, 1]
+                            g = armed & (p_ >= th)
+                            accT = [x + y for x, y in zip(accT, event_counts(g, onsets, active, args.pr_episode_gap,
+                                                                              args.pr_event_lead))]
+                            accU = [x + y for x, y in zip(accU, event_counts(u, onsets, active, args.pr_episode_gap,
+                                                                              args.pr_event_lead))]
+                            L_ = args.pr_event_lead
+                            for o in onsets:
+                                cz = cause((vid, o))
+                                czN[cz] += 1
+                                dU, dT = bool(u[max(0, o - L_):o].any()), bool(g[max(0, o - L_):o].any())
+                                czU[cz] += dU
+                                czT[cz] += dT
+                                if not dU and u[max(0, o - H):max(0, o - L_)].any():       # R only too early
+                                    early += 1
+                                    early_fixed += dT
+                    ev = lambda a: {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
+                                    "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
+                    tmr["test"] = {"R": ev(accU), "timed": ev(accT), "early_only": early, "early_fixed": early_fixed,
+                                   "by_cause": {c: (czN[c], czU[c] / max(czN[c], 1), czT[c] / max(czN[c], 1))
+                                                for c in czN}}
+                    # the GBM at the timed alarms' FA/min
+                    if gbm_scores:
+                        target = tmr["test"]["timed"]["fa_per_min"]
+                        allsc_ = np.concatenate([g_[0] for g_ in gbm_scores])
+                        bg = None
+                        for th2 in np.unique(np.quantile(allsc_, np.linspace(0.5, 0.9995, 80))):
+                            acc, czg = [0, 0, 0, 0, 0], Counter()
+                            for sc, o_, a_, vid, *_r in gbm_scores:
+                                f_ = sc >= th2
+                                acc = [x + y for x, y in zip(acc, event_counts(f_, o_, a_, args.pr_episode_gap,
+                                                                                args.pr_event_lead))]
+                                fa_ = f_ & ~a_
+                                for o in o_:
+                                    czg[cause((vid, o))] += bool(fa_[max(0, o - args.pr_event_lead):o].any())
+                            fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
+                            if fa <= target and (bg is None or acc[2] > bg[0][2]):
+                                bg = (acc, czg)
+                        if bg is not None:
+                            tmr["test"]["gbm"] = ev(bg[0])
+                            tmr["test"]["gbm_cause"] = {c: bg[1][c] / max(czN[c], 1) for c in czN}
+            tmr["time_s"] = time.time() - t_tm
+            inv_rep["timing"] = tmr
+            print(f"[Prim] timing corrector: {tmr.get('test', {}).get('timed')}; {tmr['time_s']:.0f} s", flush=True)
         # the budgets: the largest prefix within each budget; the GBM's best threshold within it
         n_cz = bud.get("n_cz", Counter())
         btab = {}
@@ -1908,6 +2047,24 @@ def main():
                 md.append(f"| {rank + 1} | {inv_rep['texts'][nm_][j]}{tag} | {rr['val_precision']:.2f} | {p_:.2f} | "
                           f"{F['rule_event_precision'][j]:.2f} | {int(o_.sum())} | {main_c} |")
         md.append("")
+    tmr = inv_rep.get("timing") if inv_rep else None
+    if tmr and tmr.get("test"):
+        T_ = tmr["test"]
+        f_ = lambda d: f"{d['event_precision']:.3f} / {d['event_recall']:.3f} / {d['fa_per_min']:.2f}" if d else "-"
+        md += ["## Timing corrector: the rules say that, a model on the context history says when", "",
+               f"Armed by an R alarm in the last {args.pr_tm_hold} frames; gradient-boosted on {tmr['cols']} features "
+               f"(R's literals, the {args.pr_tm_top} most enriched atoms, which rules alarmed lately, frames since the "
+               f"last / first alarm) of {tmr['rows']} armed train frames ({tmr['pos']} within {WINDOW} frames of an "
+               f"onset); threshold on val: the most onsets at FA/min <= R's. Test (events, {args.pr_event_lead / FPS:.0f} s):",
+               "", "| alarms | event P / R / FA/min |", "|---|---|",
+               f"| R (rules alone) | {f_(T_['R'])} |", f"| R + timing corrector | {f_(T_['timed'])} |",
+               f"| GBM at the corrected FA/min | {f_(T_.get('gbm'))} |", "",
+               f"Onsets R detected only too early (an alarm 2-{args.pr_tm_hold / FPS:.0f} s before, none in the last "
+               f"2 s): {T_['early_only']}; the corrector detects {T_['early_fixed']} of them.", "",
+               "| cause | test onsets | R | R + timing | GBM |", "|---|---|---|---|---|"]
+        for c, (n, rr, tt) in sorted(T_["by_cause"].items(), key=lambda x: -x[1][0])[:10]:
+            md.append(f"| {c} | {n} | {rr:.2f} | {tt:.2f} | {T_.get('gbm_cause', {}).get(c, float('nan')):.2f} |")
+        md.append("")
     btab = inv_rep.get("budgets") if inv_rep else None
     if btab:
         md += ["## Fixed false-alarm budgets (events, tolerance %.0f s)" % (args.pr_event_lead / FPS), "",
@@ -2029,7 +2186,7 @@ def main():
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
                    "missed_train": inv_rep.get("missed_train"), "window": WINDOW,
-                   "onset_cases": inv_rep.get("onset_cases"),
+                   "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
                    "budgets": {str(B): row for B, row in (inv_rep.get("budgets") or {}).items()},
                    "horizon": {k: {"ev": {str(L): v for L, v in h_["ev"].items()}, "n": h_["n"], "risk": h_["risk"],
                                    "warn": h_["warn"]} for k, h_ in (inv_rep.get("horizon") or {}).items()},
