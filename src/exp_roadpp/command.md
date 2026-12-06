@@ -429,3 +429,8 @@ Summary: sumo_ped_l2/sync/<time>_bk_nav_all/summary.md (./sync_results.sh -e sum
 ## fail_remaining (2026-12-06): remaining errors with navigation bk (default for SUMO) + timing corrector, L1 / L2
 screen -dmS failrem bash -c "bash scripts/fail_remaining.sh; exec bash"
 Results: sumo_ped_l1 / sumo_ped_l2 sync/<time>_fail_viz/ (./sync_results.sh -e sumo_ped_l1 / -e sumo_ped_l2)
+
+## baselines (2026-12-06): rules vs GBM vs AtomFormer vs rule-lab rules in one event evaluation (L1, L2; ego heads)
+alarm_eval --ae_export (AtomFormer trained if missing) -> prim_rules --pr_ext per head (bk nav + timing). felis:
+screen -dmS baselines bash -c "bash scripts/baselines.sh 3; exec bash"
+Summary: sumo_ped_l2/sync/<time>_baselines_all/summary.md (./sync_results.sh -e sumo_ped_l2)

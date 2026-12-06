@@ -1001,6 +1001,9 @@ def main():
                              "model on the context history says WHEN (armed by an R alarm in the last --pr_tm_hold)")
     parser.add_argument("--pr_tm_hold", type=int, default=60, help="frames an R alarm keeps the corrector armed")
     parser.add_argument("--pr_tm_top", type=int, default=300, help="context atoms (most enriched) of the corrector")
+    parser.add_argument("--pr_ext", type=str, default="",
+                        help="alarm_eval --ae_export json: other models' per-frame scores (AtomFormer, rule-lab rules) "
+                             "of the head, evaluated with the same events at the FA/min of R (and of R + timing)")
     parser.add_argument("--pr_hyp", type=str, default="",
                         help="hypothesis rules (json) evaluated per split and cause: diagnosis only, not learned; "
                              "wq:<quantity><op><cut> atoms need --pr_truth True")
@@ -1577,6 +1580,11 @@ def main():
         hyp_ok = [h for h in hyp_rep if "missing" not in h]
         hyp_ev = {h["name"]: [0, 0, 0, 0, 0] for h in hyp_ok}
         onset_cases = []
+        ext = {}                                 # model -> {video: {frame: score}} of the head (--pr_ext)
+        if args.pr_ext:
+            ej = json.loads(Path(args.pr_ext).read_text())["heads"].get(f"av:{args.pr_head}", {})
+            ext = {m: {v: dict((int(t), float(sc)) for t, sc in fr) for v, fr in per.items()} for m, per in ej.items()}
+        ext_scores = {m: [] for m in ext}
         leads = [int(round(x * FPS)) for x in LEADS_S]
         hz = {nm_: {"ev": {L: [0, 0, 0] for L in leads}, "warn": [], "risk": 0, "n": 0} for nm_ in ("A", "R", "gbm")}
 
@@ -1618,6 +1626,9 @@ def main():
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                for m, per in ext.items():
+                    fr = per.get(vid, {})
+                    ext_scores[m].append((vid, len(Xf), fr, onsets, active))
                 for h in hyp_ok:
                     m = np.ones(len(Xf), bool)
                     for a in h["rule"].split(" & "):
@@ -1937,6 +1948,55 @@ def main():
                 row["gbm"] = bestg
             btab[B] = row
         inv_rep["budgets"] = btab
+        # other models (AtomFormer, rule-lab rules): the frame offset that aligns them best, events at R's FA/min
+        ext_rep = {}
+        for m, lst in ext_scores.items():
+            best_off = None
+            for off in (-2, -1, 0, 1, 2):
+                ys, ss = [], []
+                for vid, T, fr, o_, a_ in lst:
+                    y_ = np.zeros(T, bool)
+                    for o in o_:
+                        y_[max(0, o - WINDOW):o] = True
+                    sc = np.array([fr.get(k + off, 0.0) for k in range(T)])
+                    ys.append(y_[~a_]); ss.append(sc[~a_])
+                if not ys:
+                    continue
+                yy, sv = np.concatenate(ys), np.concatenate(ss)
+                if yy.any() and (~yy).any():
+                    from sklearn.metrics import average_precision_score as _ap
+                    ap_ = float(_ap(yy, sv))
+                    if best_off is None or ap_ > best_off[1]:
+                        best_off = (off, ap_)
+            if best_off is None:
+                continue
+            off = best_off[0]
+            arr = [(np.array([fr.get(k + off, 0.0) for k in range(T)]), o_, a_, vid) for vid, T, fr, o_, a_ in lst]
+            allv = np.concatenate([a[0] for a in arr])
+            res = {"offset": off, "frame_ap": best_off[1], "videos_with_scores": sum(1 for *_x, fr, _o, _a in lst if fr)}
+            targets = {"R": inv_rep["R"]["fa_per_min"]}
+            if inv_rep.get("timing", {}).get("test"):
+                targets["R+timing"] = inv_rep["timing"]["test"]["timed"]["fa_per_min"]
+            for tname, target in targets.items():
+                bg = None
+                for th in np.unique(np.quantile(allv, np.linspace(0.3, 0.9995, 80))):
+                    acc, czc, czn = [0, 0, 0, 0, 0], Counter(), Counter()
+                    for sc, o_, a_, vid in arr:
+                        f_ = sc >= th
+                        acc = [x + y for x, y in zip(acc, event_counts(f_, o_, a_, args.pr_episode_gap,
+                                                                        args.pr_event_lead))]
+                        fa_ = f_ & ~a_
+                        for o in o_:
+                            czn[cause((vid, o))] += 1
+                            czc[cause((vid, o))] += bool(fa_[max(0, o - args.pr_event_lead):o].any())
+                    fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
+                    if fa <= target and (bg is None or acc[2] > bg["det"]):
+                        bg = {"det": acc[2], "event_precision": acc[0] / max(acc[0] + acc[1], 1),
+                              "event_recall": acc[2] / max(acc[3], 1), "fa_per_min": fa,
+                              "by_cause": {c: czc[c] / max(czn[c], 1) for c in czn}}
+                res[tname] = bg
+            ext_rep[m] = res
+        inv_rep["ext"] = ext_rep
         inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M", "R")}
         inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B", "R")}
         inv_rep["clusters"] = (len(big), len(small))
@@ -2067,6 +2127,33 @@ def main():
                 tag = " (carried)" if rr.get("carried") else ""
                 md.append(f"| {rank + 1} | {inv_rep['texts'][nm_][j]}{tag} | {rr['val_precision']:.2f} | {p_:.2f} | "
                           f"{F['rule_event_precision'][j]:.2f} | {int(o_.sum())} | {main_c} |")
+        md.append("")
+    ext_rep = inv_rep.get("ext") if inv_rep else None
+    if ext_rep:
+        f4 = lambda d: (f"{d['event_precision']:.3f} / {d['event_recall']:.3f} / {d['fa_per_min']:.2f}") if d else "-"
+        tm_ = (inv_rep.get("timing") or {}).get("test") or {}
+        md += ["## Baselines in the same event evaluation (other models' per-frame scores, --pr_ext)", "",
+               f"Scores of {args.pr_ext}; each model's frame offset chosen by its frame AP; thresholds set on test at "
+               f"the FA/min of R (and of R + timing) - this favours the baselines. Cells: event P / R / FA/min.", "",
+               "| model | at R's FA/min | at R + timing's FA/min | frame AP (offset) |", "|---|---|---|---|",
+               f"| rules R (prim) | {f4(inv_rep['R'])} | {f4(tm_.get('timed'))} | - |",
+               f"| GBM (same atoms) | {f4(inv_rep.get('gbm_R'))} | {f4(tm_.get('gbm'))} | - |"]
+        for m, r_ in ext_rep.items():
+            lab = {"former": "AtomFormer", "rules": "rule-lab rules"}.get(m, m)
+            md.append(f"| {lab} | {f4(r_.get('R'))} | {f4(r_.get('R+timing'))} | {r_['frame_ap']:.3f} ({r_['offset']:+d}) |")
+        cz_ = [c for c in TARGET_CAUSES] + ["R1 pedestrian (injected)", "R3 lead brakes (injected)", "red / amber light"]
+        md += ["", "Recall per cause at R's FA/min:", "", "| cause | rules R | GBM | " + " | ".join(
+            {"former": "AtomFormer", "rules": "rule-lab rules"}.get(m, m) for m in ext_rep) + " |",
+            "|---|---|---|" + "---|" * len(ext_rep)]
+        bcR = inv_rep["R"].get("by_cause", {})
+        bcG = (inv_rep.get("gbm_R") or {}).get("by_cause", {})
+        for c in cz_:
+            if c not in bcR:
+                continue
+            n_, k_ = bcR[c]
+            md.append(f"| {c} | {k_ / max(n_, 1):.2f} | " + (f"{bcG[c][1] / max(bcG[c][0], 1):.2f}" if c in bcG else "-")
+                      + " | " + " | ".join(f"{(r_.get('R') or {}).get('by_cause', {}).get(c, float('nan')):.2f}"
+                                           for r_ in ext_rep.values()) + " |")
         md.append("")
     tmr = inv_rep.get("timing") if inv_rep else None
     if tmr and tmr.get("test"):
@@ -2210,6 +2297,8 @@ def main():
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
                    "missed_train": inv_rep.get("missed_train"), "window": WINDOW,
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
+                   "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()
+                                                           if k in ("event_precision", "event_recall", "fa_per_min")},
                    "budgets": {str(B): row for B, row in (inv_rep.get("budgets") or {}).items()},
                    "horizon": {k: {"ev": {str(L): v for L, v in h_["ev"].items()}, "n": h_["n"], "risk": h_["risk"],
                                    "warn": h_["warn"]} for k, h_ in (inv_rep.get("horizon") or {}).items()},

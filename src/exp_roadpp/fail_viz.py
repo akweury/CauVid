@@ -151,8 +151,8 @@ def timeline_image(case, width):
         + ([("rules_R+timing", "#0b6e78")] if "rules_R+timing" in s else []) \
         + ([("gbm_alarm", "#8c564b")] if "rules_R" in s else []) \
         + [(key, col) for key, _l, col in rule_rows] \
-        + [(n, "#2ca02c") for n in case["fired"]] + [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")] \
-        + ([("turn_next", "#e377c2")] if "turn_next" in s else [])
+        + [(n, "#7f7f7f") for n in case["fired"]] + [("tl_box", "#7f7f7f"), ("must_yield", "#7f7f7f")] \
+        + ([("turn_next", "#7f7f7f")] if "turn_next" in s else [])          # inputs in grey: colour = a rule's literal
     labels = {key: lab for key, lab, _c in rule_rows}
     colours = {key: col for key, _l, col in rule_rows}
     fig, (ax0, ax) = plt.subplots(2, 1, figsize=(18, 3.0 + 0.28 * len(rows)), sharex=True,
@@ -274,6 +274,8 @@ def main():
     parser.add_argument("--fv_workers", type=int, default=12)
     parser.add_argument("--fv_video", type=str, default="True", help="an mp4 per case (full size, timeline cursor)")
     parser.add_argument("--fv_seed", type=int, default=0)
+    parser.add_argument("--fv_controls", type=int, default=0,
+                        help="detected onsets (R hit / fired) drawn per cause as controls (default: failures only)")
     parser.add_argument("--fv_prim", type=str, default="",
                         help="prim_rules.json with onset_cases: groups by rule set R / GBM detection (else by --fv_spec)")
     args = utils_pipe.parse_args(parser)
@@ -362,10 +364,12 @@ def main():
         if c["cause"] in TARGET and c["group"] != "-":
             groups[(c["cause"], c["group"]) if pc else (c["cause"], c["control"], c["group"])].append(c)
     picked = []
+    hit_groups = ("R hit", "fired")              # detected: controls only on request (--fv_controls)
     for key in sorted(groups, key=lambda k: (TARGET.index(k[0]),) + tuple(str(x) for x in k[1:])):
         lst = groups[key]
         rng.shuffle(lst)
-        picked += lst[:args.fv_num]
+        is_hit = key[-1] in hit_groups
+        picked += lst[:args.fv_controls if is_hit else args.fv_num]
     out = config.sync_dir(args, "fail_viz")
     (out / "cases").mkdir(exist_ok=True)
     jobs = []
