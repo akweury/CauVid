@@ -476,3 +476,8 @@ Summary: sumo_ped_l2/sync/<time>_scorecards_all/summary.md (./sync_results.sh -e
 both missed; timeline with the TTC to the lead, truth and perceived):
 screen -dmS failnow bash -c "bash scripts/fail_now.sh; exec bash"
 Results: sumo_ped_l2/sync/<time>_fail_viz/ (./sync_results.sh -e sumo_ped_l2)
+
+## cascade_rules (2026-12-06): multi-step reasoning: agent rules (--pr_head veh:Brake, box / abk) -> cascade_spec.json
+-> ego AV-Brake with --pr_cascade (predicted agent label p:Brake in the language); vs the ego without it; W 5 / 20:
+screen -dmS cascade bash -c "bash scripts/cascade_rules.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_cascade_rules_all/summary.md (./sync_results.sh -e sumo_ped_l2)
