@@ -84,7 +84,7 @@ def load_vocabulary(cfg):
     if cfg.get("gestalt"):
         out += agent_gestalt.vocabulary([_atom_name(sig) for sig in unique_atoms])
     if cfg.get("world_preds"):
-        out += agent_world.vocabulary()
+        out += agent_world.vocabulary(cfg.get("world_preds"))
     if cfg.get("box_preds"):
         out += agent_boxp.vocabulary(load_box_preds(cfg))
     return out
@@ -119,7 +119,7 @@ def grid_tag(cfg):
     if cfg.get("gestalt"):
         tag += agent_gestalt.tag()
     if cfg.get("world_preds"):
-        tag += agent_world.tag()
+        tag += agent_world.tag(cfg.get("world_preds"))
     if cfg.get("box_preds"):
         tag += agent_boxp.tag(agent_boxp.load(cfg["box_preds"], cfg.get("world_dir"), bool(cfg.get("box_pred_onsets"))))
     return tag
@@ -253,7 +253,7 @@ def load_world(cfg):
         return None
     if not cfg.get("world_dir") or not os.path.isdir(cfg["world_dir"]):
         raise FileNotFoundError(f"--world_preds: no world states at {cfg.get('world_dir')} (a SUMO dataset)")
-    return {"version": agent_world.VERSION, "world_dir": str(cfg["world_dir"])}
+    return {"version": agent_world.VERSION, "world_dir": str(cfg["world_dir"]), "mode": cfg.get("world_preds")}
 
 
 def load_box_preds(cfg):
@@ -644,7 +644,7 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
     num_gestalt = len(gestalt_names)
     gestalt_on = torch.zeros(num_gestalt)
     world_start = gestalt_start + num_gestalt
-    num_world = agent_world.num_atoms() if world_spec is not None else 0
+    num_world = agent_world.num_atoms(world_spec.get("mode")) if world_spec is not None else 0
     world_on = torch.zeros(num_world)
     boxp_start = world_start + num_world
     num_boxp = agent_boxp.num_atoms(box_spec) if box_spec is not None else 0
@@ -734,7 +734,7 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
             X = torch.cat([X, G_atoms.to(X.device)], dim=2)
         if world_spec is not None:
             W_atoms = agent_world.world_atoms(world_spec["world_dir"], video_id, video_agent_ids(video_atoms),
-                                              X.shape[0], X.shape[1]) & visible.cpu()[:, :, None]
+                                              X.shape[0], X.shape[1], world_spec.get("mode")) & visible.cpu()[:, :, None]
             world_on += W_atoms.sum(dim=(0, 1)).float()
             X = torch.cat([X, W_atoms.to(X.device)], dim=2)
         if box_spec is not None:
@@ -783,7 +783,8 @@ def prepare_videos(atom_file, num_atoms, device, min_off_frames=1, box_file=None
     if world_spec is not None:
         print(f"[World]\t {name}: share of visible agents (rows) holding each world predicate: "
               + ", ".join(f"{a} {world_on[i] / max(num_rows, 1):.3f}" for i, a in
-                          enumerate([_atom_name(sig) for sig in agent_world.vocabulary()]) if world_on[i] > 0))
+                          enumerate([_atom_name(sig) for sig in agent_world.vocabulary(world_spec.get("mode"))])
+                          if world_on[i] > 0))
     if box_spec is not None:
         print(f"[Box preds]\t tag {agent_boxp.tag(box_spec)}")
         print(f"[Box preds]\t {name}: share of visible agents (rows) holding each box predicate: "

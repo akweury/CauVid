@@ -2266,7 +2266,7 @@ def add_test_videos(training_data, cfg):
         raise FileNotFoundError(f"--lab_eval_split test: no test atoms at {atom_file}")
     # the world predicate atoms (`world_preds`) in their own file: a run with and one without them may run in parallel
     cache = os.path.join(os.path.dirname(str(cfg["training_data_file"])),
-                         "rule_lab_test_data" + (step05.agent_world.tag() if cfg.get("world_preds") else "")
+                         "rule_lab_test_data" + (step05.agent_world.tag(cfg.get("world_preds")) if cfg.get("world_preds") else "")
                          + (step05.agent_boxp.tag(step05.load_box_preds(cfg)) if cfg.get("box_preds") else "") + ".pt")
     data = step05.load_data(cache) if step05.is_fresh(cache, cfg["training_data_file"], atom_file) else {}
     if (data.get("min_off_frames") != cfg["min_off_frames"] or data.get("roles", []) != list(cfg["roles"])

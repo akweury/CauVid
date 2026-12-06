@@ -443,3 +443,8 @@ Summary: sumo_ped_l2/sync/<time>_bk_nav2_all/summary.md (./sync_results.sh -e su
 bk atoms + navigation inside the junction; L1 / L2 main + truth with hypotheses h6. Supersedes bk_nav2. felis:
 screen -dmS leadhw bash -c "bash scripts/lead_hw.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_lead_hw_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## nav_baselines (2026-12-06): all models with the navigation knowledge (--world_preds nav = world_preds w3, the same as
+bk:): rule lab + MLP, AtomFormer, alarm_eval export, prim_rules --pr_ext per ego head. L1 on gallus / felis, L2 on felis:
+LEVELS=l2 screen -dmS navbl bash -c "bash scripts/nav_baselines.sh 3; exec bash"
+Summary: sumo_ped_l2/sync/<time>_nav_baselines_all/summary.md (./sync_results.sh -e sumo_ped_l2)

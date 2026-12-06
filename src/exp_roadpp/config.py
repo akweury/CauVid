@@ -403,7 +403,9 @@ def get_step_05_input(args):
         # Gestalt atoms (`gestalt.py`): proximity, similar size and common fate of the boxes around the agent.
         "gestalt": str(getattr(args, "gestalt", "False")) == "True",
         # World predicate atoms (`world_preds.py`): invented predicates from the SUMO world states (truth).
-        "world_preds": str(getattr(args, "world_preds", "False")) == "True",
+        # "nav" (2026-12-06, w3): only the ego's navigation / traffic-law background knowledge (= prim_rules bk:).
+        "world_preds": ("nav" if str(getattr(args, "world_preds", "False")) == "nav"
+                        else str(getattr(args, "world_preds", "False")) == "True"),
         "world_dir": args.dataset_path / "meta" / "world",
         # Box predicate atoms (`box_preds.py`): a box_invent predicates.json; empty: off.
         "box_preds": str(getattr(args, "box_preds", "") or ""),

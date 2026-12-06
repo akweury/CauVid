@@ -43,19 +43,56 @@ NAMES = [p[0] for p in PREDICATES]
 QUANT = sorted({p[1] for p in PREDICATES})
 
 
-def tag():
-    return f"_wp{VERSION}"
+# --world_preds nav (2026-12-06, "w3"): only the ego's navigation / traffic-law background knowledge, the same as
+# prim_rules' bk: atoms (route, right of way, distance / time to the stop line, inside the junction, required
+# deceleration), so that the AtomFormer, the MLP and the rule lab get what the prim rules get; no truth of the other
+# agents. Fixed fine ladders (the network composes thresholds itself; prim_rules uses train quantiles).
+NAV_STATE = ["must_yield", "has_priority", "ped_priority", "turn_next", "turn_left", "turn_right", "in_junction"]
+NAV_LADDERS = [("to_junction", (2, 5, 10, 15, 20, 30, 40, 60)),
+               ("t_junction", (0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8)),
+               ("t_since_stopline", (0.25, 0.5, 1, 1.5, 2, 3)),
+               ("d_since_stopline", (2, 5, 10, 15, 20)),
+               ("t_exit", (0.5, 1, 1.5, 2, 3)),
+               ("a_req_stop", (0.5, 1, 1.5, 2, 3, 4, 6)),
+               ("a_req_turn", (0.25, 0.5, 1, 1.5, 2, 3, 4))]
+NAV_NAMES = ["nav_" + n for n in NAV_STATE] + [f"nav_{q}_lt_{str(c).replace('.', 'p')}" for q, cs in NAV_LADDERS
+                                               for c in cs]
 
 
-def vocabulary():
+def _nav(mode):
+    return mode == "nav"
+
+
+def tag(mode=None):
+    return "_wpnav3" if _nav(mode) else f"_wp{VERSION}"
+
+
+def vocabulary(mode=None):
     """Signatures of the world predicate atoms (after every other atom family): "wp:<name>" for the agents but the
-    ego, then "wpe:<name>" for the ego."""
+    ego, then "wpe:<name>" for the ego; mode "nav": the ego's navigation atoms only."""
+    if _nav(mode):
+        return [["pred", "world", "world_label", n, "agent_class_label", "wpe"] for n in NAV_NAMES]
     return ([["pred", "world", "world_label", n, "agent_class_label", "wp"] for n in NAMES]
             + [["pred", "world", "world_label", n, "agent_class_label", "wpe"] for n in NAMES])
 
 
-def num_atoms():
-    return 2 * len(NAMES)
+def num_atoms(mode=None):
+    return len(NAV_NAMES) if _nav(mode) else 2 * len(NAMES)
+
+
+def nav_bits(world, spec, route, T):
+    """(T, len(NAV_NAMES)) bool of the ego (as prim_rules.bk_cols, fixed ladders)."""
+    import numpy as np
+    from src.exp_roadpp import concept_loop
+    Q = concept_loop.world_quantities(world[:T], spec, route)
+    q = lambda n: Q[:, concept_loop.QUANT.index(n)]
+    with np.errstate(invalid="ignore"):
+        must = (q("jc_allway") > 0.5) | ((q("jc_priority") > 0.5) & (q("ego_main_road") < 0.5)) | (q("tl_red") > 0.5)
+        has = ((q("jc_priority") > 0.5) & (q("ego_main_road") > 0.5)) | (q("tl_green") > 0.5)
+        cols = [must, has, q("pcross_d") < 30, q("ego_turn_next") > 0.5, q("ego_turn_deg") > 45,
+                q("ego_turn_deg") < -45, q("in_junction") > 0.5]
+        cols += [q(qn) < c for qn, cs in NAV_LADDERS for c in cs]
+    return torch.from_numpy(np.stack(cols, axis=1))
 
 
 def _to_junction(road, lane_len, lane_pos):
@@ -120,15 +157,25 @@ def predicate_bits(q):
     return torch.stack(cols, dim=1)
 
 
-def world_atoms(world_dir, video_id, agent_ids, T, N):
+def world_atoms(world_dir, video_id, agent_ids, T, N, mode=None):
     """(T, N, 2 * len(NAMES)) bool world predicate atoms of one video: agent_ids {tube_uid: n} of
-    `step05.video_agent_ids`; "wp:" columns for the agents, "wpe:" columns for the ego."""
-    out = torch.zeros((T, N, num_atoms()), dtype=torch.bool)
+    `step05.video_agent_ids`; "wp:" columns for the agents, "wpe:" columns for the ego; mode "nav": (T, N,
+    len(NAV_NAMES)), the ego's navigation atoms in the ego's row only."""
+    out = torch.zeros((T, N, num_atoms(mode)), dtype=torch.bool)
     path = Path(world_dir) / f"{video_id}.json.gz"
     if not path.exists():
         return out
     with gzip.open(path, "rt") as fh:
         frames = json.load(fh)
+    if _nav(mode):
+        from src.exp_roadpp import concept_loop
+        dataset = Path(world_dir).parent.parent
+        bits = nav_bits(frames, concept_loop.map_spec(dataset, video_id), concept_loop.ego_route(dataset, video_id), T)
+        for tube, n in agent_ids.items():
+            if tube is None:
+                Tq = min(T, bits.shape[0])
+                out[:Tq, n] = bits[:Tq]
+        return out
     Q = frame_quantities(frames[:T])
     K = len(NAMES)
     for tube, n in agent_ids.items():
