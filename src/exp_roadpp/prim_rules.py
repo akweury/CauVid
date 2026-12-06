@@ -984,9 +984,10 @@ def main():
     parser.add_argument("--pr_lat_k", type=int, default=6, help="latent factors")
     parser.add_argument("--pr_truth", type=str, default="False",
                         help="upper-bound analysis: SUMO world quantities of the ego x deciles as atoms (wq:, tier C)")
-    parser.add_argument("--pr_bk", type=str, default="False",
+    parser.add_argument("--pr_bk", type=str, default="auto",
                         help="background knowledge atoms bk: (traffic law: must yield / has priority / pedestrian "
-                             "priority; the route: turn next / left / right), grounded by SUMO truth")
+                             "priority; navigation: the route, the distance / time to the junction), grounded by SUMO "
+                             "truth; auto (default since 2026-12-06): on for SUMO datasets (meta/world + meta/maps.json)")
     parser.add_argument("--pr_keep_event", type=str, default="False",
                         help="keep rules by their val EVENT precision (alarm episodes, as the final evaluation) instead "
                              "of the frame precision: a rule for a situation fires on more frames than the 5 before an "
@@ -1045,7 +1046,9 @@ def main():
     if inv:         # invented predicates after the primitives (no negations)
         names = names_prim + [pd["name"] for pd in inv] + names[len(names) - len(neg_of):]
     truth = None
-    bk = args.pr_bk == "True"
+    bk = args.pr_bk == "True" or (args.pr_bk == "auto" and (dataset / "meta" / "world").exists()
+                                   and (dataset / "meta" / "maps.json").exists())
+    print(f"[Prim] background knowledge bk: {'on' if bk else 'off'} (--pr_bk {args.pr_bk})", flush=True)
     if args.pr_truth == "True" or bk:     # the truth concepts' cuts from the deciles of 300 train videos
         from src.exp_roadpp import concept_loop
         truth = {"world_dir": str(dataset / "meta" / "world"), "dataset": str(dataset),
@@ -1836,6 +1839,7 @@ def main():
                     accT, accU = [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]
                     czT, czU, czN = Counter(), Counter(), Counter()
                     early_fixed = early = 0
+                    tm_cases = {}
                     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
                         for vid, Xf, Bf, onsets, active in ex.map(process_full, paths["test"], chunksize=4):
                             Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
@@ -1849,7 +1853,13 @@ def main():
                             accU = [x + y for x, y in zip(accU, event_counts(u, onsets, active, args.pr_episode_gap,
                                                                               args.pr_event_lead))]
                             L_ = args.pr_event_lead
+                            raw = np.logical_or.reduce([fires(r, "train", Xf, Bf) for r in rsR])      # unmasked
                             for o in onsets:
+                                lo_ = max(0, o - 60)
+                                tm_cases[(vid, int(o))] = {
+                                    "det_T": bool(g[max(0, o - L_):o].any()),
+                                    "alarm_T": [int(x) + lo_ for x in np.nonzero(g[lo_:min(len(g), o + 21)])[0]],
+                                    "late_R": bool(not u[max(0, o - L_):o].any() and raw[o:min(len(Xf), o + L_)].any())}
                                 cz = cause((vid, o))
                                 czN[cz] += 1
                                 dU, dT = bool(u[max(0, o - L_):o].any()), bool(g[max(0, o - L_):o].any())
@@ -1860,7 +1870,11 @@ def main():
                                     early_fixed += dT
                     ev = lambda a: {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
                                     "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
+                    for c_ in onset_cases:
+                        c_.update(tm_cases.get((c_["vid"], c_["onset"]), {}))
+                    late = sum(v["late_R"] for v in tm_cases.values())
                     tmr["test"] = {"R": ev(accU), "timed": ev(accT), "early_only": early, "early_fixed": early_fixed,
+                                   "late_only": late,
                                    "by_cause": {c: (czN[c], czU[c] / max(czN[c], 1), czT[c] / max(czN[c], 1))
                                                 for c in czN}}
                     # the GBM at the timed alarms' FA/min
@@ -2067,7 +2081,9 @@ def main():
                f"| R (rules alone) | {f_(T_['R'])} |", f"| R + timing corrector | {f_(T_['timed'])} |",
                f"| GBM at the corrected FA/min | {f_(T_.get('gbm'))} |", "",
                f"Onsets R detected only too early (an alarm 2-{args.pr_tm_hold / FPS:.0f} s before, none in the last "
-               f"2 s): {T_['early_only']}; the corrector detects {T_['early_fixed']} of them.", "",
+               f"2 s): {T_['early_only']}; the corrector detects {T_['early_fixed']} of them. Onsets R detects only too "
+               f"late (no alarm in the 2 s before, a rule holding in the 2 s after the onset): {T_.get('late_only', '-')}.",
+               "",
                "| cause | test onsets | R | R + timing | GBM |", "|---|---|---|---|---|"]
         for c, (n, rr, tt) in sorted(T_["by_cause"].items(), key=lambda x: -x[1][0])[:10]:
             md.append(f"| {c} | {n} | {rr:.2f} | {tt:.2f} | {T_.get('gbm_cause', {}).get(c, float('nan')):.2f} |")

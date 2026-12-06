@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 TARGET = ("approach, turning", "pedestrian ahead (no R1)", "approach, straight", "in junction, turning",
-          "red / amber light")
+          "red / amber light", "R3 lead brakes (injected)", "R1 pedestrian (injected)")
 KEYS_S = (3.0, 2.0, 1.0, 0.5, 0.0)
 LOOK = 30                                   # frames before the onset the perception predicate may fire
 
@@ -116,6 +116,9 @@ def keyframe_lines(case, frame0):
     if "rules_R" in s:
         v = s["rules_R"][i]
         lines.append([("rules R: ", k), ("ALARM" if v else "silent", g if v else r)])
+    if "rules_R+timing" in s:
+        v = s["rules_R+timing"][i]
+        lines.append([("rules R + timing: ", k), ("ALARM" if v else "silent", g if v else r)])
     if "gbm" in s and s["gbm"]:
         sc = s["gbm"][i] if i < len(s["gbm"]) else float("nan")
         on = sc == sc and sc >= case.get("gbm_thr", 1.0)
@@ -144,7 +147,9 @@ def timeline_image(case, width):
         for key, nm in rf["atoms"]:
             rule_rows.append((key, (nm if len(nm) <= 48 else nm[:45] + "..."), col))
     rows = [("brake onset (GT)", "#d62728")] \
-        + ([("rules_R", "#17becf"), ("gbm_alarm", "#8c564b")] if "rules_R" in s else []) \
+        + ([("rules_R", "#17becf")] if "rules_R" in s else []) \
+        + ([("rules_R+timing", "#0b6e78")] if "rules_R+timing" in s else []) \
+        + ([("gbm_alarm", "#8c564b")] if "rules_R" in s else []) \
         + [(key, col) for key, _l, col in rule_rows] \
         + [(n, "#2ca02c") for n in case["fired"]] + [("tl_box", "#ff7f0e"), ("must_yield", "#9467bd")] \
         + ([("turn_next", "#e377c2")] if "turn_next" in s else [])
@@ -318,8 +323,12 @@ def main():
             if p_ is None:
                 c["group"] = "-"
                 continue
-            dr, dg = p_.get("det_R"), p_.get("det_gbm")
-            c["group"] = "R hit" if dr else ("R missed, GBM hit" if dg else "both missed")
+            dr, dg = p_.get("det_T", p_.get("det_R")), p_.get("det_gbm")     # the final system: R + timing if run
+            c["group"] = "R hit" if dr else ("R late" if p_.get("late_R") else
+                                             ("R missed, GBM hit" if dg else "both missed"))
+            if "alarm_T" in p_:
+                alT = set(p_["alarm_T"])
+                c["series"]["rules_R+timing"] = [int(t in alT) for t in c["series"]["t"]]
             al = set(p_.get("alarm_R", []))
             c["series"]["rules_R"] = [int(t in al) for t in c["series"]["t"]]
             g_ = p_.get("gbm") or []

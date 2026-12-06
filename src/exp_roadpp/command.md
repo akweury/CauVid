@@ -425,3 +425,7 @@ Summary: sumo_ped_l2/sync/<time>_timing_all/summary.md (./sync_results.sh -e sum
 ## bk_nav (2026-12-06): navigation (route + distance / time to the stop line) as bk:, L1 / L2 bk and full, + timing
 screen -dmS bknav bash -c "bash scripts/bk_nav.sh; exec bash"
 Summary: sumo_ped_l2/sync/<time>_bk_nav_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## fail_remaining (2026-12-06): remaining errors with navigation bk (default for SUMO) + timing corrector, L1 / L2
+screen -dmS failrem bash -c "bash scripts/fail_remaining.sh; exec bash"
+Results: sumo_ped_l1 / sumo_ped_l2 sync/<time>_fail_viz/ (./sync_results.sh -e sumo_ped_l1 / -e sumo_ped_l2)
