@@ -333,8 +333,13 @@ def truth_cols(vid, T):
 
 BK_DIST = (10, 20, 30, 40, 60)          # m to the stop line on the route (navigation)
 BK_TIME = (1, 2, 3, 4, 6)               # s = that distance / the ego's speed (odometry)
+BK_SINCE = (0.5, 1, 2, 3)               # s since crossing the stop line (in the junction)
+BK_IN_D = (5, 10, 20)                   # m driven since the stop line
+BK_EXIT_T = (1, 2, 3)                   # s to the junction's exit at the current speed
 BK = (["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right",
-       "bk:in_junction"] + [f"bk:dist_junction<{d}" for d in BK_DIST] + [f"bk:t_junction<{t}" for t in BK_TIME])
+       "bk:in_junction"] + [f"bk:dist_junction<{d}" for d in BK_DIST] + [f"bk:t_junction<{t}" for t in BK_TIME]
+      + [f"bk:t_since_stopline<{t}" for t in BK_SINCE] + [f"bk:d_in_junction<{d}" for d in BK_IN_D]
+      + [f"bk:t_exit<{t}" for t in BK_EXIT_T])
 
 
 def bk_cols(vid, T):
@@ -343,7 +348,8 @@ def bk_cols(vid, T):
     priority junction from its main road, or green; pedestrian priority = a pedestrian on a crossing within 30 m;
     the route (navigation, 2026-12-06): the ego turns at the coming junction (> 30 deg), left (> 45), right (< -45),
     before and in the junction; the ego in the junction; the distance to the stop line on the route (navigation) on
-    the ladder BK_DIST and the time to it at the current speed (odometry) on BK_TIME. Grounded here by SUMO's map, route and world truth (tier C: the knowledge's inputs,
+    the ladder BK_DIST and the time to it at the current speed (odometry) on BK_TIME; inside the junction the time
+    (BK_SINCE) and distance (BK_IN_D) since crossing the stop line and the time to the junction's exit (BK_EXIT_T). Grounded here by SUMO's map, route and world truth (tier C: the knowledge's inputs,
     assumed observed)."""
     if not _G.get("bk"):
         return np.zeros((T, 0), bool)
@@ -362,7 +368,10 @@ def bk_cols(vid, T):
         inj = q("in_junction") > 0.5
         dj = [q("to_junction") < d for d in BK_DIST]
         tj = [q("t_junction") < t for t in BK_TIME]
-    return np.stack([must, has, ped, tn, tl_, tr_, inj] + dj + tj, axis=1)
+        ts = [q("t_since_stopline") < t for t in BK_SINCE]
+        di = [q("d_since_stopline") < d for d in BK_IN_D]
+        te = [q("t_exit") < t for t in BK_EXIT_T]
+    return np.stack([must, has, ped, tn, tl_, tr_, inj] + dj + tj + ts + di + te, axis=1)
 
 
 def truth_quantities(path):

@@ -36,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "q5"       # q2: control / right of way; q3: the queue; q4: the ego's turn intent; q5: junction centre fix
+VERSION = "q6"       # q2 control / right of way; q3 queue; q4 turn intent; q5 junction centre; q6 inside the junction
 FPS = 10
 QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_dist", "t_tl", "tl_red", "tl_green",
          "lead_gap", "t_lead", "lead_ttc", "lead_closing", "lead_speed", "veh_near_d", "t_veh_near", "veh_n25",
@@ -44,7 +44,9 @@ QUANT = ["speed", "yaw_rate", "in_junction", "to_junction", "t_junction", "tl_di
          "jc_tl", "jc_priority", "jc_allway", "ego_main_road",       # the junction's control, the ego on its main road
          "lead_before_stopline", "queue_n",     # on an incoming edge: the lead not yet in the junction; cars ahead in lane
          "ego_turn_deg", "ego_turn_next",       # the ego's turn at the junction (route; + left), before / in the junction
-         "ped_exit_cross_n", "ped_entry_cross_n"]   # pedestrians on the crossing of the exit / entry arm
+         "ped_exit_cross_n", "ped_entry_cross_n",   # pedestrians on the crossing of the exit / entry arm
+         "t_since_stopline", "d_since_stopline",    # after the stop line (in the junction): s and m since crossing it
+         "to_exit", "t_exit"]                       # in the junction: m / s (at the current speed) to its exit
 DECILES = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
 
@@ -67,6 +69,7 @@ def world_quantities(world, spec=None, route=None):
     right-of-way quantities; route: the ego's route (meta/results ego_route) for its turn intent."""
     T = len(world)
     turn = turn_angle(spec, route)
+    cross_t, cross_d, prev_in = None, 0.0, False       # the frame the ego crossed the stop line, m since
     arm_ang = None
     # the junction centre: SUMO shifts the network (netOffset), so not the origin - the mean position of everything on
     # the junction's internal lanes / crossings / walking areas over the clip
@@ -100,6 +103,18 @@ def world_quantities(world, spec=None, route=None):
             r["yaw_rate"] = abs(((e["angle"] - world[t - FPS]["veh"]["ego"]["angle"] + 180.0) % 360.0) - 180.0)
         road = e.get("road", "")
         r["in_junction"] = float(road.startswith(":"))
+        in_j = road.startswith(":C")
+        if in_j and not prev_in:
+            cross_t, cross_d = t, 0.0
+        if in_j and cross_t is not None:
+            cross_d += sp / FPS
+            r["t_since_stopline"], r["d_since_stopline"] = (t - cross_t) / FPS, cross_d
+            if e.get("lane_len") is not None and e.get("lane_pos") is not None:
+                r["to_exit"] = max(e["lane_len"] - e["lane_pos"], 0.0)
+                r["t_exit"] = tm(r["to_exit"])
+        if not in_j:
+            cross_t = None if not road.startswith("C2") else cross_t
+        prev_in = in_j
         if road.endswith("2C"):
             r["to_junction"] = e["lane_len"] - e["lane_pos"]
             r["t_junction"] = tm(r["to_junction"])

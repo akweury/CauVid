@@ -434,3 +434,7 @@ Results: sumo_ped_l1 / sumo_ped_l2 sync/<time>_fail_viz/ (./sync_results.sh -e s
 alarm_eval --ae_export (AtomFormer trained if missing) -> prim_rules --pr_ext per head (bk nav + timing). felis:
 screen -dmS baselines bash -c "bash scripts/baselines.sh 3; exec bash"
 Summary: sumo_ped_l2/sync/<time>_baselines_all/summary.md (./sync_results.sh -e sumo_ped_l2)
+
+## bk_nav2 (2026-12-06): navigation inside the junction (t / d since the stop line, t to the exit) in bk:, L1 / L2
+screen -dmS bknav2 bash -c "bash scripts/bk_nav2.sh; exec bash"
+Summary: sumo_ped_l2/sync/<time>_bk_nav2_all/summary.md (./sync_results.sh -e sumo_ped_l2)
