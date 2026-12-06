@@ -17,8 +17,8 @@ EXP=${EXP:-full}
 RUN=${RUN:-20261206-rpp}
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 DATA=/storage-01/ml-jsha/CauVid_Data/roadpp
-EGO=${EGO:-"AV-Stop AV-Mov AV-TurLft AV-TurRht AV-MovLft AV-MovRht AV-Brake AV-Ovtak"}
-AGENTS=${AGENTS:-"Car:Brake Car:Stop Car:TurLft Car:TurRht Car:MovAway Car:Jun Ped:XingFmLft Ped:XingFmRht"}
+EGO=${EGO-"AV-Stop AV-Mov AV-TurLft AV-TurRht AV-MovLft AV-MovRht"}
+AGENTS=${AGENTS-"Car:Brake Car:Stop Car:TurLft Car:TurRht Car:MovAway Car:Jun Ped:XingFmLft Ped:XingFmRht"}
 mkdir -p logs
 log() { echo "[rp] $* ($(date '+%F %T'))"; }
 LAB=$DATA/gt/label.json
@@ -44,6 +44,7 @@ baselines() {
   local H=$(for h in $EGO_OK; do printf "av:%s," "$h"; done; echo $AG_OK | tr ' ' ',')
   H=${H%,}
   SC=$OUT_ROOT/$EXP/baselines/rpp_scores_${RUN}.json
+  [ -s "$SC" ] && { log "baselines: scores exist ($SC)"; return; }
   st() { local n=$1; shift; log "baselines $n"; ./run_roadpp_docker.sh --gpu "$GPU" "$@" > "logs/rp_bl_$n.log" 2>&1; }
   if st export --alarm_eval -- $C --lab_former factor --ae_rules "*_rpp" --ae_heads "$H" --ae_export "$SC"; then
     log "export done"; return
@@ -59,7 +60,7 @@ baselines() {
 }
 baselines &
 sleep 5
-prim agent_spec --pr_head veh:Brake --pr_neg_keep 0.15 &
+[ "${AGENT_SPEC:-1}" = 1 ] && prim agent_spec --pr_head veh:Brake --pr_neg_keep 0.15 &
 wait
 SC=$OUT_ROOT/$EXP/baselines/rpp_scores_${RUN}.json
 EXT=""; [ -s "$SC" ] && EXT="--pr_ext $SC"
@@ -77,7 +78,7 @@ for H in $EGO_OK; do
 done
 for H in $AG_OK; do
   waitpar; t="${H/:/_}"; TAGS="$TAGS $t"
-  prim "$t" --pr_head "$H" --pr_neg_keep 0.15 --pr_timing True $EXT & sleep 5
+  prim "$t" --pr_head "$H" --pr_neg_keep 0.15 --pr_timing True $EXT ${AG_ARGS:-} & sleep 5
 done
 wait
 

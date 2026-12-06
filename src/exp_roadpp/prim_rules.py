@@ -1899,6 +1899,9 @@ def main():
             if it["label"] not in vocab[it["group"]]:
                 vocab[it["group"]] = vocab[it["group"]] + [it["label"]]
     cascade = json.loads(Path(args.pr_cascade).read_text()) if args.pr_cascade else None
+    if cascade is not None and not cascade.get("rules"):
+        print(f"[Prim] cascade: the agent run kept no rules ({cascade['head']}): no p: label", flush=True)
+        cascade = None
     if cascade:                 # the predicted agent label joins its group's vocabulary
         g_c = head_group(agent_head(cascade["head"]))
         lab_c = "p:" + cascade["head"].split(":", 1)[1]
@@ -1938,8 +1941,11 @@ def main():
                                                float(m.group(3))))
                         have.add(a.lstrip("!"))
     if cascade:
-        if truth is None:
-            raise ValueError("--pr_cascade needs the background knowledge (bk: on, SUMO world)")
+        if truth is None:       # no world (ROAD++): the cascade needs only the cache folder (tier A agent atoms)
+            from src.exp_roadpp import concept_loop
+            truth = {"cands": [], "dataset": str(dataset),
+                     "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / concept_loop.VERSION / args.exp)}
+            Path(truth["cache_dir"]).mkdir(parents=True, exist_ok=True)
         import hashlib
         truth["cascade"] = dict(cascade, cache_dir=str(Path(truth["cache_dir"]) / (
             "cascade_" + hashlib.md5(Path(args.pr_cascade).read_bytes()).hexdigest()[:10])))
@@ -2959,7 +2965,7 @@ def main():
         ext_rep = {}
         for m, lst in ext_scores.items():
             best_off = None
-            for off in (-2, -1, 0, 1, 2):
+            for off in range(-10, 11):         # the baselines' windows differ (AtomFormer: 1 s); +-2 hit the bounds
                 ys, ss = [], []
                 for vid, T, fr, o_, a_ in lst:
                     y_ = np.zeros(T, bool)
