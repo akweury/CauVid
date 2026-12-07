@@ -129,16 +129,63 @@ CORE_RE = re.compile(r"^(veh|ped|cyc)\.any:([^@]+)(?:@(\[[0-9+-]+\)))?$")
 
 
 # ---------------------------------------------------------------- the grammar (names; pure)
-GEO = ([f"h>{c}" for c in H_CUTS] + [f"h<{c}" for c in H_CUTS] + [f"off<{c}" for c in OFF_CUTS]
-       + [f"off>{c}" for c in OFF_CUTS] + [f"bottom>{c}" for c in Y_CUTS] + [f"bottom<{c}" for c in Y_CUTS]
-       + [f"grows>{c}" for c in LOOM_CUTS] + [f"shrinks>{c}" for c in LOOM_CUTS] + ["size_steady"]
-       + [f"to_centre>{c}" for c in LAT_CUTS] + [f"from_centre>{c}" for c in LAT_CUTS] + ["lateral_steady"]
-       + [f"tau<{c}" for c in TAU_CUTS] + [f"tau_lat<{c}" for c in TAU_LAT_CUTS]
-       + [f"hw<{c}" for c in HW_CUTS] + [f"hw>={c}" for c in HW_CUTS]
-       + [f"ttc<{c}" for c in TTC_CUTS] + [f"closing>{c}" for c in CLOSE_CUTS] + [f"v_obj<{c}" for c in VOBJ_CUTS]
-       + ["in_lane"]
-       + [f"latm<{c}" for c in LATM_CUTS] + [f"latm>={c}" for c in LATM_CUTS] + [f"lat_out>{c}" for c in LATV_CUTS]
-       + [f"lat_in>{c}" for c in LATV_CUTS] + ["out_lane", "left_of_me", "right_of_me"])
+Z_CUTS = (10, 20, 30, 50)           # m: ground-plane depth (the defaults; --pr_geo_cuts quantile replaces them)
+# --pr_geo_cuts quantile (default since 2026-12-07; the user: the cut points must cover the data - with one lead the
+# brakes come at TTC ~12 s, the fixed ladder stopped at 6 s): the cuts of these metric quantities are the quantiles
+# GEO_LEVELS of the train agents' values (`geo_cuts`); the other states keep their fixed ladders
+GEO_LEVELS = (0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95)
+GEO_Q = {"TTC_CUTS": "ttc", "CLOSE_CUTS": "closing", "VOBJ_CUTS": "v_obj", "HW_CUTS": "hw", "Z_CUTS": "Z",
+         "LATM_CUTS": "latm", "LATV_CUTS": "latv"}
+
+
+def build_geo():
+    return ([f"h>{c}" for c in H_CUTS] + [f"h<{c}" for c in H_CUTS] + [f"off<{c}" for c in OFF_CUTS]
+            + [f"off>{c}" for c in OFF_CUTS] + [f"bottom>{c}" for c in Y_CUTS] + [f"bottom<{c}" for c in Y_CUTS]
+            + [f"grows>{c}" for c in LOOM_CUTS] + [f"shrinks>{c}" for c in LOOM_CUTS] + ["size_steady"]
+            + [f"to_centre>{c}" for c in LAT_CUTS] + [f"from_centre>{c}" for c in LAT_CUTS] + ["lateral_steady"]
+            + [f"tau<{c}" for c in TAU_CUTS] + [f"tau_lat<{c}" for c in TAU_LAT_CUTS]
+            + [f"hw<{c:g}" for c in HW_CUTS] + [f"hw>={c:g}" for c in HW_CUTS]
+            + [f"ttc<{c:g}" for c in TTC_CUTS] + [f"closing>{c:g}" for c in CLOSE_CUTS]
+            + [f"v_obj<{c:g}" for c in VOBJ_CUTS]
+            + ["in_lane"]
+            + [f"latm<{c:g}" for c in LATM_CUTS] + [f"latm>={c:g}" for c in LATM_CUTS]
+            + [f"lat_out>{c:g}" for c in LATV_CUTS] + [f"lat_in>{c:g}" for c in LATV_CUTS]
+            + ["out_lane", "left_of_me", "right_of_me"]
+            + [f"z<{c:g}" for c in Z_CUTS] + [f"z>={c:g}" for c in Z_CUTS])
+
+
+def set_geo_cuts(cuts):
+    """Replaces the metric GEO ladders ({ladder name: cuts}) and rebuilds GEO (this process; the workers read
+    PR_GEO_CUTS at import)."""
+    global GEO
+    g = globals()
+    for k, v in (cuts or {}).items():
+        if k in GEO_Q and v:
+            g[k] = tuple(float(x) for x in v)
+    GEO = build_geo()
+
+
+GEO = build_geo()
+FIXED_GEO = {k: globals()[k] for k in GEO_Q}         # the hand ladders (cascade specs without their own cuts)
+if os.environ.get("PR_GEO_CUTS"):
+    set_geo_cuts(json.loads(os.environ["PR_GEO_CUTS"]))
+
+
+def geo_cuts(samples, levels=GEO_LEVELS):
+    """{ladder: cuts} at the quantiles of the sampled values ({quantity: values}): closing / lateral speed of their
+    positive part (the side the states test), the others of their finite values; 2 significant digits."""
+    out = {}
+    for lad, qn in GEO_Q.items():
+        x = np.asarray(samples.get(qn, []), float)
+        x = x[np.isfinite(x)]
+        if qn in ("closing", "latv"):
+            x = x[x > 0.05]
+        if qn == "ttc":
+            x = x[x < 60]
+        if len(np.unique(x)) < 5:
+            continue
+        out[lad] = sorted({float(f"{v:.2g}") for v in np.quantile(x, levels)})
+    return out
 
 
 def families(labels):
@@ -226,7 +273,7 @@ def geo_states(q):
     h, off, y, lo, la, tau, tl = (q[k] for k in ("h", "off", "bottom", "loom", "lat", "tau", "tau_lat"))
     nan = np.full(len(h), np.nan)
     hw, ttc, vc, vo, ln = (q.get(k, nan) for k in ("hw", "ttc", "closing", "v_obj", "in_lane"))
-    X, lv = q.get("X", nan), q.get("lat_v", nan)
+    X, lv, Zd = q.get("X", nan), q.get("lat_v", nan), q.get("Z", nan)
     ax = np.abs(X)
     with np.errstate(invalid="ignore"):
         cols = ([h > c for c in H_CUTS] + [h < c for c in H_CUTS] + [off < c for c in OFF_CUTS]
@@ -239,7 +286,8 @@ def geo_states(q):
                 + [ln > 0.5]
                 + [ax < c for c in LATM_CUTS] + [np.isfinite(ax) & (ax >= c) for c in LATM_CUTS]
                 + [lv > c for c in LATV_CUTS] + [lv < -c for c in LATV_CUTS]
-                + [ln < 0.5, X > SIDE_M, X < -SIDE_M])
+                + [ln < 0.5, X > SIDE_M, X < -SIDE_M]
+                + [Zd < c for c in Z_CUTS] + [np.isfinite(Zd) & (Zd >= c) for c in Z_CUTS])
     return np.stack(cols, axis=1)
 
 
@@ -780,6 +828,8 @@ def add_cascade(vid, T, agents, ego):
     if got is None:
         keys = ("vocab", "ego_labels", "names", "inv", "names_prim", "extra", "truth", "bk", "ahead", "head")
         saved = {k: _G.get(k) for k in keys}
+        geo_prev = {k: globals()[k] for k in GEO_Q}
+        set_geo_cuts(cs.get("geo_cuts") or FIXED_GEO)          # the agent run's atoms
         try:
             tr = dict(_G["truth"])
             tr.update(cands=[], bk_cuts=cs["bk_cuts"], abk_cuts=cs["abk_cuts"])
@@ -792,6 +842,7 @@ def add_cascade(vid, T, agents, ego):
             X = base_atoms(T, agents, ego, vid)
             Qa = _abk_of(vid, T)
             got = {}
+            n_pos = sum(not n.startswith("!") for n in names)
             for uid, r in agents.items():
                 if not is_target(r, ah):
                     continue
@@ -799,6 +850,13 @@ def add_cascade(vid, T, agents, ego):
                 if not present.any():
                     continue
                 Xu = unit_atoms(vid, T, agents, X, {"uid": uid}, Qa)
+                if Xu.shape[1] != n_pos:               # a spec of other atoms (an older primitive set): no p: label
+                    if not _G.get("cascade_warned"):
+                        print(f"[Prim] cascade spec atoms {n_pos} != recomputed {Xu.shape[1]}: an older spec, "
+                              f"no p: label (rerun the agent rules)", flush=True)
+                        _G["cascade_warned"] = True
+                    got = {}
+                    break
                 Xu = np.concatenate([Xu, ~Xu[:, neg_src]], axis=1)
                 f = np.zeros(T, bool)
                 for rule in cs["rules"]:
@@ -806,6 +864,7 @@ def add_cascade(vid, T, agents, ego):
                 got[uid] = f & present
         finally:
             _G.update(saved)
+            set_geo_cuts(geo_prev)
         try:
             with open(cpath, "wb") as fh:
                 pickle.dump(got, fh)
@@ -897,6 +956,27 @@ def parse_video(data, labels):
                     rec["lab"][n] = np.zeros(T, dtype=bool)
                 rec["lab"][n][k] = True
     return T, agents, ego
+
+
+def geo_sample(path):
+    """Worker: the metric quantities of every agent of one video (visible frames, every 5th) for `geo_cuts`."""
+    vid = Path(path).name[:-len("_gt.json")]
+    data = json.loads(Path(path).read_text())["data"]
+    T, agents, _ego = parse_video(data, _G["labels"])
+    add_headway(vid, T, agents)
+    out = {k: [] for k in GEO_Q.values()}
+    for r in agents.values():
+        dq = r.get("dq")
+        if not dq:
+            continue
+        m = ~np.isnan(r["box"][:, 3])
+        m[1::5] = m[2::5] = m[3::5] = m[4::5] = False
+        for k, src in (("ttc", "ttc"), ("closing", "closing"), ("v_obj", "v_obj"), ("hw", "hw"), ("Z", "Z")):
+            if src in dq:
+                out[k].append(np.asarray(dq[src], float)[m])
+        out["latm"].append(np.abs(np.asarray(dq["X"], float))[m])
+        out["latv"].append(np.abs(np.asarray(dq["lat_v"], float))[m])
+    return {k: np.concatenate(v) if v else np.zeros(0) for k, v in out.items()}
 
 
 def label_counts(path):
@@ -1909,6 +1989,10 @@ def main():
                         help="the ego's speed for the headway / object speed atoms: auto = odometry with bk: (SUMO), "
                              "else estimated from the boxes (standing vehicles' closing speed; ROAD++); boxes = always "
                              "the estimate (the ROAD++ setting on SUMO); none = unknown")
+    parser.add_argument("--pr_geo_cuts", type=str, default="quantile", choices=("quantile", "fixed"),
+                        help="the cuts of the metric GEO quantities (TTC, closing, object speed, headway, depth, "
+                             "lateral offset / speed): quantile = the quantiles GEO_LEVELS of the train agents "
+                             "(2026-12-07, default); fixed = the hand ladders")
     parser.add_argument("--pr_threads", type=int, default=8,
                         help="OpenMP threads of the main process (the GBM; several runs at once oversubscribe)")
     args = utils_pipe.parse_args(parser)
@@ -1955,6 +2039,26 @@ def main():
         vocab[g_c] = vocab.get(g_c, []) + [lab_c]
         print(f"[Prim] cascade: {len(cascade['rules'])} agent rules of {cascade['head']} (test R: "
               f"{cascade.get('R_test')}) -> label {g_c}:{lab_c}", flush=True)
+    if args.pr_geo_cuts == "quantile":       # the metric GEO cuts from the train agents (before any atom name)
+        from src.exp_roadpp import concept_loop as _cl
+        bk0 = args.pr_bk == "True" or (args.pr_bk == "auto" and (dataset / "meta" / "world").exists()
+                                        and (dataset / "meta" / "maps.json").exists())
+        tr0 = None
+        if bk0:
+            tr0 = {"world_dir": str(dataset / "meta" / "world"), "dataset": str(dataset), "cands": [],
+                   "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / _cl.VERSION / args.exp)}
+            Path(tr0["cache_dir"]).mkdir(parents=True, exist_ok=True)
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, [], (),
+                                           None, None, None, tr0, bk0)) as ex:
+            smp = {}
+            for d_ in ex.map(geo_sample, paths["train"][:300], chunksize=8):
+                for k, v in d_.items():
+                    smp.setdefault(k, []).append(v)
+        gcuts = geo_cuts({k: np.concatenate(v) for k, v in smp.items()})
+        set_geo_cuts(gcuts)
+        os.environ["PR_GEO_CUTS"] = json.dumps(gcuts)     # the workers (spawned or forked later) build the same GEO
+        print("[Prim] GEO cuts (train quantiles): " + "; ".join(f"{k} {v}" for k, v in gcuts.items()), flush=True)
     names, neg_of = atom_names(vocab, ego_labels)
     extra = json.loads(Path(args.pr_extra).read_text()) if args.pr_extra else None
     inv = json.loads(Path(args.pr_inv).read_text())["preds"] if args.pr_inv else None
@@ -3079,6 +3183,7 @@ def main():
                            "theta": float(r["theta"]), "w": [float(x) for x in r.get("w", [])] or None}
                           for r in sets["R"] if all(l[0] != "b" for l in [r["core"]] + list(r["ev"]))]
             inv_rep["cascade_spec"] = {"head": args.pr_head, "vocab": vocab, "ego_labels": ego_labels, "names": names,
+                                       "geo_cuts": {k: list(globals()[k]) for k in GEO_Q},
                                        "bk": bool(bk), "bk_cuts": (truth or {}).get("bk_cuts"),
                                        "abk_cuts": (truth or {}).get("abk_cuts"), "window": WINDOW,
                                        "rules": spec_rules, "dropped_bound": len(sets["R"]) - len(spec_rules),

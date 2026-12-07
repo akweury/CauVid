@@ -2,7 +2,8 @@
 # The lead scene again (2026-12-07): (1) metric lateral atoms (ground-plane offset |X| in m, lateral speed out of / into
 # the ego's line, out of the lane, left / right of me, with every selector incl. veh.lead), (2) the keep test: a
 # candidate significantly above the base rate (binomial, Benjamini-Hochberg) instead of the Wilson bound >= 0.5,
-# >= 2 val onsets. AV-Brake on sumo_lead_l0:
+# >= 2 val onsets, (3, 2026-12-07 later) the metric GEO cuts at train quantiles (--pr_geo_cuts quantile, default).
+# AV-Brake on sumo_lead_l0:
 #   binom_ml0   new atoms, new keep test        wilson_ml0  new atoms, the old keep test (Wilson >= 0.5, >= 3 onsets)
 #   binom_ml5   new atoms, new keep test, min lead 0.5 s
 # before (old atoms, Wilson; recall R / R + timing / GBM): ml0 0.850 / 0.929 / 0.992; ml5 0.754 / 0.842 / 0.983
@@ -44,4 +45,5 @@ mkdir -p "$OUT"
 } > "$OUT/summary.md"
 grep -E "^## |^\| R: A \+ residual rules|^\| gradient-boosted model at FA/min <= R|^\| (R \(rules alone\)|R \+ timing corrector|GBM at the corrected) " "$OUT/summary.md"
 echo "before (old atoms, Wilson; recall R / R + timing / GBM): ml0 0.850 / 0.929 / 0.992; ml5 0.754 / 0.842 / 0.983"
+echo "before (+ lateral atoms, binom, fixed GEO cuts):             ml0 0.883 / 0.938 / 0.992; ml5 0.787 / 0.867 / 0.975"
 echo "[lc] done ($(date '+%F %T')); summary: $OUT/summary.md (./sync_results.sh -e $EXP)"
