@@ -1,0 +1,36 @@
+#!/bin/bash
+# Curriculum scenes with vehicles only (2026-12-07; the user: junctions and cars, no pedestrians; several scenes at once,
+# one GPU each). Each scene: sumo_gen (CPU, until 1500 AV-Brake onsets) -> dataset (its GPU) -> brake_causes ->
+# prim_rules AV-Brake, min lead 0 and 0.5 s, rules + timing corrector vs the GBM (fixed FA/min budgets, val thresholds;
+# the defaults since 2026-12-07: 2 s training target, 150 children). Scenes (exp configs src/exp_roadpp/exp_config/):
+#   sumo_lead2_l0      the ego + 2 vehicles ahead (same direction)                     --leads 2
+#   sumo_lead3_l0      the ego + 3 vehicles ahead                                      --leads 3
+#   sumo_cross1_l0     nothing ahead, 1 vehicle on another arm (left / right / opposite) --cross 1
+#   sumo_leadcross_l0  1-2 vehicles ahead and 1-3 on the other arms                     --leads 1-2 --cross 1-3
+#   sumo_veh_l0        normal traffic on every arm, no pedestrians, no bicycles / motorbikes  --person_rate 0
+#   GPUS="0 1 2 3 4" bash scripts/scenes.sh          (one screen per scene: sc_<name>; GPUs in the order above)
+#   SCENES="sumo_lead2_l0 sumo_lead3_l0" GPUS="2 3" bash scripts/scenes.sh       (a subset)
+# Per scene: <scene>/sync/<time>_scene_all/summary.md (./sync_results.sh -e <scene>); logs/ea_<scene>_*.log
+mkdir -p logs
+GPUS=(${GPUS:-0 1 2 3 4})
+SCENES=(${SCENES:-sumo_lead2_l0 sumo_lead3_l0 sumo_cross1_l0 sumo_leadcross_l0 sumo_veh_l0})
+flags() {
+  case $1 in
+    sumo_lead2_l0) echo "--leads 2" ;;
+    sumo_lead3_l0) echo "--leads 3" ;;
+    sumo_cross1_l0) echo "--cross 1" ;;
+    sumo_leadcross_l0) echo "--leads 1-2 --cross 1-3" ;;
+    sumo_veh_l0) echo "--person_rate 0 --class_shares Cyc=0,Mobike=0" ;;
+    *) echo "unknown scene $1" >&2; return 1 ;;
+  esac
+}
+[ ${#GPUS[@]} -ge ${#SCENES[@]} ] || { echo "need one GPU per scene: ${#SCENES[@]} scenes, GPUS=${GPUS[*]}"; exit 1; }
+for i in "${!SCENES[@]}"; do
+  n=${SCENES[$i]}; g=${GPUS[$i]}
+  f=$(flags $n) || exit 1
+  [ -f src/exp_roadpp/exp_config/$n.json ] || { echo "missing src/exp_roadpp/exp_config/$n.json"; exit 1; }
+  screen -dmS sc_$n bash -c "NAME=$n GPU=$g GEN_FLAGS='$f' HEADS=AV-Brake GEN_WORKERS=8 PRIM_WORKERS=8 \
+      bash scripts/ego_alone.sh 2>&1 | tee logs/scene_$n.log; exec bash"
+  echo "[scenes] $n on GPU $g: $f (screen sc_$n, logs/scene_$n.log)"
+done
+echo "[scenes] started ${#SCENES[@]}; progress: tail -f logs/scene_<name>.log; stop: screen -S sc_<name> -X quit + docker stop"

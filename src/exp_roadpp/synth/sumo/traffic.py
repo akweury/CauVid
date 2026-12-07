@@ -41,8 +41,29 @@ DEFAULTS = {
     "lead_only": False,         # no traffic but one lead vehicle ahead of the ego on its first edge (L0 + lead, 2026-12-07)
     "lead_gap_s": (1.5, 5.0),   # s the lead departs before the ego (uniform): ~10-60 m ahead
     "lead_same_route": 0.5,     # share of leads on the ego's route (else another route from the same edge)
+    "leads": (0, 0),            # scripted scene (2026-12-07): this many vehicles (uniform in [lo, hi]) ahead of the ego
+    "cross": (0, 0),            # ... and this many on the other incoming arms (left / right / opposite)
+    "cross_t": (-3.0, 10.0),    # s after the ego departs that a cross vehicle departs (it meets the ego near the junction)
 }
 LEAD_CLASSES = ("Car", "MedVeh", "LarVeh", "Bus")
+
+
+def set_scene(leads=None, cross=None, lead_only=False):
+    """A scripted scene of the junction layout (2026-12-07, the curriculum with vehicles only): `leads` / `cross` as
+    "n" or "lo-hi" (vehicles ahead of the ego on its first edge / on the other incoming arms); lead_only = leads 1.
+    Any scripted vehicle switches the random traffic and the pedestrians off."""
+    rng_ = lambda x: (0, 0) if x in (None, "", 0) else (tuple(int(v) for v in str(x).split("-")) * 2)[:2]
+    DEFAULTS["leads"] = (1, 1) if lead_only else rng_(leads)
+    DEFAULTS["cross"] = rng_(cross)
+    DEFAULTS["lead_only"] = bool(lead_only)
+    if max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0:
+        DEFAULTS["vehicle_rate"] = DEFAULTS["person_rate"] = 0.0
+        return True
+    return False
+
+
+def scripted(p):
+    return max(p.get("leads") or (0, 0)) > 0 or max(p.get("cross") or (0, 0)) > 0
 OPPOSITE = {"N": "S", "S": "N", "E": "W", "W": "E"}
 
 
@@ -120,16 +141,33 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
 
     ego_route = rng.choice(ego_routes(all_routes, p.get("ego_straight")))
     types.append(_vtype("Car__ego", "Car", rng))
-    lane = "best" if p.get("lead_only") else "random"
+    lane = "best" if p.get("lead_only") or scripted(p) else "random"
     items.append((p["warmup"], f'<vehicle id="ego" type="Car__ego" depart="{p["warmup"]:.1f}" departLane="{lane}" '
                                 f'departSpeed="max"><route edges="{ego_route[0]} {ego_route[1]}"/></vehicle>'))
-    if p.get("lead_only"):              # one vehicle ahead in the same direction (same lane if on the same route)
-        same = [r for r in all_routes if r[0] == ego_route[0]]
+    leads = p.get("leads") or (0, 0)
+    if p.get("lead_only") and max(leads) == 0:
+        leads = (1, 1)
+    n_lead = rng.randint(*leads) if max(leads) > 0 else 0
+    t0 = p["warmup"]
+    same = [r for r in all_routes if r[0] == ego_route[0]]
+    for i in range(n_lead):             # vehicles ahead in the same direction, each 1.5-5 s before the one behind
         route = ego_route if rng.random() < p["lead_same_route"] or not same else rng.choice(same)
         lc = rng.choices(LEAD_CLASSES, [VEHICLE_CLASSES[c][1] for c in LEAD_CLASSES])[0]
-        types.append(_vtype(f"{lc}__lead", lc, rng))
-        t0 = p["warmup"] - rng.uniform(*p["lead_gap_s"])
-        items.append((t0, f'<vehicle id="lead" type="{lc}__lead" depart="{t0:.1f}" departLane="best" '
+        vid = "lead" if i == 0 else f"lead{i + 1}"          # "lead": the nearest (the lead scene's candidate)
+        types.append(_vtype(f"{lc}__{vid}", lc, rng))
+        t0 -= rng.uniform(*p["lead_gap_s"])
+        items.append((t0, f'<vehicle id="{vid}" type="{lc}__{vid}" depart="{t0:.1f}" departLane="best" '
+                          f'departSpeed="max"><route edges="{route[0]} {route[1]}"/></vehicle>'))
+    cross = p.get("cross") or (0, 0)
+    n_cross = rng.randint(*cross) if max(cross) > 0 else 0
+    others = [r for r in all_routes if r[0] != ego_route[0]]
+    for i in range(n_cross if others else 0):   # vehicles on the other arms, reaching the junction near the ego
+        route = rng.choice(others)
+        lc = rng.choices(LEAD_CLASSES, [VEHICLE_CLASSES[c][1] for c in LEAD_CLASSES])[0]
+        vid = f"cross{i + 1}"
+        types.append(_vtype(f"{lc}__{vid}", lc, rng))
+        tc = p["warmup"] + rng.uniform(*p["cross_t"])
+        items.append((tc, f'<vehicle id="{vid}" type="{lc}__{vid}" depart="{tc:.1f}" departLane="best" '
                           f'departSpeed="max"><route edges="{route[0]} {route[1]}"/></vehicle>'))
 
     edges = [e for r in all_routes for e in r]
