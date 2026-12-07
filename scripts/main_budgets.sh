@@ -7,6 +7,8 @@
 #   Since 2026-12-07 the training target is the whole detection window [o - 2 s, o - min lead) by default.
 #   w05   c150 with the old target, the 0.5 s right after the min lead (--pr_window 5), for comparison
 #   VARIANTS="c150" bash scripts/main_budgets.sh       (the new default)
+#   ev    c150 + the keep test on val events (precision of alarm episodes, detected onsets) instead of frames
+#   EXPS="sumo_lead_l0" VARIANTS="ev" bash scripts/main_budgets.sh
 # on sumo_lead_l0 (ego + one vehicle) and sumo_ego_l0 (ego alone), AV-Brake, min lead 0 and 0.5 s.
 #   screen -dmS budgets bash -c "bash scripts/main_budgets.sh; exec bash"
 #   EXPS="sumo_lead_l0" VARIANTS="c150" bash scripts/main_budgets.sh        (a subset)
@@ -21,6 +23,7 @@ flags() {      # flags <variant> <min lead frames>
     c40) echo "--pr_children 40" ;;
     c150) echo "--pr_children 150" ;;
     w05) echo "--pr_children 150 --pr_window 5" ;;     # the old target: only the 0.5 s right after the min lead
+    ev) echo "--pr_children 150 --pr_keep_event True" ;;   # keep test on val EVENTS (episodes), as the evaluation
   esac
 }
 prim() {        # prim <tag> <exp> [args]
