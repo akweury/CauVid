@@ -1,0 +1,194 @@
+{
+ "source": "pool_l0 kept, not kept in base_l0, no road-user atom (2026-12-07)",
+ "rules": [
+  {
+   "name": "P1 (52 test onsets in pool)",
+   "rule": [
+    "bk:must_yield",
+    "bk:t_junction<2@[5-10)"
+   ]
+  },
+  {
+   "name": "P2 (41 test onsets in pool)",
+   "rule": [
+    "bk:must_yield",
+    "bk:t_junction<1.3@[0-5)"
+   ]
+  },
+  {
+   "name": "P3 (39 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=3.7",
+    "bk:a_req_turn>=1.2"
+   ]
+  },
+  {
+   "name": "P4 (37 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=2.8",
+    "bk:must_yield",
+    "bk:t_junction<2@[0-5)"
+   ]
+  },
+  {
+   "name": "P5 (36 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=1.6",
+    "bk:t_junction<2@[0-20)"
+   ]
+  },
+  {
+   "name": "P6 (31 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=0.16",
+    "bk:t_junction<2@[5-10)"
+   ]
+  },
+  {
+   "name": "P7 (30 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=1.2",
+    "bk:dist_junction<26@[0-20)"
+   ]
+  },
+  {
+   "name": "P8 (26 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=4.6",
+    "bk:a_req_turn>=0.16",
+    "bk:t_junction<2@[0-20)"
+   ]
+  },
+  {
+   "name": "P9 (24 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=2.5",
+    "bk:has_priority"
+   ]
+  },
+  {
+   "name": "P10 (24 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=2.5",
+    "bk:t_junction<1.3",
+    "bk:t_junction<2@[0-20)"
+   ]
+  },
+  {
+   "name": "P11 (23 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=4.6",
+    "bk:a_req_turn>=2.5",
+    "bk:t_junction<2@[0-20)"
+   ]
+  },
+  {
+   "name": "P12 (22 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=1.2",
+    "bk:t_junction<2@[5-10)"
+   ]
+  },
+  {
+   "name": "P13 (22 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=4.6",
+    "bk:a_req_turn>=0.16",
+    "bk:t_junction<1.3@[0-5)"
+   ]
+  },
+  {
+   "name": "P14 (22 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=0.72",
+    "bk:dist_junction<26@[0-20)",
+    "bk:t_junction<1.3@[0-20)"
+   ]
+  },
+  {
+   "name": "P15 (21 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=0.72",
+    "bk:t_junction<2@[0-20)",
+    "bk:turn_right"
+   ]
+  },
+  {
+   "name": "P16 (20 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=1.6",
+    "bk:t_junction<3.3@[0-20)"
+   ]
+  },
+  {
+   "name": "P17 (18 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=2.5",
+    "bk:t_junction>=0.65"
+   ]
+  },
+  {
+   "name": "P18 (18 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=2.8",
+    "bk:a_req_turn>=0.45",
+    "bk:t_junction<2@[0-5)"
+   ]
+  },
+  {
+   "name": "P19 (18 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=4.6",
+    "bk:a_req_turn>=0.16",
+    "bk:t_junction<2@[5-10)"
+   ]
+  },
+  {
+   "name": "P20 (18 test onsets in pool)",
+   "rule": [
+    "bk:a_req_stop>=4.6",
+    "bk:a_req_turn>=0.72",
+    "bk:dist_junction<26@[0-20)"
+   ]
+  },
+  {
+   "name": "P21 (18 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=0.16",
+    "bk:t_junction<2@[5-10)",
+    "ego:speed<0.2"
+   ]
+  },
+  {
+   "name": "P22 (17 test onsets in pool)",
+   "rule": [
+    "bk:dist_junction<26@[5-10)",
+    "bk:must_yield",
+    "bk:t_junction<2@[0-5)"
+   ]
+  },
+  {
+   "name": "P23 (17 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=0.72",
+    "bk:dist_junction<8.5@[0-20)",
+    "bk:t_junction<2@[0-20)"
+   ]
+  },
+  {
+   "name": "P24 (16 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=1.6",
+    "ego:AV-Mov@[40-80)"
+   ]
+  },
+  {
+   "name": "P25 (16 test onsets in pool)",
+   "rule": [
+    "bk:a_req_turn>=0.96",
+    "bk:t_junction<0.92",
+    "bk:t_junction<2@[0-20)"
+   ]
+  }
+ ]
+}

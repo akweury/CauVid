@@ -1310,8 +1310,10 @@ def spread_beam(order, cov, B, per_onset=BEAM_PER_ONSET):
     return out
 
 
-def search(bits, args, forbid=()):
-    """Candidate rules (tuples of atom indices) with >= min_onsets train onsets."""
+def search(bits, args, forbid=(), trace=None):
+    """Candidate rules (tuples of atom indices) with >= min_onsets train onsets. trace (--pr_trace): {target rule
+    (sorted tuple): {}} filled with, per depth, whether its sub-rules were in the beam (rank of the parent by the
+    bound) and the rank of the missing atom among that parent's children."""
     K, w, L = bits.K, bits.w, args.pr_max_len
     allowed = np.ones(K, bool)
     allowed[list(forbid)] = False
@@ -1322,8 +1324,26 @@ def search(bits, args, forbid=()):
     lb = wilson(pc, pc + w * nc)
     level = [singles[i] for i in np.nonzero(ok)[0]]
     level_lb, level_cov = lb[ok], cov[ok]
+    if trace is not None:       # the singles of the targets: candidate? rank by the bound
+        rank1 = {level[i]: k for k, i in enumerate(np.argsort(-level_lb))}
+        for tg, rec in trace.items():
+            rec["singles"] = {int(a): {"candidate": (a,) in cands, "rank": rank1.get((a,)), "of": len(level),
+                                       "lb": float(lb[singles.index((a,))]) if (a,) in singles else None,
+                                       "train_onsets": int(cov[singles.index((a,))].sum()) if (a,) in singles else 0}
+                              for a in tg}
     for _depth in range(2, L + 1):
-        beam = [level[i] for i in spread_beam(np.argsort(-level_lb), level_cov, args.pr_beam)]
+        order_ = np.argsort(-level_lb)
+        bsel = spread_beam(order_, level_cov, args.pr_beam)
+        beam = [level[i] for i in bsel]
+        if trace is not None:
+            rk_ = {level[i]: k for k, i in enumerate(order_)}
+            bset = set(beam)
+            for tg, rec in trace.items():
+                if len(tg) != _depth:
+                    continue
+                subs = [tuple(x for x in tg if x != a) for a in tg]
+                rec["parents"] = [{"parent": list(sb), "candidate": sb in cands, "rank": rk_.get(sb),
+                                   "of": len(level), "in_beam": sb in bset} for sb in subs]
         new = set()
         for r in beam:
             p, n = bits.masks(pad([r], L, K))
@@ -1338,6 +1358,17 @@ def search(bits, args, forbid=()):
             keep = (cpc[cand] < par_pc) | (cnc < par_nc)               # adds something
             cand, cnc = cand[keep], cnc[keep]
             clb = wilson(cpc[cand], cpc[cand] + w * cnc)
+            if trace is not None:
+                for tg, rec in trace.items():
+                    if len(tg) == len(r) + 1 and set(r) < set(tg):
+                        a_ = (set(tg) - set(r)).pop()
+                        pos_ = np.nonzero(cand == a_)[0]
+                        rk_c = int((clb > clb[pos_[0]]).sum()) if len(pos_) else None
+                        rec.setdefault("children", []).append(
+                            {"parent": list(r), "atom": int(a_), "child_rank": rk_c, "of": len(cand),
+                             "chosen": rk_c is not None and rk_c < args.pr_children,
+                             "why_not": None if len(pos_) else "not a child (< min onsets with the parent, "
+                                                                   "or adds nothing)"})
             for a in cand[np.argsort(-clb)[:args.pr_children]]:
                 new.add(tuple(sorted(r + (int(a),))))
         new = [r for r in new if r not in cands]
@@ -1420,9 +1451,10 @@ def add_exceptions(bits, rules, args, neg_ix):
                        "pairs": [(tuple(rules[i]), r) for r, i in list(out.items())[:200]]}
 
 
-def prune(rules, prec, lb, vpos, vneg, jac):
+def prune(rules, prec, lb, vpos, vneg, jac, why=None):
     """Indices of the kept rules: by lb, dropping a rule whose flagged val rows overlap a kept one's by >= jac
-    (Jaccard), or that a kept rule with a subset of its atoms matches in precision (-0.01)."""
+    (Jaccard), or that a kept rule with a subset of its atoms matches in precision (-0.01). why (--pr_trace): {index:
+    None} filled with (reason, index of the kept rule, Jaccard) for the dropped ones asked for."""
     order = np.argsort(-lb, kind="stable")
     kept = []
     sizes = vpos.sum(1) + LUT[vneg].sum(1, dtype=np.int64)
@@ -1431,10 +1463,17 @@ def prune(rules, prec, lb, vpos, vneg, jac):
             k = np.array(kept)
             inter = (vpos[k] & vpos[i]).sum(1) + LUT[vneg[k] & vneg[i]].sum(1, dtype=np.int64)
             union = sizes[k] + sizes[i] - inter
-            if (inter >= jac * np.maximum(union, 1)).any():
+            jj = inter / np.maximum(union, 1)
+            if (jj >= jac).any():
+                if why is not None and i in why:
+                    b_ = int(np.argmax(jj))
+                    why[i] = ("near copy (Jaccard of the val rows)", int(k[b_]), float(jj[b_]))
                 continue
             ri = set(rules[i])
-            if any(set(rules[j]) < ri and prec[j] >= prec[i] - 0.01 for j in kept):
+            sub_ = [j for j in kept if set(rules[j]) < ri and prec[j] >= prec[i] - 0.01]
+            if sub_:
+                if why is not None and i in why:
+                    why[i] = ("a kept sub-rule is as precise", int(sub_[0]), None)
                 continue
         kept.append(i)
     return kept
@@ -1989,6 +2028,9 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_trace", type=str, default="",
+                        help="json {rules: [{name, rule: [atoms]}]}: where each rule drops out (search beam / "
+                             "children, keep test, near-copy pruning); a section of the report")
     parser.add_argument("--pr_env_min_rows", type=float, default=40,
                         help="weighted val rows a rule fires on in an environment before the environment tests it")
     parser.add_argument("--pr_env_rank", type=str, default="True",
@@ -2276,7 +2318,18 @@ def main():
     w = NEG_STRIDE / args.pr_neg_keep
     bits = {s: Bits(d["X"], d["keys"], w) for s, d in data.items()}
     t_ex = time.time() - t0
-    rules = search(bits["train"], args)
+    trace_t, tr_rows = None, None
+    if args.pr_trace:           # --pr_trace: where do the given rules drop out?
+        tp_ = Path(args.pr_trace) if Path(args.pr_trace).exists() else \
+            Path(__file__).resolve().parents[2] / args.pr_trace
+        trace_spec = json.loads(tp_.read_text())["rules"]
+        trace_t = {}
+        for h in trace_spec:
+            miss_ = [a for a in h["rule"] if a not in pos_of]
+            h["missing"] = miss_
+            if not miss_:
+                trace_t.setdefault(tuple(sorted(pos_of[a] for a in h["rule"])), {})
+    rules = search(bits["train"], args, trace=trace_t)
     exc_rep = None
     if args.pr_exceptions == "True":
         t_x = time.time()
@@ -2366,8 +2419,48 @@ def main():
     rank_lb = vlb if vev is not None else wilson(vpc, vpc + w * vnc)
     if env_rep is not None and args.pr_env_rank == "True":
         rank_lb = rank_lb + env_rep["sup"]          # more environments first, then the bound
+    rix_ = {tuple(sorted(r)): i for i, r in enumerate(rules)}
+    text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
+    why_ = None
+    if trace_t:
+        pos_idx = {int(i): k for k, i in enumerate(idx)}
+        why_ = {pos_idx[rix_[tg]]: None for tg in trace_t if tg in rix_ and rix_[tg] in pos_idx}
     kept = idx[prune([rules[i] for i in idx], (vprec_k if vev is not None else vprec)[idx], rank_lb[idx], vp, vn,
-                     args.pr_jaccard)] if len(idx) else np.zeros(0, int)
+                     args.pr_jaccard, why=why_)] if len(idx) else np.zeros(0, int)
+    if trace_t:                 # the trace: candidate, keep test, pruning, kept
+        kset = set(int(i) for i in kept)
+        tr_rows = []
+        for h in trace_spec:
+            row = {"name": h["name"], "rule": " & ".join(h["rule"]), "missing": h["missing"]}
+            if h["missing"]:
+                tr_rows.append(row)
+                continue
+            tg = tuple(sorted(pos_of[a] for a in h["rule"]))
+            rec = trace_t[tg]
+            Rt = pad([tg], max(R.shape[1], len(tg)), K)
+            st_ = {}
+            for s_ in ("train", "val"):
+                a_, b_, c_ = bits[s_].stats(Rt)
+                st_[s_] = (float(a_[0] / max(a_[0] + w * b_[0], 1e-9)), int(c_[0].sum()))
+            row.update(train=st_["train"], val=st_["val"], search=rec)
+            i = rix_.get(tg)
+            row["candidate"] = i is not None
+            if i is not None:
+                row["keep"] = {"val_prec_ok": bool(vprec[i] >= args.pr_min_prec),
+                               "val_onsets_ok": bool(von[i] >= args.pr_min_val_onsets),
+                               "significant": bool(sig_ok[i]), "env_ok": bool(env_rep is None or not env_rep["bad"][i]),
+                               "pass": bool(ok[i])}
+                row["kept"] = i in kset
+                if ok[i] and i not in kset:
+                    rs_ = why_.get(pos_idx[i]) if why_ else None
+                    if rs_:
+                        row["pruned_by"] = {"reason": rs_[0], "rule": text(rules[idx[rs_[1]]]),
+                                            "jaccard": rs_[2], "its_val_prec": float(vprec[idx[rs_[1]]]),
+                                            "its_bound": float(rank_lb[idx[rs_[1]]]),
+                                            "own_bound": float(rank_lb[i])}
+            tr_rows.append(row)
+        print(f"[Prim] trace: {sum(r.get('kept', False) for r in tr_rows)} of {len(tr_rows)} traced rules kept, "
+              f"{sum(r.get('candidate', False) for r in tr_rows)} candidates", flush=True)
     print(f"[Prim] val: {int(ok.sum())} rules pass, {len(kept)} kept after near copies")
     text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
     # test
@@ -3714,6 +3807,44 @@ def main():
         main = ", ".join(f"{c} {v / tot:.0%}" for c, v in cs.most_common(2)) if tot else "-"
         tp = xpc[j] / max(xpc[j] + w * xnc[j], 1e-9)
         md.append(f"| {rank + 1} | {text(rules[i])} | {vprec[i]:.2f} | {tp:.2f} | {int(xcov[j].sum())} | {main} |")
+    if tr_rows:                 # --pr_trace
+        nm_ = lambda a: names[a]
+
+        def search_txt(sr):
+            out = []
+            for a, v in (sr.get("singles") or {}).items():
+                out.append(f"{nm_(int(a))}: " + (f"rank {v['rank']}/{v['of']} (lb {v['lb']:.2f}, "
+                                                 f"{v['train_onsets']} on)" if v["candidate"] else
+                                                 f"no candidate ({v['train_onsets']} on)"))
+            for v in sr.get("parents") or []:
+                out.append("parent " + " & ".join(nm_(a) for a in v["parent"]) + ": "
+                           + ("in beam" if v["in_beam"] else (f"not in beam (rank {v['rank']}/{v['of']})"
+                                                              if v["candidate"] else "no candidate")))
+            for v in sr.get("children") or []:
+                out.append(f"child of " + " & ".join(nm_(a) for a in v["parent"]) + ": "
+                           + (v["why_not"] or f"rank {v['child_rank']}/{v['of']} "
+                              f"({'chosen' if v['chosen'] else 'not chosen'})"))
+            return "<br>".join(out) or "-"
+        md += ["", f"## Trace of given rules (--pr_trace {Path(args.pr_trace).name}): where they drop out", "",
+               f"Beam {args.pr_beam}, children {args.pr_children} per parent, min onsets {args.pr_min_onsets}; keep: "
+               f"val precision >= {args.pr_min_prec}, >= {args.pr_min_val_onsets} val onsets, significant; pruning: "
+               f"Jaccard >= {args.pr_jaccard} with a kept rule of a higher bound.", "",
+               "| rule | train P (on) | val P (on) | search | candidate | keep test | kept | dropped by |",
+               "|---|---|---|---|---|---|---|---|"]
+        for r in tr_rows:
+            if r["missing"]:
+                md.append(f"| {r['name']}: {r['rule']} | missing {r['missing']} | | | | | | |")
+                continue
+            kp = r.get("keep")
+            kt = "-" if kp is None else ("pass" if kp["pass"] else "fail: " + ", ".join(
+                k for k in ("val_prec_ok", "val_onsets_ok", "significant", "env_ok") if not kp[k]))
+            pb = r.get("pruned_by")
+            pbt = "-" if not pb else (f"{pb['reason']}: `{pb['rule']}` (val P {pb['its_val_prec']:.2f}, bound "
+                                      f"{pb['its_bound']:.2f} vs own {pb['own_bound']:.2f}"
+                                      + (f", Jaccard {pb['jaccard']:.2f}" if pb["jaccard"] is not None else "") + ")")
+            md.append(f"| {r['name']}: `{r['rule']}` | {r['train'][0]:.2f} ({r['train'][1]}) | {r['val'][0]:.2f} "
+                      f"({r['val'][1]}) | {search_txt(r['search'])} | {'yes' if r['candidate'] else 'no'} | {kt} | "
+                      f"{'yes' if r.get('kept') else 'no'} | {pbt} |")
     if env_rep is not None:     # rule-level invariance (--pr_envs)
         E_ = env_rep["envs"]
         md += ["", f"## Environments (--pr_envs; rule-level invariance)", "",
@@ -3780,7 +3911,7 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep,
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
                    "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
