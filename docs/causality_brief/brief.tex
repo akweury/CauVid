@@ -171,10 +171,11 @@ braking mostly occurred with a vehicle ahead.}\label{fig:dag}
 \end{figure}
 
 \begin{itemize}
-\item \textbf{Confounding / shortcut.} In the lead-vehicle data, the pure junction rule ``\emph{must give way \& about to
-reach the stop line}'' has a validation precision of only $\approx$0.45: with a vehicle ahead the ego follows it and
-often does not brake at that moment. The conjunction ``\emph{junction \& vehicle in my lane}'' is more precise and is
-selected. It is an associational (rung 1) choice; when the vehicle is removed or moved (rung 2/3) the rule fails.
+\item \textbf{Confounding / shortcut.} With the ego alone, the pure junction rule ``\emph{must give way \& about to
+reach the stop line}'' has a validation precision of 0.97 and is selected. In the lead-vehicle data it is no longer
+selected; instead the learner keeps conjunctions such as ``\emph{junction \& vehicle in my lane}''.
+How much the pure rule's precision drops with a vehicle present is being measured.
+Keeping the conjunction is an associational (rung 1) choice; when the vehicle is removed or moved (rung 2/3) the rule fails.
 \item \textbf{Why the GBM is not hurt here.} It adds evidence: junction atoms raise the score with or without the vehicle.
 This is not a general robustness property of black boxes --- a shift that inverts the co-occurrence can still break it.
 \item \textbf{The genuine mechanism is learnable.} Where the vehicle is the cause, its trace is clear and gradual
