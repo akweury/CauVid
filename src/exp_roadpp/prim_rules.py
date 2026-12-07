@@ -1084,6 +1084,13 @@ def rows_of(T, onsets, active, neg_keep, rng):
 
 def _video_rows(path):
     vid = Path(path).name[:-len("_gt.json")]
+    if os.environ.get("PR_TRUTH_ENVS") and _G.get("truth"):     # --pr_envs: the world of this video's dataset
+        if "truth_envs" not in _G:
+            _G["truth_envs"] = json.loads(os.environ["PR_TRUTH_ENVS"])
+        te = _G["truth_envs"].get(str(Path(path).resolve().parent.parent)) or \
+            _G["truth_envs"].get(str(Path(path).parent.parent))
+        if te:
+            _G["truth"].update(te)
     data = json.loads(Path(path).read_text())["data"]
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
@@ -1242,7 +1249,7 @@ class Bits:
         y = np.array([k is not None for k in onset_key])
         keys = [k for k in onset_key if k is not None]
         order = sorted(range(len(keys)), key=lambda i: keys[i])
-        pos = X[y][order]
+        pos = X[y][np.asarray(order, dtype=np.int64)]
         self.onsets = sorted(set(keys))
         ix = {k: i for i, k in enumerate(self.onsets)}
         oid = np.array([ix[keys[i]] for i in order], dtype=np.int64)
@@ -1976,6 +1983,17 @@ def main():
     parser.add_argument("--pr_exc_max", type=int, default=2, help="exceptions per default rule at most")
     parser.add_argument("--pr_exc_keep", type=float, default=0.7,
                         help="share of the default rule's train onsets its exceptions keep")
+    parser.add_argument("--pr_envs", type=str, default="",
+                        help="rule-level invariance (2026-12-07): comma list of further exps (e.g. sumo_ego_l0) whose "
+                             "train / val videos join the search and the keep test as environments of their own; a "
+                             "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
+                             "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
+                             "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_env_min_rows", type=float, default=40,
+                        help="weighted val rows a rule fires on in an environment before the environment tests it")
+    parser.add_argument("--pr_env_rank", type=str, default="True",
+                        help="True: near copies are pruned in the order (environments with a covered val onset, "
+                             "bound): a rule that holds in more environments wins over its shortcut twin")
     parser.add_argument("--pr_min_onsets", type=int, default=5, help="train onsets a candidate covers")
     parser.add_argument("--pr_min_prec", type=float, default=0.7, help="val precision of a kept rule")
     parser.add_argument("--pr_min_val_onsets", type=int, default=2)
@@ -2215,22 +2233,46 @@ def main():
     pos_of = {n: i for i, n in enumerate(names)}
     neg_src = np.array([pos_of[n] for n in neg_of], dtype=np.int64)
     print(f"[Prim] vocabulary {vocab}; {len(names)} atoms ({len(neg_of)} negations); {time.time() - t0:.0f} s")
+    envs = [args.exp]          # environments: the main exp, then --pr_envs (train / val only)
+    env_paths = {}
+    if args.pr_envs:
+        tenv = {}
+        if truth is not None and truth.get("world_dir"):
+            tenv[str(dataset)] = {k: truth[k] for k in ("world_dir", "dataset", "cache_dir")}
+        for e in [x.strip() for x in args.pr_envs.split(",") if x.strip()]:
+            dn = json.loads((Path(__file__).resolve().parent / "exp_config" / f"{e}.json").read_text()).get("dataset_name", e)
+            ds_e = Path(config.synthetic_dataset_path(args.machine, dn))
+            sp_e = load_split(args.output_dir.parent / e, ds_e)
+            env_paths[e] = {s: [str(ds_e / "gt" / f"{v}_gt.json") for v in sorted(sp_e[s])[:args.pr_videos or None]
+                                if (ds_e / "gt" / f"{v}_gt.json").exists()] for s in ("train", "val")}
+            envs.append(e)
+            if tenv:
+                cd_ = Path(truth["cache_dir"]).parent / e
+                cd_.mkdir(parents=True, exist_ok=True)
+                tenv[str(ds_e)] = {"world_dir": str(ds_e / "meta" / "world"), "dataset": str(ds_e), "cache_dir": str(cd_)}
+            print(f"[Prim] environment {e}: {ds_e}; train {len(env_paths[e]['train'])}, val {len(env_paths[e]['val'])} "
+                  f"videos", flush=True)
+        os.environ["PR_TRUTH_ENVS"] = json.dumps(tenv)       # the workers read each video's world from its dataset
     data = {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                              initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra, inv,
                                        names_prim, truth, bk, ac)) as ex:
         for s in ("train", "val", "test"):
-            Xs, keys, rowinfo, n_on = [], [], [], 0
-            for vid, X, t, o, onsets in fmap(ex, process_units, paths[s]):
-                Xs.append(X)
-                keys += [(vid, int(x)) if x >= 0 else None for x in o]
-                rowinfo += [(vid, int(x)) for x in t]
-                n_on += len(onsets)
+            Xs, keys, rowinfo, n_on, env_of = [], [], [], 0, []
+            srcs = [(0, paths[s])] + [(k + 1, env_paths[e][s]) for k, e in enumerate(envs[1:]) if s in env_paths[e]]
+            for ei, ps in srcs:
+                pre_ = "" if ei == 0 else envs[ei] + ":"     # the video names of the environments may collide
+                for vid, X, t, o, onsets in fmap(ex, process_units, ps):
+                    Xs.append(X)
+                    keys += [(pre_ + vid, int(x)) if x >= 0 else None for x in o]
+                    rowinfo += [(pre_ + vid, int(x)) for x in t]
+                    env_of += [ei] * len(X)
+                    n_on += len(onsets)
             X = np.concatenate(Xs) if Xs else np.zeros((0, K0), bool)
             X = np.concatenate([X, ~X[:, neg_src]], axis=1)
-            data[s] = {"X": X, "keys": keys, "rows": rowinfo, "onsets_all": n_on}
-            print(f"[Prim] {s}: {len(paths[s])} videos, {len(X)} rows ({sum(k is not None for k in keys)} positive), "
-                  f"{n_on} onsets; {time.time() - t0:.0f} s")
+            data[s] = {"X": X, "keys": keys, "rows": rowinfo, "onsets_all": n_on, "env": np.array(env_of, np.int64)}
+            print(f"[Prim] {s}: {sum(len(ps) for _e, ps in srcs)} videos, {len(X)} rows "
+                  f"({sum(k is not None for k in keys)} positive), {n_on} onsets; {time.time() - t0:.0f} s")
     w = NEG_STRIDE / args.pr_neg_keep
     bits = {s: Bits(d["X"], d["keys"], w) for s, d in data.items()}
     t_ex = time.time() - t0
@@ -2269,6 +2311,30 @@ def main():
     ok = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & sig_ok
     print(f"[Prim] keep test {args.pr_keep_test}: base rate {P0:.3f}; {int(sig_ok.sum())} significant, "
           f"{int(ok.sum())} pass precision / onsets too", flush=True)
+    env_rep = None
+    if len(envs) > 1:           # rule-level invariance: the precision must hold in every environment where it fires
+        ev_ = data["val"]["env"]
+        env_rep = {"envs": envs, "prec": [], "on": [], "rows": [], "n_on": []}
+        env_bad = np.zeros(len(rules), bool)
+        env_sup = np.zeros(len(rules), np.int64)
+        for ei in range(len(envs)):
+            m_ = ev_ == ei
+            be = Bits(data["val"]["X"][m_], [k for k, f in zip(data["val"]["keys"], m_) if f], w)
+            epc, enc, ecov = be.stats(R)
+            erows = epc + w * enc
+            eprec = epc / np.maximum(erows, 1e-9)
+            eub = 1.0 - wilson(w * enc, erows)          # the upper bound of the precision
+            tested = erows >= args.pr_env_min_rows
+            env_bad |= tested & (eub < args.pr_min_prec)
+            env_sup += ecov.sum(1) > 0
+            for k_, v_ in (("prec", eprec), ("on", ecov.sum(1)), ("rows", erows)):
+                env_rep[k_].append(v_)
+            env_rep["n_on"].append(len(be.onsets))
+        n_before = int(ok.sum())
+        ok &= ~env_bad
+        env_rep.update(sup=env_sup, bad=env_bad, rejected=n_before - int(ok.sum()))
+        print(f"[Prim] invariance over {envs}: {n_before - int(ok.sum())} of {n_before} passing candidates fail in "
+              f"an environment; {int(ok.sum())} pass", flush=True)
     vev = None
     if args.pr_keep_event == "True":      # val events of the candidates with some frame evidence
         t_ev = time.time()
@@ -2297,8 +2363,11 @@ def main():
               flush=True)
     idx = np.nonzero(ok)[0]
     vp, vn = vb.masks(R[idx]) if len(idx) else (np.zeros((0, vb.P.shape[1]), bool), np.zeros((0, vb.Nb.shape[1]), np.uint8))
-    kept = idx[prune([rules[i] for i in idx], (vprec_k if vev is not None else vprec)[idx], vlb[idx] if vev is not None else
-                     wilson(vpc[idx], vpc[idx] + w * vnc[idx]), vp, vn, args.pr_jaccard)] if len(idx) else np.zeros(0, int)
+    rank_lb = vlb if vev is not None else wilson(vpc, vpc + w * vnc)
+    if env_rep is not None and args.pr_env_rank == "True":
+        rank_lb = rank_lb + env_rep["sup"]          # more environments first, then the bound
+    kept = idx[prune([rules[i] for i in idx], (vprec_k if vev is not None else vprec)[idx], rank_lb[idx], vp, vn,
+                     args.pr_jaccard)] if len(idx) else np.zeros(0, int)
     print(f"[Prim] val: {int(ok.sum())} rules pass, {len(kept)} kept after near copies")
     text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
     # test
@@ -2391,6 +2460,13 @@ def main():
                 ons = {data[s_]["keys"][i] for i in np.nonzero(m & yk)[0]}
                 res[s_] = {"precision": pc_ / max(pc_ + w * nc_, 1e-9), "onsets": len(ons),
                            "of": len(bits[s_].onsets)}
+                if s_ == "val" and len(envs) > 1:
+                    res["val_env"] = {}
+                    for ei, e in enumerate(envs):
+                        me = data[s_]["env"] == ei
+                        pe, ne = int((m & yk & me).sum()), int((m & ~yk & me).sum())
+                        oe = {data[s_]["keys"][i] for i in np.nonzero(m & yk & me)[0]}
+                        res["val_env"][e] = (pe / max(pe + w * ne, 1e-9), len(oe), pe + w * ne)
                 if s_ == "test":
                     bc_ = Counter(cause(k) for k in ons)
                     res["by_cause"] = {c: (bc_.get(c, 0), n) for c, (n, _k) in by_cause.items()}
@@ -2535,7 +2611,8 @@ def main():
                     names_prim, truth, bk, ac)
         with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
             for s in ("train", "val", "test"):
-                parts = [x for _vid, x in ex.map(process_bound, paths[s], chunksize=4)]
+                ps_ = paths[s] + [q for e in envs[1:] for q in env_paths[e].get(s, [])]   # the rows' order
+                parts = [x for _vid, x in ex.map(process_bound, ps_, chunksize=4)]
                 Bd[s] = np.concatenate(parts) if parts else np.zeros((0, len(bound_req) * len(GEO)), bool)
                 assert len(Bd[s]) == len(data[s]["X"]), (s, len(Bd[s]), len(data[s]["X"]))
         bname = [f"{g}.bound[{st}{'@' + rg if rg else ''}]:{n}" for g, st, rg in bound_req for n in GEO]
@@ -3585,7 +3662,8 @@ def main():
         cz_ = [c for c, (n, _k) in sorted(by_cause.items(), key=lambda x: -x[1][0])][:7]
         md += ["## Hypothesis rules (diagnosis only: hand-written, may use SUMO truth wq:; not part of the model)", "",
                "| hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | test event P / R / FA/min | "
-               + " | ".join(cz_) + " |", "|---|---|---|---|---|---|" + "---|" * len(cz_)]
+               + ("val P per environment | " if len(envs) > 1 else "")
+               + " | ".join(cz_) + " |", "|---|---|---|---|---|---|" + "---|" * (len(cz_) + (len(envs) > 1))]
         for h in hyp_rep:
             if "missing" in h:
                 md.append(f"| {h['name']} | {h['rule']} | missing {h['missing']} |" + " |" * (4 + len(cz_)))
@@ -3593,6 +3671,8 @@ def main():
             md.append(f"| {h['name']} | `{h['rule']}` | " + " | ".join(
                 f"{h[s_]['precision']:.2f} ({h[s_]['onsets']}/{h[s_]['of']})" for s_ in ("train", "val", "test"))
                 + (" | {:.2f} / {:.2f} / {:.2f}".format(*h["event"]) if "event" in h else " | -")
+                + (" | " + "; ".join(f"{e}: {p_:.2f} ({o_} on, {r_:.0f} rows)" for e, (p_, o_, r_)
+                                     in h["val_env"].items()) if "val_env" in h else "")
                 + " | " + " | ".join(f"{h['by_cause'][c][0]}/{h['by_cause'][c][1]}" for c in cz_) + " |")
         md.append("")
     md += ["## Self-check: the injected rules written in the primitives", "",
@@ -3634,6 +3714,27 @@ def main():
         main = ", ".join(f"{c} {v / tot:.0%}" for c, v in cs.most_common(2)) if tot else "-"
         tp = xpc[j] / max(xpc[j] + w * xnc[j], 1e-9)
         md.append(f"| {rank + 1} | {text(rules[i])} | {vprec[i]:.2f} | {tp:.2f} | {int(xcov[j].sum())} | {main} |")
+    if env_rep is not None:     # rule-level invariance (--pr_envs)
+        E_ = env_rep["envs"]
+        md += ["", f"## Environments (--pr_envs; rule-level invariance)", "",
+               f"Val onsets per environment: " + ", ".join(f"{e} {n}" for e, n in zip(E_, env_rep["n_on"]))
+               + f". {env_rep['rejected']} candidates that passed the pooled keep test fail in an environment (Wilson "
+               f"upper bound of the precision < {args.pr_min_prec} on >= {args.pr_env_min_rows:g} weighted val rows).",
+               "", "Kept rules (by test onsets, first 25): val precision (onsets) per environment", "",
+               "| rule | " + " | ".join(E_) + " | test onsets |", "|---|" + "---|" * (len(E_) + 1)]
+        for j in (np.argsort(-xcov.sum(1))[:25] if len(kept) else []):
+            i = kept[j]
+            md.append(f"| {text(rules[i])} | " + " | ".join(
+                (f"{env_rep['prec'][k][i]:.2f} ({int(env_rep['on'][k][i])})" if env_rep["rows"][k][i] > 0 else "-")
+                for k in range(len(E_))) + f" | {int(xcov[j].sum())} |")
+        bad_ = np.nonzero(env_rep["bad"] & (vprec >= args.pr_min_prec))[0]
+        bad_ = bad_[np.argsort(-von[bad_])][:15]
+        md += ["", "Rejected by an environment (passed the pooled precision; by val onsets, first 15)", "",
+               "| rule | " + " | ".join(E_) + " |", "|---|" + "---|" * len(E_)]
+        for i in bad_:
+            md.append(f"| {text(rules[i])} | " + " | ".join(
+                (f"{env_rep['prec'][k][i]:.2f} ({int(env_rep['on'][k][i])})" if env_rep["rows"][k][i] > 0 else "-")
+                for k in range(len(E_))) + " |")
     if exc_rep is not None:     # default rules with exceptions (--pr_exceptions)
         rix = {tuple(r): i for i, r in enumerate(rules)}
         dflt = {r: d for d, r in exc_rep["pairs"]}
