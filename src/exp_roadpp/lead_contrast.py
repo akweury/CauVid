@@ -38,6 +38,16 @@ BOX_F = ["Z", "X", "absX", "lat_v", "closing", "ttc", "v_obj", "hw", "h", "botto
          "dZ_1s", "dX_1s", "dh_1s"]
 TRUTH_F = ["lead_speed", "lead_acc", "lead_yaw_1s", "lead_to_junction", "lead_in_junction", "lead_sig_left",
            "lead_sig_right", "lead_gap", "lead_turns"]
+# time and space together (the user: features over time and how the change itself changes - e.g. 3 s nearly
+# constant, then a jump or a move to the left in the last second): per quantity of the lead's box its value at every
+# lag 0 .. HIST frames (step LAG_STEP; the trajectory plots and the lag x quantity AUC maps) and multi-scale changes
+SEQ_Q = ["Z", "X", "cx", "w", "h", "bottom", "closing", "lat_v", "ego_speed", "t_junction", "lead_speed", "lead_acc"]
+HIST, LAG_STEP = 40, 2                  # 4 s of history, every 0.2 s
+LAGS = list(range(0, HIST + 1, LAG_STEP))
+TQ = ["Z", "X", "cx", "w", "h", "bottom"]
+TIME_F = [f"{k}_{f}" for k in TQ for f in ("d01", "d12", "d24", "accel", "jump")]
+# d01 = x(t) - x(t - 1 s); d12 = x(t - 1 s) - x(t - 2 s); d24 = (x(t - 2 s) - x(t - 4 s)) / 2 (per s);
+# accel = d01 - d12 (the change speeds up); jump = |d01| / sd of x over [t - 4 s, t - 1 s] (calm, then a jump)
 _W = {}
 
 
@@ -117,10 +127,24 @@ def video_rows(path):
     idx = np.nonzero(keep)[0]
     if not len(idx):
         return None
-    cols = [ego_cols[k] for k in EGO_F] + [box_cols[k] for k in BOX_F] + [tr[k] for k in TRUTH_F]
-    F = np.stack(cols, axis=1)[idx].astype(np.float32)
+    series = {"cx": (box[:, 0] + box[:, 2]) / 2, "w": box[:, 2] - box[:, 0], **box_cols, **ego_cols, **tr}
+    at = lambda x, t: x[t] if t >= 0 else np.nan
+    time_cols = []
+    for k in TQ:
+        x = np.asarray(series[k], float)
+        d01 = np.array([at(x, t) - at(x, t - 10) for t in idx])
+        d12 = np.array([at(x, t - 10) - at(x, t - 20) for t in idx])
+        d24 = np.array([(at(x, t - 20) - at(x, t - 40)) / 2 for t in idx])
+        with np.errstate(invalid="ignore"), __import__("warnings").catch_warnings():
+            __import__("warnings").simplefilter("ignore", RuntimeWarning)
+            sd = np.array([np.nanstd(x[max(0, t - 40):max(0, t - 10) + 1]) if t >= 20 else np.nan for t in idx])
+        time_cols += [d01, d12, d24, d01 - d12, np.abs(d01) / (sd + 1e-3)]
+    cols = [ego_cols[k][idx] for k in EGO_F] + [box_cols[k][idx] for k in BOX_F] + [tr[k][idx] for k in TRUTH_F]
+    F = np.stack(cols + time_cols, axis=1).astype(np.float32)
+    S = np.stack([np.stack([np.array([at(np.asarray(series[k], float), t - lag) for lag in LAGS]) for k in SEQ_Q])
+                  for t in idx]).astype(np.float32)                                   # (rows, SEQ_Q, LAGS)
     route = np.where(np.nan_to_num(ego_cols["turn_next"][idx]) > 0.5, "turn", "straight")
-    return vid, F, y[idx], route
+    return vid, F, y[idx], route, S
 
 
 OPP = {"N": "S", "S": "N", "E": "W", "W": "E"}
@@ -136,6 +160,71 @@ def auc(y, s):
     if m.sum() < 20 or len(np.unique(y[m])) < 2:
         return float("nan")
     return float(roc_auc_score(y[m], s[m]))
+
+
+def plots(rep, Str, ytr, rtr, Ste, yte):
+    """1_trajectories.png / 2_trajectories_straight.png: the mean of every SEQ_Q quantity over the last HIST frames,
+    brake rows vs no-brake rows (+- 1.96 standard errors; train); 3_auc_time.png: test AUC of the value at each lag
+    and of its change over the 1 s ending at that lag (rows: quantities, columns: s before the row frame)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    tx = -np.array(LAGS) / 10.0
+    out = ["## Over time: when and how brake and no-brake rows differ", "",
+           "The brake rows lie 0.1-0.5 s before an onset, so their curves end there; lag 0 = the row frame.", ""]
+    for fname, mask in (("1_trajectories.png", np.ones(len(ytr), bool)), ("2_trajectories_straight.png", rtr == "straight")):
+        fig, axes = plt.subplots(3, 4, figsize=(18, 11))
+        for k, ax in zip(range(len(SEQ_Q)), axes.flat):
+            for lab, col, name in ((True, "#d62728", "brake"), (False, "#1f77b4", "no brake")):
+                V = Str[mask & (ytr == lab), k, :]
+                with np.errstate(invalid="ignore"), __import__("warnings").catch_warnings():
+                    __import__("warnings").simplefilter("ignore", RuntimeWarning)
+                    m = np.nanmean(V, 0)
+                    se = np.nanstd(V, 0) / np.sqrt(np.maximum(np.isfinite(V).sum(0), 1))
+                ax.plot(tx, m, color=col, lw=2, label=f"{name} (n {len(V)})")
+                ax.fill_between(tx, m - 1.96 * se, m + 1.96 * se, color=col, alpha=0.2)
+            ax.set_title(SEQ_Q[k])
+            ax.set_xlabel("s before the row frame")
+            ax.legend(fontsize=8)
+        fig.suptitle(f"Mean trajectories, brake vs no brake ({fname.split('_', 1)[1][:-4]})")
+        fig.tight_layout()
+        fig.savefig(rep / fname, dpi=110)
+        plt.close(fig)
+        out.append(f"![]({fname})")
+    A1 = np.full((len(SEQ_Q), len(LAGS)), np.nan)
+    A2 = np.full((len(SEQ_Q), len(LAGS)), np.nan)
+    j10 = LAGS.index(10) if 10 in LAGS else None
+    for k in range(len(SEQ_Q)):
+        for j in range(len(LAGS)):
+            A1[k, j] = auc(yte, Ste[:, k, j])
+            jj = j + (j10 or 5)
+            if jj < len(LAGS):
+                A2[k, j] = auc(yte, Ste[:, k, j] - Ste[:, k, jj])
+    fig, axes = plt.subplots(1, 2, figsize=(18, 6))
+    for ax, A, title in ((axes[0], A1, "value at the lag"), (axes[1], A2, "change over the 1 s ending at the lag")):
+        im = ax.imshow(A, cmap="RdBu_r", vmin=0.2, vmax=0.8, aspect="auto")
+        ax.set_yticks(range(len(SEQ_Q)))
+        ax.set_yticklabels(SEQ_Q)
+        ax.set_xticks(range(0, len(LAGS), 5))
+        ax.set_xticklabels([f"{-LAGS[i] / 10:g}" for i in range(0, len(LAGS), 5)])
+        ax.set_xlabel("s before the row frame")
+        ax.set_title(f"test AUC (brake vs no brake): {title}")
+        for kk in range(A.shape[0]):
+            for jj in range(0, A.shape[1], 5):
+                if np.isfinite(A[kk, jj]):
+                    ax.text(jj, kk, f"{A[kk, jj]:.2f}", ha="center", va="center", fontsize=7)
+        fig.colorbar(im, ax=ax)
+    fig.tight_layout()
+    fig.savefig(rep / "3_auc_time.png", dpi=110)
+    plt.close(fig)
+    out += ["", "![](3_auc_time.png)", "",
+            "| quantity | AUC value now | AUC value -1 s | AUC value -3 s | AUC change last 1 s | AUC change -2..-1 s |",
+            "|---|---|---|---|---|---|"]
+    i1, i3, i2 = LAGS.index(10), LAGS.index(30), LAGS.index(10)
+    for k, n in enumerate(SEQ_Q):
+        out.append(f"| {n} | {A1[k, 0]:.3f} | {A1[k, i1]:.3f} | {A1[k, i3]:.3f} | {A2[k, 0]:.3f} | {A2[k, i2]:.3f} |")
+    out.append("")
+    return out
 
 
 def main():
@@ -158,18 +247,18 @@ def main():
              "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / concept_loop.VERSION / args.exp)}
     Path(truth["cache_dir"]).mkdir(parents=True, exist_ok=True)
     cfg = {"labels": labels, "truth": truth, "dataset": str(dataset), "window": args.lc_window}
-    names = EGO_F + BOX_F + TRUTH_F
+    names = EGO_F + BOX_F + TRUTH_F + TIME_F
     data = {}
     with ProcessPoolExecutor(args.lc_workers, initializer=_winit, initargs=(cfg,)) as ex:
         for s in ("train", "test"):
             paths = [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split[s])]
             parts = [p for p in ex.map(video_rows, paths, chunksize=4) if p is not None]
             data[s] = (np.concatenate([p[1] for p in parts]), np.concatenate([p[2] for p in parts]),
-                       np.concatenate([p[3] for p in parts]))
+                       np.concatenate([p[3] for p in parts]), np.concatenate([p[4] for p in parts]))
             print(f"[LC] {s}: {len(parts)} videos with a lead, {len(data[s][1])} rows, {int(data[s][1].sum())} brake",
                   flush=True)
-    Xtr, ytr, rtr = data["train"]
-    Xte, yte, rte = data["test"]
+    Xtr, ytr, rtr, Str = data["train"]
+    Xte, yte, rte, Ste = data["test"]
     md = [f"# Brake vs no brake with a lead vehicle ({args.exp}, AV-Brake, onset within {args.lc_window} frames)", "",
           f"Context: the ego moves and does not brake, <= {CTX_T:g} s before the stop line or in the junction, the lead "
           f"visible. Train {len(ytr)} rows ({int(ytr.sum())} brake), test {len(yte)} rows ({int(yte.sum())} brake).", ""]
@@ -179,7 +268,7 @@ def main():
            "| group | feature | AUC test | median brake | median no brake | n/a share |", "|---|---|---|---|---|---|"]
     rows_ = []
     for j, n in enumerate(names):
-        g = "ego" if n in EGO_F else "box" if n in BOX_F else "truth"
+        g = "ego" if n in EGO_F else "box" if n in BOX_F else "truth" if n in TRUTH_F else "box time"
         a = auc(yte, Xte[:, j])
         mb = float(np.nanmedian(Xtr[ytr, j])) if np.isfinite(Xtr[ytr, j]).any() else float("nan")
         mn = float(np.nanmedian(Xtr[~ytr, j])) if np.isfinite(Xtr[~ytr, j]).any() else float("nan")
@@ -189,8 +278,8 @@ def main():
         md.append(f"| {g} | {n} | {a:.3f} | {mb:.3g} | {mn:.3g} | {na:.2f} |")
     md.append("")
     # 2. models per feature group
-    sets = {"ego": EGO_F, "ego + box": EGO_F + BOX_F, "ego + truth": EGO_F + TRUTH_F, "all": names,
-            "box only": BOX_F}
+    sets = {"ego": EGO_F, "ego + box": EGO_F + BOX_F, "ego + box + box time": EGO_F + BOX_F + TIME_F,
+            "ego + truth": EGO_F + TRUTH_F, "all": names, "box + box time only": BOX_F + TIME_F}
 
     def fit_eval(cols, Xa, ya, Xb, yb):
         ix = [names.index(c) for c in cols]
@@ -226,7 +315,7 @@ def main():
     for route in ("all", "straight"):
         ma = np.ones(len(ytr), bool) if route == "all" else rtr == route
         mb_ = np.ones(len(yte), bool) if route == "all" else rte == route
-        cols = EGO_F + BOX_F
+        cols = EGO_F + BOX_F + TIME_F
         ix = [names.index(c) for c in cols]
         A = np.nan_to_num(Xtr[ma][:, ix], nan=-999.0)
         B = np.nan_to_num(Xte[mb_][:, ix], nan=-999.0)
@@ -236,9 +325,10 @@ def main():
         tree.fit(A, ytr[ma])
         pt = tree.predict_proba(B)[:, 1]
         a_ = roc_auc_score(yte[mb_], pt) if len(np.unique(yte[mb_])) > 1 else float("nan")
-        md += [f"## Depth-3 tree on ego + box ({route}; test AUC {a_:.3f}; n/a = -999)", "", "```",
+        md += [f"## Depth-3 tree on ego + box + box time ({route}; test AUC {a_:.3f}; n/a = -999)", "", "```",
                export_text(tree, feature_names=cols, show_weights=True, decimals=2), "```", ""]
     rep = config.sync_dir(args, "lead_contrast")
+    md += plots(rep, Str, ytr, rtr, Ste, yte)
     (rep / "lead_contrast.md").write_text("\n".join(md) + "\n")
     with open(rep / "lead_contrast.json", "w") as fh:
         json.dump(out, fh, indent=1)
