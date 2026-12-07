@@ -513,3 +513,8 @@ Summary: sumo_ego_l0/sync/<time>_ego_alone_all/summary.md (./sync_results.sh -e 
 the same check as ego_alone (rules + timing vs GBM, AV-Brake / AV-Stop, min lead 0 / 0.5 s):
 NAME=sumo_lead_l0 GEN_FLAGS=--lead_only GPU=3 screen -dmS lead bash -c "bash scripts/ego_alone.sh; exec bash"
 Summary: sumo_lead_l0/sync/<time>_ego_alone_all/summary.md (./sync_results.sh -e sumo_lead_l0)
+
+## lead_check (2026-12-07): metric lateral atoms (latm / lat_out / lat_in / out_lane / left_of_me / right_of_me) and
+the binomial keep test (--pr_keep_test binom, BH; default now; --pr_min_val_onsets 2) on the lead scene:
+screen -dmS leadchk bash -c "bash scripts/lead_check.sh; exec bash"
+Summary: sumo_lead_l0/sync/<time>_lead_check_all/summary.md (./sync_results.sh -e sumo_lead_l0)

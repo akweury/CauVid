@@ -91,6 +91,9 @@ HW_CUTS = (1, 2, 3, 4)              # s to reach the agent's position at the ego
 TTC_CUTS = (2, 3, 4, 6)             # s: depth / closing speed (time to contact along the line of sight)
 CLOSE_CUTS = (1, 3, 6)              # m/s closing speed (the depth shrinks)
 VOBJ_CUTS = (1, 3)                  # m/s: the object's own speed along the line of sight (ego speed - closing): ~0 stopped
+LATM_CUTS = (0.5, 1.0, 1.6, 2.5, 4.0)   # m: |lateral offset| from the ego's line (ground plane; 1.6 ~ half a lane)
+LATV_CUTS = (0.3, 0.8, 1.5)         # m/s: the lateral offset grows (out: leaves the ego's line) / shrinks (in)
+SIDE_M = 1.6                        # m: left / right of the ego's lane
 COUNT_CUTS = (1, 2, 4, 8)
 EGO_LOOM_CUTS = (0.05, 0.1, 0.2, 0.4)
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -133,7 +136,9 @@ GEO = ([f"h>{c}" for c in H_CUTS] + [f"h<{c}" for c in H_CUTS] + [f"off<{c}" for
        + [f"tau<{c}" for c in TAU_CUTS] + [f"tau_lat<{c}" for c in TAU_LAT_CUTS]
        + [f"hw<{c}" for c in HW_CUTS] + [f"hw>={c}" for c in HW_CUTS]
        + [f"ttc<{c}" for c in TTC_CUTS] + [f"closing>{c}" for c in CLOSE_CUTS] + [f"v_obj<{c}" for c in VOBJ_CUTS]
-       + ["in_lane"])
+       + ["in_lane"]
+       + [f"latm<{c}" for c in LATM_CUTS] + [f"latm>={c}" for c in LATM_CUTS] + [f"lat_out>{c}" for c in LATV_CUTS]
+       + [f"lat_in>{c}" for c in LATV_CUTS] + ["out_lane", "left_of_me", "right_of_me"])
 
 
 def families(labels):
@@ -221,6 +226,8 @@ def geo_states(q):
     h, off, y, lo, la, tau, tl = (q[k] for k in ("h", "off", "bottom", "loom", "lat", "tau", "tau_lat"))
     nan = np.full(len(h), np.nan)
     hw, ttc, vc, vo, ln = (q.get(k, nan) for k in ("hw", "ttc", "closing", "v_obj", "in_lane"))
+    X, lv = q.get("X", nan), q.get("lat_v", nan)
+    ax = np.abs(X)
     with np.errstate(invalid="ignore"):
         cols = ([h > c for c in H_CUTS] + [h < c for c in H_CUTS] + [off < c for c in OFF_CUTS]
                 + [off > c for c in OFF_CUTS] + [y > c for c in Y_CUTS] + [y < c for c in Y_CUTS]
@@ -229,7 +236,10 @@ def geo_states(q):
                 + [tau < c for c in TAU_CUTS] + [tl < c for c in TAU_LAT_CUTS]
                 + [hw < c for c in HW_CUTS] + [np.isfinite(hw) & (hw >= c) for c in HW_CUTS]
                 + [ttc < c for c in TTC_CUTS] + [vc > c for c in CLOSE_CUTS] + [vo < c for c in VOBJ_CUTS]
-                + [ln > 0.5])
+                + [ln > 0.5]
+                + [ax < c for c in LATM_CUTS] + [np.isfinite(ax) & (ax >= c) for c in LATM_CUTS]
+                + [lv > c for c in LATV_CUTS] + [lv < -c for c in LATV_CUTS]
+                + [ln < 0.5, X > SIDE_M, X < -SIDE_M])
     return np.stack(cols, axis=1)
 
 
@@ -343,7 +353,10 @@ def add_headway(vid, T, agents):
             vc = np.where(np.isfinite(vd) & np.isfinite(vs), (vd + vs) / 2, np.where(np.isfinite(vd), vd, vs))
             ttc = np.where(vc > 0.5, Z / vc, np.inf)
             ttc[~np.isfinite(vc)] = np.nan
-        r["dq"] = {"Z": Z, "in_lane": lane, "closing": vc, "ttc": ttc}
+            lat_v = np.full(T, np.nan)                  # d|X| / dt: > 0 it leaves the ego's line
+            if T > RATE_K:
+                lat_v[RATE_K:] = (np.abs(X[RATE_K:]) - np.abs(X[:-RATE_K])) / dt
+        r["dq"] = {"Z": Z, "in_lane": lane, "closing": vc, "ttc": ttc, "X": X, "lat_v": lat_v}
     if sp is None and os.environ.get("PR_EGO_SPEED", "auto") != "none":
         sp = ego_speed_boxes(agents, T)
     if sp is None:
@@ -1103,6 +1116,30 @@ def process(path):
 
 
 # ---------------------------------------------------------------- bit sets and search (pure)
+def bh_mask(pv, q):
+    """Benjamini-Hochberg: True where the p-value is significant at false discovery rate q."""
+    pv = np.asarray(pv, float)
+    m = len(pv)
+    if not m:
+        return np.zeros(0, bool)
+    order = np.argsort(pv)
+    passed = pv[order] <= q * np.arange(1, m + 1) / m
+    k = np.nonzero(passed)[0]
+    out = np.zeros(m, bool)
+    if len(k):
+        out[order[:k[-1] + 1]] = True
+    return out
+
+
+def enrich_p(k, prec, p0):
+    """One-sided binomial p-value of a rule covering k val onsets at precision prec against the base rate p0: the
+    effective trials k / prec (as the Wilson bound uses them)."""
+    from scipy.stats import binom
+    k = np.asarray(k, float)
+    n = np.maximum(np.round(k / np.maximum(np.asarray(prec, float), 1e-9)), k)
+    return binom.sf(k - 1, n, p0)
+
+
 def wilson(pos, n, z=1.96):
     """Wilson lower bound of pos / n (arrays; n may be weighted)."""
     pos, n = np.asarray(pos, float), np.asarray(n, float)
@@ -1778,7 +1815,15 @@ def main():
     parser.add_argument("--pr_max_len", type=int, default=3)
     parser.add_argument("--pr_min_onsets", type=int, default=5, help="train onsets a candidate covers")
     parser.add_argument("--pr_min_prec", type=float, default=0.7, help="val precision of a kept rule")
-    parser.add_argument("--pr_min_val_onsets", type=int, default=3)
+    parser.add_argument("--pr_min_val_onsets", type=int, default=2)
+    parser.add_argument("--pr_keep_test", type=str, default="binom", choices=("binom", "wilson"),
+                        help="a candidate's val evidence beyond precision and onsets: binom (2026-12-07, default) = "
+                             "significantly above the base rate (one-sided binomial, Benjamini-Hochberg over all "
+                             "candidates at --pr_fdr; a rare but precise rule (3 of 3 onsets) passes); wilson = the Wilson "
+                             "lower bound >= --pr_min_lb (it drops every rule with few onsets)")
+    parser.add_argument("--pr_fdr", type=float, default=0.05, help="false discovery rate of --pr_keep_test binom")
+    parser.add_argument("--pr_alpha1", type=float, default=0.001,
+                        help="p-value of a single later check (invented rules) under --pr_keep_test binom")
     parser.add_argument("--pr_jaccard", type=float, default=0.8)
     parser.add_argument("--pr_baseline", type=str, default="True")
     parser.add_argument("--pr_show", type=int, default=60, help="kept rules listed in the report")
@@ -2019,7 +2064,16 @@ def main():
     tpc, tnc, tcov_train = bits["train"].stats(R)
     von = vcov.sum(1)
     vlb = wilson(von, von / np.maximum(vprec, 1e-9))
-    ok = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & (vlb >= args.pr_min_lb)
+    P0 = vb.P.shape[1] / max(vb.P.shape[1] + w * vb.N, 1e-9)          # the val base rate (weighted rows)
+    if args.pr_keep_test == "binom":
+        vpv = enrich_p(von, vprec, P0)
+        sig_ok = bh_mask(np.where(von > 0, vpv, 1.0), args.pr_fdr)
+    else:
+        vpv = None
+        sig_ok = vlb >= args.pr_min_lb
+    ok = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & sig_ok
+    print(f"[Prim] keep test {args.pr_keep_test}: base rate {P0:.3f}; {int(sig_ok.sum())} significant, "
+          f"{int(ok.sum())} pass precision / onsets too", flush=True)
     vev = None
     if args.pr_keep_event == "True":      # val events of the candidates with some frame evidence
         t_ev = time.time()
@@ -2204,8 +2258,11 @@ def main():
                 return p >= min_prec and det_ >= args.pr_min_val_onsets and lb >= min(args.pr_min_lb, min_prec - 0.2), p
             p, on = stats(fires(r, "val"), "val")
             k = int(on.sum())
-            lb = float(wilson(k, k / max(p, 1e-9))) if k else 0.0
-            return p >= min_prec and k >= args.pr_min_val_onsets and lb >= min(args.pr_min_lb, min_prec - 0.2), p
+            if args.pr_keep_test == "binom":
+                sig = bool(k) and float(enrich_p(k, max(p, 1e-9), P0)) < args.pr_alpha1
+            else:
+                sig = bool(k) and float(wilson(k, k / max(p, 1e-9))) >= min(args.pr_min_lb, min_prec - 0.2)
+            return p >= min_prec and k >= args.pr_min_val_onsets and sig, p
 
         def rule_text(r):
             core = lit_name(r["core"])
@@ -2525,7 +2582,7 @@ def main():
             hz[key]["risk"] += int((~active).sum())
             hz[key]["n"] += len(onsets)
         kept_set = set(int(i) for i in kept)
-        okc = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & (vlb >= args.pr_min_lb)
+        okc = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & sig_ok
 
         def missed_candidates(Xf, active, o, args, top=8):
             """The candidate rules (beam search) holding in the 2 s before a missed onset: the best by val precision,
@@ -2545,7 +2602,8 @@ def main():
                 why = ("kept (p1), not in R's alarm" if int(i) in kept_set else "near copy of a kept rule" if okc[i] else
                        "val precision < %g" % args.pr_min_prec if vprec[i] < args.pr_min_prec else
                        "val onsets < %d" % args.pr_min_val_onsets if von[i] < args.pr_min_val_onsets else
-                       "Wilson bound < %g" % args.pr_min_lb)
+                       ("not significant (binomial, BH q %g)" % args.pr_fdr if args.pr_keep_test == "binom"
+                        else "Wilson bound < %g" % args.pr_min_lb))
                 out.append({"rule": text(rules[i]), "val_precision": round(float(vprec[i]), 3),
                             "val_onsets": int(von[i]), "val_lb": round(float(vlb[i]), 3), "why": why})
             return {"n_cands": int(len(idx)), "cands": out}
@@ -3102,7 +3160,11 @@ def main():
                f"core & invented predicate (train precision >= {args.pr_target_prec}, <= {args.pr_evidence} evidence "
                f"literals, {inv_rep['bound']} cores with bound atoms: the same agent) or the cluster's best rule. "
                f"A = at least m of k; B = sparse weighted threshold. Every set: val precision >= {args.pr_min_prec}, "
-               f">= {args.pr_min_val_onsets} val onsets, Wilson lower bound over the val onsets >= {args.pr_min_lb}. "
+               f">= {args.pr_min_val_onsets} val onsets, "
+               + (f"significantly above the base rate (binomial, Benjamini-Hochberg q {args.pr_fdr}; a later single check "
+                  f"p < {args.pr_alpha1}). " if args.pr_keep_test == "binom" else
+                  f"Wilson lower bound over the val onsets >= {args.pr_min_lb}. ")
+               + 
                f"Time {t_inv:.0f} s.", "",
                f"Events (every test frame): an alarm episode (alarms <= {args.pr_episode_gap} frames apart) is true if "
                f"an onset lies in it or <= {args.pr_event_lead} frames after it; an onset is detected by an alarm in the "
