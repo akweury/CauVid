@@ -285,8 +285,12 @@ def main():
         ix = [names.index(c) for c in cols]
         A, B = Xa[:, ix], Xb[:, ix]
         res = {}
-        if len(np.unique(ya)) < 2 or len(np.unique(yb)) < 2:
+        if len(np.unique(ya)) < 2 or len(np.unique(yb)) < 2 or len(ya) < 50:
             return res
+        good = (np.isfinite(A).sum(0) >= 10) & (np.nanstd(np.where(np.isfinite(A), A, np.nan), 0) > 0)
+        if not good.any():                     # columns all n/a or constant in this subset (e.g. a_req_turn)
+            return res
+        A, B = A[:, good], B[:, good]
         g = HistGradientBoostingClassifier(max_iter=200, random_state=0).fit(A, ya)
         pg = g.predict_proba(B)[:, 1]
         med = np.nanmedian(A, axis=0)
@@ -319,7 +323,7 @@ def main():
         ix = [names.index(c) for c in cols]
         A = np.nan_to_num(Xtr[ma][:, ix], nan=-999.0)
         B = np.nan_to_num(Xte[mb_][:, ix], nan=-999.0)
-        if len(np.unique(ytr[ma])) < 2:
+        if len(np.unique(ytr[ma])) < 2 or len(np.unique(yte[mb_])) < 2:
             continue
         tree = DecisionTreeClassifier(max_depth=3, min_samples_leaf=40, class_weight="balanced", random_state=0)
         tree.fit(A, ytr[ma])
