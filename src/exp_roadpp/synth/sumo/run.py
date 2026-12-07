@@ -522,7 +522,9 @@ def why_candidates(fr):
         out.append({"kind": "junction_vehicle", "id": inj[0][1]})
     peds = sorted((d(p), pid) for pid, p in fr["ped"].items() if p["road"].startswith(":") and d(p) <= 50)
     out += [{"kind": "pedestrian", "id": pid} for _dist, pid in peds[:WHY_MAX_PEDS]]
-    tl = fr.get("tl")
+    if "lead" in fr["veh"] and all(c["id"] != "lead" for c in out):   # the lead scene's one other vehicle
+        out.append({"kind": "other_vehicle", "id": "lead"})              # (--lead_only), wherever it is: is it
+    tl = fr.get("tl")                                                     # a cause or only a distractor?
     if tl and tl.get("state") and tl["state"][0] in "rRyY":
         out.append({"kind": "red_light", "id": "tl"})
     return out

@@ -185,9 +185,57 @@ def summarize(args):
     print("\n".join(md))
 
 
+def why_eval(args):
+    """The test brakes of a prim_rules run split by their but-for cause (sumo_gen --why_from: the source video
+    re-simulated without each candidate): caused by the other vehicle / the other vehicle present but no cause (a
+    distractor) / the red light / unverified; per group the recall of R, R + timing and the GBM."""
+    d = json.loads(Path(args.prim).read_text())
+    why = json.loads(Path(args.why).read_text())["events"]
+    lab = {}
+    for e in why:
+        key = (e["vid"], int(e["t_brake"]) - 1)
+        if e["status"] != "ok":
+            lab[key] = "unverified (re-simulation differs)"
+            continue
+        ids = {c["id"] for c in e["causes"]}
+        veh = [c for c in e["candidates"] if c["kind"] in ("lead", "junction_vehicle", "other_vehicle")]
+        if any(c["kind"] in ("lead", "junction_vehicle", "other_vehicle") for c in e["causes"]):
+            lab[key] = "caused by the other vehicle"
+        elif "tl" in ids:
+            lab[key] = "red light (other vehicle no cause)" if veh else "red light"
+        elif veh:
+            lab[key] = "other vehicle present, no cause (distractor)"
+        else:
+            lab[key] = "no other vehicle (junction only)"
+    tab = defaultdict(lambda: [0, 0, 0, 0])
+    miss = defaultdict(list)
+    for c in d["onset_cases"]:
+        k = next((lab[(c["vid"], c["onset"] + dd)] for dd in (0, -1, 1, -2, 2) if (c["vid"], c["onset"] + dd) in lab),
+                 "no why record")
+        t = tab[k]
+        t[0] += 1
+        t[1] += bool(c["det_R"])
+        t[2] += bool(c.get("det_T"))
+        t[3] += bool(c.get("det_gbm"))
+        if c.get("det_gbm") and not c.get("det_T"):
+            miss[k].append(f"{c['vid']} f{c['onset'] + 1}")
+    md = ["# Brakes by their but-for cause: is the other vehicle a cause or a distractor?", "",
+          f"prim_rules: {args.prim}; but-for causes: {args.why}.", "",
+          "| group | onsets | R | R + timing | GBM | GBM only (R + timing missed) |", "|---|---|---|---|---|---|"]
+    for k, (n, a, b, g) in sorted(tab.items(), key=lambda x: -x[1][0]):
+        md.append(f"| {k} | {n} | {a / n:.2f} | {b / n:.2f} | {g / n:.2f} | {len(miss[k])} |")
+    md += ["", "Onsets the GBM detects and R + timing misses, per group:", ""]
+    md += [f"- {k}: " + ", ".join(v) for k, v in miss.items()]
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "why_eval.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", required=True, choices=("build", "summarize"))
+    ap.add_argument("--mode", required=True, choices=("build", "summarize", "why_eval"))
+    ap.add_argument("--why", default="", help="why_eval: meta/why_events.json of sumo_gen --why_from")
     ap.add_argument("--src", default="")
     ap.add_argument("--src_split", default="")
     ap.add_argument("--out", default="")
@@ -195,7 +243,7 @@ def main():
     ap.add_argument("--prim", default="")
     ap.add_argument("--causes", default="")
     args, _rest = ap.parse_known_args()
-    build(args) if args.mode == "build" else summarize(args)
+    {"build": build, "summarize": summarize, "why_eval": why_eval}[args.mode](args)
 
 
 if __name__ == "__main__":

@@ -529,3 +529,9 @@ untouched) -> prim_rules AV-Brake (min lead 0 / 0.5 s) -> per variant recall / F
 onsets that flip (synth/sumo/cf_variants.py; prim_rules.json now has video_events):
 screen -dmS cflead bash -c "bash scripts/cf_lead.sh; exec bash"
 Summary: sumo_lead_cf/sync/<time>_cf_lead_all/ (./sync_results.sh -e sumo_lead_cf)
+
+## why_lead (2026-12-07): the lead scene's test brakes by but-for cause (re-simulation without the other vehicle / with
+the light green; the vehicle "lead" is always a candidate): caused by the other vehicle vs distractor vs red light;
+recall of R, R + timing, GBM per group (cf_variants --mode why_eval on the latest lead_check runs):
+screen -dmS whylead bash -c "bash scripts/why_lead.sh; exec bash"
+Output: sumo_lead_l0/sync/<time>_why_lead/ (./sync_results.sh -e sumo_lead_l0)
