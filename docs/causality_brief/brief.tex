@@ -1,0 +1,262 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx,booktabs,amsmath,hyperref,xcolor,enumitem,caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\rt}{\textsc{r+t}}
+
+\title{When a second vehicle appears:\\shortcut rules, but-for causes and invariance}
+\author{Status brief for a causal discussion --- CauVid project}
+\date{7 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent We learn readable rules that predict when a car brakes, from symbols extracted from driving videos. In a
+traffic simulator we can intervene on the scene and re-run the same situation, which gives unit-level counterfactual
+ground truth. In the simplest scene (the ego car alone at a junction) the learned rules are as accurate as a strong
+black-box reference (a gradient-boosted model on the same symbols). As soon as a single other vehicle is added, a gap
+opens. Counterfactual re-simulation shows where: the rules are fine for brakes \emph{caused} by the other vehicle, but
+they miss brakes that the junction causes while the other vehicle is merely \emph{present}. The rule learner selected
+rules by their observational precision and picked up the co-occurrence ``a vehicle in my lane'' instead of the
+junction mechanism --- a confounded shortcut. We describe the setting, the evidence and the remedies we consider
+(invariance across environments, counterfactual augmentation, rules with exceptions), and list open questions.
+\end{abstract}
+
+\section{The project in one page}
+\textbf{Goal.} A neuro-symbolic system that reasons about driving videos: perception turns each frame into symbols
+(\emph{atoms}), a learner induces rules over the atoms, and the rules predict and explain what traffic participants do.
+
+\textbf{Atoms.} Boolean facts per frame, e.g.\ \texttt{veh.lead:ttc<8.4} (the nearest vehicle in my lane will be
+reached in under 8.4\,s), \texttt{bk:t\_junction<2@[0-20)} (in the last 2\,s the ego came within 2\,s of the stop line),
+\texttt{bk:must\_yield} (traffic law: the ego has to give way). Families: geometry of each object's box (size, position,
+depth from the box bottom, closing speed, lateral motion), the objects' action labels, the ego's own state, and
+\emph{background knowledge} (navigation and right of way). Every state also has ``became true $k$ frames ago'' versions,
+so rules can speak about time.
+
+\textbf{Task.} Predict the onset of the ego's braking (\texttt{AV-Brake}) 0.5\,s ahead. Evaluation is event based:
+an onset is \emph{detected} if an alarm occurs in the 2\,s before it (optionally at least 0.5\,s before it); alarms
+are grouped into episodes; false alarms are counted per minute. We report \textbf{event recall at a matched false-alarm
+rate}.
+
+\textbf{Models.}
+\begin{itemize}
+\item \textbf{Rules (R)}: beam search over conjunctions of up to three atoms, kept if their validation precision is
+$\ge 0.7$ and significantly above the base rate; compressed into m-of-n and weighted rules.
+\item \textbf{R + timing (\rt)}: the rules decide \emph{that} a brake comes; a small corrector decides \emph{when}.
+\item \textbf{GBM}: gradient-boosted trees (200 trees) on exactly the same atoms. Not readable; we use it as a
+reference for how much information the atoms carry.
+\end{itemize}
+
+\textbf{Example.} In the scene with the ego alone, two rules suffice:
+\begin{quote}\small\raggedright
+\texttt{bk:t\_junction<2@[0-20)} \& at least 2 of \{\texttt{must\_yield}, \texttt{a\_req\_turn>=0.31},
+\texttt{turn\_left}, \texttt{a\_req\_stop>=3}, \texttt{turn\_right}\}\\
+\texttt{bk:must\_yield} \& at least 1 of \{\texttt{t\_junction<\{1.4,2\}} just became true, the traffic light looms\}
+\end{quote}
+
+\section{The simulator is a known structural causal model}
+We generate videos with the traffic simulator SUMO. Its drivers follow explicit mechanisms (car following, giving way,
+traffic lights, plus rules we inject, e.g.\ \emph{R3: when the vehicle ahead in my lane starts braking, I brake
+0.5--1.5\,s later}). The random seed plays the role of the exogenous noise $U$. Hence:
+\begin{itemize}
+\item \textbf{interventions}: we can remove a vehicle, turn a light green, or move a vehicle, and simulate again;
+\item \textbf{unit-level counterfactuals}: with the same seed, route and time window we can ask for \emph{this} brake
+whether it would have happened without the other vehicle (a but-for test).
+\end{itemize}
+Table~\ref{tab:ladder} maps what we do onto Pearl's ladder.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lll@{}}\toprule
+Rung & Question & Where it appears here\\\midrule
+1 association & how often $Y$ when $X$? & rule learning and GBM (precision $=P(\text{brake}\mid\text{rule body})$)\\
+2 intervention & what if we set $X$? & edited variants: the other vehicle removed / moved (Sec.~\ref{sec:variants})\\
+3 counterfactual & for this event, had $X$ been absent? & but-for re-simulation with the same seed (Sec.~\ref{sec:butfor})\\\bottomrule
+\end{tabular}
+\caption{The three rungs of causal reasoning in this study.}\label{tab:ladder}
+\end{table}
+
+\section{A curriculum of scenes: where the gap appears}
+We grow the scene step by step and compare rules with the GBM at each step (Fig.~\ref{fig:curriculum}).
+\begin{itemize}
+\item \textbf{Ego alone} (40 random junctions with traffic lights, all-way stops or priority roads; no other road user;
+1856 videos): \rt{} detects 99.6\% of the brakes, the GBM 98.7\%, with two rules. Also with alarms required
+$\ge 0.5$\,s ahead the two are on par (0.991 vs 0.996).
+\item \textbf{Ego + one vehicle} ahead in the same direction (half of them on the ego's route, the rest turning
+elsewhere; 1033 videos): \rt{} 0.929 vs GBM 0.992; with $\ge 0.5$\,s lead 0.863 vs 0.983. The rule set grows to
+30--46 rules.
+\end{itemize}
+\begin{figure}[h]\centering
+\includegraphics[width=0.88\linewidth]{fig/curriculum.pdf}
+\caption{Event recall at a matched false-alarm rate, AV-Brake. One additional vehicle opens a gap between the rules
+and the GBM on the same atoms.}\label{fig:curriculum}
+\end{figure}
+
+\section{First probe: edit the vehicle, keep the ego}\label{sec:variants}
+\textbf{Design.} For every test video we produce four versions by editing only the other vehicle's box track in the
+annotation; the ego's labels (its speed and braking) are left exactly as they were: \emph{orig}; \emph{no vehicle};
+\emph{other lane} (the track moved one lane to the side; geometry exact from the box bottom); \emph{same lane} (the
+track centred in the ego's lane). The models are trained on unchanged data and evaluated on all four.
+
+\textbf{Caveat.} This intervenes on the \emph{observation} but not on the \emph{world}: the brake label is kept even
+where the vehicle was its cause. It is a valid stress test only for brakes the vehicle did not cause; this is why
+Sec.~\ref{sec:butfor} adds real counterfactuals.
+
+\begin{figure}[h]\centering
+\includegraphics[width=\linewidth]{fig/variants.pdf}
+\caption{Recall per brake category (heuristic categories) and variant. Right: brakes caused by the lead vehicle --- both
+models fail without it, as they should (the cause is removed). Left and middle: brakes caused by the junction --- the GBM
+barely changes, the rules collapse without a vehicle in the ego's lane and recover when a vehicle is placed there.}
+\label{fig:variants}
+\end{figure}
+
+For junction brakes the rules behave as if ``a vehicle in my lane'' were part of the cause (Fig.~\ref{fig:variants}):
+approaching straight, recall is 0.00 without the vehicle, 0.25 with it in the next lane, 0.94 with it in the ego's lane.
+
+\section{Second probe: but-for causes by re-simulation}\label{sec:butfor}
+\textbf{Procedure} (unit-level counterfactual). For every test brake: (i) re-simulate the source video with the same
+seed, routes and time window and check that the brake is reproduced; (ii) re-simulate with the other vehicle removed
+4\,s before the brake; (iii) re-simulate with the light turned green. A candidate is a but-for cause if the brake
+disappears ($\pm$0.5/1\,s tolerance).
+
+\textbf{Outcome.} 182 test videos, 190 brakes with $\ge$4\,s of history; all 190 reproduced; 97 with a single cause,
+7 with several (over-determination), 86 with none of the candidates (the junction itself). We group the test brakes:
+\emph{caused by the other vehicle} (90), \emph{other vehicle present but no cause --- a distractor} (86), \emph{red light}
+(14); 50 brakes in the first 4\,s of a clip could not be tested.
+
+\begin{figure}[h]\centering
+\includegraphics[width=0.92\linewidth]{fig/butfor.pdf}
+\caption{Recall per but-for group. Where the other vehicle is the cause, the rules match the GBM (0.98 vs 0.99). Where it
+is only a distractor, the rules lose (0.87 vs 1.00): the gap of Fig.~\ref{fig:curriculum} sits here.}\label{fig:butfor}
+\end{figure}
+
+\begin{figure}[p]\centering
+\includegraphics[width=0.95\linewidth]{fig/case_distractor.png}
+\caption{A distractor case (sumo\_00137, frame 113). Left column per row: top view (the ego is the black car at the
+bottom of the field of view; the other vehicle is cyan); right: the camera view with the annotated boxes. All-way stop,
+the ego goes straight and must stop; a medium vehicle crosses the junction ahead and leaves. Re-simulation without that
+vehicle: the ego still brakes at the same moment. Timeline: no rule fires; the GBM alarms 1\,s before the onset (brown).
+Bottom: seconds to the stop line (blue), ego speed (grey), GBM score (brown).}\label{fig:case1}
+\end{figure}
+
+\begin{figure}[p]\centering
+\includegraphics[width=0.95\linewidth]{fig/case_novehicle.png}
+\caption{The same mechanism with the vehicle already gone (sumo\_01036, frame 100): side road of a priority junction, the
+ego must give way and slows briefly before the stop line. Nothing is in view, yet the rules learned in this dataset do
+not fire: in training, junction braking co-occurred with a vehicle ahead.}\label{fig:case2}
+\end{figure}
+
+\section{What is going on, causally}
+\begin{figure}[h]\centering
+\begin{tikzpicture}[node distance=1.2cm and 2.4cm, every node/.style={font=\small},
+  v/.style={draw,rounded corners,align=center,minimum width=2.4cm,minimum height=0.8cm},
+  a/.style={-{Stealth[length=2.2mm]},thick}]
+\node[v] (U) {approaching a junction\\(route, control, distance)};
+\node[v, below left=of U] (L) {other vehicle ahead,\\slowing / in my lane};
+\node[v, below right=of U] (B) {ego brakes};
+\node[v, below=3.4cm of U] (S) {rule body selected\\by precision};
+\draw[a] (U) -- (L);
+\draw[a] (U) -- node[right,font=\scriptsize]{junction mechanism} (B);
+\draw[a, dashed] (L) -- node[above,pos=0.22,font=\scriptsize,align=center]{only sometimes\\(car following, R3)} (B);
+\draw[a, gray] (L) -- (S);
+\draw[a, gray] (U) -- (S);
+\end{tikzpicture}
+\caption{The junction is a common cause of ``a vehicle ahead in my lane, slowing'' and of the ego's braking. Ranking
+rule bodies by $P(\text{brake}\mid\text{body})$ rewards bodies that contain the vehicle, because in this data junction
+braking mostly occurred with a vehicle ahead.}\label{fig:dag}
+\end{figure}
+
+\begin{itemize}
+\item \textbf{Confounding / shortcut.} In the lead-vehicle data, the pure junction rule ``\emph{must give way \& about to
+reach the stop line}'' has a validation precision of only $\approx$0.45: with a vehicle ahead the ego follows it and
+often does not brake at that moment. The conjunction ``\emph{junction \& vehicle in my lane}'' is more precise and is
+selected. It is an associational (rung 1) choice; when the vehicle is removed or moved (rung 2/3) the rule fails.
+\item \textbf{Why the GBM is not hurt here.} It adds evidence: junction atoms raise the score with or without the vehicle.
+This is not a general robustness property of black boxes --- a shift that inverts the co-occurrence can still break it.
+\item \textbf{The genuine mechanism is learnable.} Where the vehicle is the cause, its trace is clear and gradual
+(Fig.~\ref{fig:traj}): the vehicle ahead slows from 9 to 6\,m/s over 4\,s, the gap shrinks from 29 to 18\,m, the
+closing speed rises from 1.3 to 3.7\,m/s; without a brake none of this happens. The rules reach the GBM on this group.
+\end{itemize}
+
+\begin{figure}[h]\centering
+\includegraphics[width=\linewidth]{fig/trajectories.png}
+\caption{The 4\,s before the frame, ego going straight, ego + one vehicle: mean $\pm$ 95\% band of quantities of the
+other vehicle's box (depth $Z$, lateral offset $X$, box centre / width / height / bottom, closing speed, lateral speed),
+the ego's speed and time to the stop line, and the other vehicle's true speed and acceleration; red: an ego brake follows
+within 0.5\,s; blue: no brake.}\label{fig:traj}
+\end{figure}
+
+\section{Remedies we consider}
+\begin{itemize}
+\item \textbf{Rule-level invariance (in the spirit of invariant causal prediction, Peters et al.\ 2016).} Train on
+several environments --- ego alone, ego + vehicle, the edited or re-simulated variants --- and keep a rule only if its
+precision is stable across environments. Rules make this test cheap and auditable, rule by rule.
+\item \textbf{Worst-group selection (group DRO, Sagawa et al.\ 2020).} Rank rules by their precision in the worst
+environment rather than on average.
+\item \textbf{Counterfactual augmentation (Kaushik et al.\ 2020), with simulated counterfactuals.} Add the re-simulated
+``vehicle removed'' videos to training; their labels come from the simulator, not from an annotator.
+\item \textbf{Default rules with exceptions (default logic; FOLD-R++).} ``\emph{Junction \& must give way $\Rightarrow$ brake,
+unless a vehicle close ahead already slows me}'': the exception is learned explicitly instead of a co-occurrence being
+required.
+\item \textbf{A shift where the black box should fail too}: train with ``vehicle ahead'' correlated with junction braking,
+test with the correlation broken or inverted, compare rules, GBM and a Transformer baseline.
+\end{itemize}
+
+\section{Questions for a causal view}
+\begin{enumerate}
+\item \textbf{Environments without interventions.} On real video (ROAD++) we cannot re-simulate. Which naturally
+occurring partitions (scene types, junction controls, presence of other road users) are legitimate environments for an
+invariance test, and how do we avoid partitions that are themselves descendants of the outcome?
+\item \textbf{Rule-level invariance as a test.} Rows are strongly dependent (consecutive frames, one rule fires over many
+frames). Which test statistic and multiplicity correction make ``this rule is invariant'' a valid statement? Is a
+per-rule test (rather than per feature set as in ICP) well founded?
+\item \textbf{But-for with time.} We remove the candidate 4\,s before the brake. A vehicle that shaped the ego's speed
+earlier may be labelled ``no cause''. How should actual causation be defined when causes act over a time window, and how
+to treat the 7 over-determined brakes (several sufficient causes)?
+\item \textbf{Selecting by precision.} Our learner ranks bodies by $P(\text{brake}\mid\text{body})$ on observational data.
+Is there a principled interventional or invariance-based score we could use directly, given that we \emph{can} intervene
+in simulation but not on real data?
+\item \textbf{Edited observations vs.\ intervened worlds.} The label-preserving edits (Sec.~\ref{sec:variants}) are
+interventions on the input only. Under which assumptions are they informative about the model's reliance on a
+non-cause, and when do they mislead?
+\item \textbf{Explanations.} Rules name a cause (``brake because of the vehicle ahead''). How should we score such
+explanations against the but-for ground truth, including several causes and partial causes?
+\end{enumerate}
+
+\small
+\noindent\textbf{References.}
+Pearl, \emph{Causality} (2nd ed., 2009).
+Halpern, \emph{Actual Causality} (2016).
+Peters, B\"uhlmann, Meinshausen, Causal inference using invariant prediction, \emph{JRSS B} 78(5), 2016.
+Arjovsky, Bottou, Gulrajani, Lopez-Paz, Invariant risk minimization, arXiv:1907.02893, 2019.
+Sagawa, Koh, Hashimoto, Liang, Distributionally robust neural networks for group shifts, \emph{ICLR} 2020.
+Kaushik, Hovy, Lipton, Learning the difference that makes a difference with counterfactually-augmented data,
+\emph{ICLR} 2020.
+Geirhos et al., Shortcut learning in deep neural networks, \emph{Nature Machine Intelligence} 2(11), 2020.
+Veitch, D'Amour, Yadlowsky, Eisenstein, Counterfactual invariance to spurious correlations, \emph{NeurIPS} 2021.
+Wang, Gupta, FOLD-R++: a scalable toolset for learning default theories, arXiv:2110.07843.
+
+\normalsize
+\appendix
+\section{Numbers}
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}llccc@{}}\toprule
+Setting & group / scene & R & \rt & GBM\\\midrule
+no minimum lead & ego alone & 0.853 & 0.996 & 0.987\\
+ & ego + one vehicle & 0.858 & 0.929 & 0.992\\
+ & \quad caused by the other vehicle (90) & 0.92 & 0.98 & 0.99\\
+ & \quad other vehicle = distractor (86) & 0.74 & 0.87 & 1.00\\
+ & \quad red light (14) & 1.00 & 1.00 & 1.00\\
+alarm $\ge$ 0.5\,s ahead & ego alone & 0.861 & 0.991 & 0.996\\
+ & ego + one vehicle & 0.796 & 0.863 & 0.983\\
+ & \quad caused by the other vehicle & 0.87 & 0.88 & 0.99\\
+ & \quad other vehicle = distractor & 0.70 & 0.84 & 1.00\\\bottomrule
+\end{tabular}
+\caption{Event recall at a matched false-alarm rate (about 0.2--1.2 false alarms per minute), test split.}
+\end{table}
+
+\end{document}
