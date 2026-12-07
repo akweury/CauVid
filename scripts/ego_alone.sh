@@ -6,13 +6,16 @@
 #   1 sumo_gen (CPU, until AV-Brake has the target onsets)   2 dataset: atoms + split (GPU)   3 brake_causes (CPU)
 #   4 prim_rules (bk: navigation, timing corrector + timing rules) for AV-Brake and AV-Stop, min lead 0 and 0.5 s
 #   GPU=3 screen -dmS egoalone bash -c "bash scripts/ego_alone.sh; exec bash"
+#   the ego and one lead vehicle (same direction, nothing else; exp config sumo_lead_l0.json):
+#   NAME=sumo_lead_l0 GEN_FLAGS=--lead_only GPU=3 screen -dmS lead bash -c "bash scripts/ego_alone.sh; exec bash"
 # Steps whose result exists are skipped. Logs: logs/ea_*.log; summary: sumo_ego_l0/sync/<time>_ego_alone_all/summary.md
 GPU=${GPU:-3}
 NAME=${NAME:-sumo_ego_l0}
 BRAKES=${BRAKES:-1500}
+GEN_FLAGS=${GEN_FLAGS:-"--vehicle_rate 0 --person_rate 0"}   # the lead scene: NAME=sumo_lead_l0 GEN_FLAGS=--lead_only
 DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$NAME
 ROOT=/storage-01/ml-jsha/CauVid_output/roadpp/$NAME
-COMMON="--exp $NAME --machine dgx-jing --shape_phases True --num_epochs 100 --run_id 20261207-egoalone"
+COMMON="--exp $NAME --machine dgx-jing --shape_phases True --num_epochs 100 --run_id 20261207-$NAME"
 mkdir -p logs
 log() { echo "[ea] $* ($(date '+%F %T'))"; }
 run() {     # run <step> <gpu> <docker args...>
@@ -23,7 +26,7 @@ run() {     # run <step> <gpu> <docker args...>
 # the exp config src/exp_roadpp/exp_config/sumo_ego_l0.json: sumo_ped_l2's settings, dataset_name sumo_ego_l0
 [ -f src/exp_roadpp/exp_config/$NAME.json ] || { log "missing src/exp_roadpp/exp_config/$NAME.json"; exit 1; }
 grep -qE '"stop": "(targets|--num)' "$DATA/meta/generation.json" 2>/dev/null && log "gen: finished earlier, skipped" || \
-  run gen none --sumo_gen -- --name $NAME --maps 40 --vehicle_rate 0 --person_rate 0 --targets "av:AV-Brake=$BRAKES" \
+  run gen none --sumo_gen -- --name $NAME --maps 40 $GEN_FLAGS --targets "av:AV-Brake=$BRAKES" \
       --num 6000 --workers 16 || exit 1
 [ -e "$ROOT/step_dataset_output/atoms/split.json" ] && log "dataset: exists, skipped" || \
   run dataset "$GPU" -- $COMMON --dataset_only True || exit 1
@@ -42,7 +45,7 @@ wait
 OUT=$ROOT/sync/$(date '+%Y%m%d-%H%M%S')_ego_alone_all
 mkdir -p "$OUT"
 {
-  echo "# The ego alone at a junction ($NAME: no other vehicle, no pedestrian): rules (+ timing) vs GBM"
+  echo "# Curriculum scene $NAME (sumo_gen $GEN_FLAGS): rules (+ timing) vs GBM"
   echo; echo "## Causes (brake_causes)"; echo
   sed -n '/^| category/,/^$/p' logs/ea_brake_causes.log
   for t in $TAGS; do

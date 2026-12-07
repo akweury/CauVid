@@ -508,3 +508,8 @@ pedestrian; exp config sumo_ego_l0.json): gen, dataset, brake_causes, prim_rules
 min lead 0 / 0.5 s) vs GBM:
 GPU=3 screen -dmS egoalone bash -c "bash scripts/ego_alone.sh; exec bash"
 Summary: sumo_ego_l0/sync/<time>_ego_alone_all/summary.md (./sync_results.sh -e sumo_ego_l0)
+
+## lead scene (2026-12-07): the ego + one lead vehicle in the same direction (sumo_gen --lead_only; nothing else),
+the same check as ego_alone (rules + timing vs GBM, AV-Brake / AV-Stop, min lead 0 / 0.5 s):
+NAME=sumo_lead_l0 GEN_FLAGS=--lead_only GPU=3 screen -dmS lead bash -c "bash scripts/ego_alone.sh; exec bash"
+Summary: sumo_lead_l0/sync/<time>_ego_alone_all/summary.md (./sync_results.sh -e sumo_lead_l0)

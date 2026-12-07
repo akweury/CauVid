@@ -454,6 +454,9 @@ def cf_dataset(args, src, out):
         if gen_args.get(key) is not None:
             traffic.DEFAULTS[key] = gen_args[key]
     traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
+    traffic.DEFAULTS["lead_only"] = bool(gen_args.get("lead_only"))
+    if traffic.DEFAULTS["lead_only"]:
+        traffic.DEFAULTS["vehicle_rate"] = traffic.DEFAULTS["person_rate"] = 0.0
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     print(f"[SUMO] source settings: person_rate {traffic.DEFAULTS.get('person_rate')}, vehicle_rate "
@@ -605,6 +608,9 @@ def why_dataset(args, src, out):
         if gen_args.get(key) is not None:
             traffic.DEFAULTS[key] = gen_args[key]
     traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
+    traffic.DEFAULTS["lead_only"] = bool(gen_args.get("lead_only"))
+    if traffic.DEFAULTS["lead_only"]:
+        traffic.DEFAULTS["vehicle_rate"] = traffic.DEFAULTS["person_rate"] = 0.0
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     vids = sorted(json.loads(Path(args.why_split_file).read_text())["splits"][args.why_split])[:args.why_max]
@@ -742,6 +748,9 @@ def main():
     parser.add_argument("--person_rate", type=float, default=None,
                         help=f"pedestrians per s (junction layout; default {traffic.DEFAULTS['person_rate']}): more "
                              "for the Ped heads' onsets")
+    parser.add_argument("--lead_only", action="store_true",
+                        help="junction layout: no traffic, no pedestrians, but one lead vehicle departing 1.5-5 s "
+                             "before the ego on its first edge (half of them on the ego's route; L0 + lead)")
     parser.add_argument("--ego_straight", action="store_true",
                         help="junction layout: the ego only drives straight (no turn slow-downs; L0 curriculum)")
     parser.add_argument("--vehicle_rate", type=float, default=None,
@@ -806,6 +815,10 @@ def main():
         if getattr(args, key) is not None:
             traffic.DEFAULTS[key] = getattr(args, key)          # before the pool forks: the workers inherit it
             print(f"[SUMO] {key} {traffic.DEFAULTS[key]}")
+    if args.lead_only:
+        traffic.DEFAULTS["lead_only"] = True                    # before the pool forks: the workers inherit it
+        traffic.DEFAULTS["vehicle_rate"] = traffic.DEFAULTS["person_rate"] = 0.0
+        print("[SUMO] no traffic but one lead vehicle ahead of the ego (same direction)")
     if args.ego_straight:
         traffic.DEFAULTS["ego_straight"] = True                 # before the pool forks: the workers inherit it
         print("[SUMO] the ego only drives straight through the junction")

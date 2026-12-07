@@ -38,7 +38,11 @@ DEFAULTS = {
     "warmup": 60.0,             # s before the ego departs
     "duration": 60.0,           # s of traffic generated after the warm-up
     "ego_straight": False,      # the ego only drives straight through the junction (L0 curriculum, 2026-12-03)
+    "lead_only": False,         # no traffic but one lead vehicle ahead of the ego on its first edge (L0 + lead, 2026-12-07)
+    "lead_gap_s": (1.5, 5.0),   # s the lead departs before the ego (uniform): ~10-60 m ahead
+    "lead_same_route": 0.5,     # share of leads on the ego's route (else another route from the same edge)
 }
+LEAD_CLASSES = ("Car", "MedVeh", "LarVeh", "Bus")
 OPPOSITE = {"N": "S", "S": "N", "E": "W", "W": "E"}
 
 
@@ -116,8 +120,17 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
 
     ego_route = rng.choice(ego_routes(all_routes, p.get("ego_straight")))
     types.append(_vtype("Car__ego", "Car", rng))
-    items.append((p["warmup"], f'<vehicle id="ego" type="Car__ego" depart="{p["warmup"]:.1f}" departLane="random" '
+    lane = "best" if p.get("lead_only") else "random"
+    items.append((p["warmup"], f'<vehicle id="ego" type="Car__ego" depart="{p["warmup"]:.1f}" departLane="{lane}" '
                                 f'departSpeed="max"><route edges="{ego_route[0]} {ego_route[1]}"/></vehicle>'))
+    if p.get("lead_only"):              # one vehicle ahead in the same direction (same lane if on the same route)
+        same = [r for r in all_routes if r[0] == ego_route[0]]
+        route = ego_route if rng.random() < p["lead_same_route"] or not same else rng.choice(same)
+        lc = rng.choices(LEAD_CLASSES, [VEHICLE_CLASSES[c][1] for c in LEAD_CLASSES])[0]
+        types.append(_vtype(f"{lc}__lead", lc, rng))
+        t0 = p["warmup"] - rng.uniform(*p["lead_gap_s"])
+        items.append((t0, f'<vehicle id="lead" type="{lc}__lead" depart="{t0:.1f}" departLane="best" '
+                          f'departSpeed="max"><route edges="{route[0]} {route[1]}"/></vehicle>'))
 
     edges = [e for r in all_routes for e in r]
     edges = sorted(set(edges))
