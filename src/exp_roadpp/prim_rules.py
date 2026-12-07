@@ -203,9 +203,11 @@ def group_states(vocab_g):
     return GEO + list(vocab_g) + list(families(vocab_g))
 
 
-def atom_names(vocab, ego_labels):
+def atom_names(vocab, ego_labels, neg_states=False):
     """The atom vocabulary (fixed order): per group and selector the states, then their events; the counts; the ego's
-    labels and their events, the ego's speed level; the negations."""
+    labels and their events, the ego's speed level; the negations. neg_states (--pr_neg_states, 2026-12-07): also the
+    negation of every current state of every road-user selector ("!veh.lead:hw<1.3": no vehicle ahead within 1.3 s,
+    also true when there is none) - the exceptions of default rules."""
     names, neg_of = [], []
     for g, sels in SELECTORS.items():
         st = group_states(vocab.get(g, []))
@@ -215,6 +217,8 @@ def atom_names(vocab, ego_labels):
             names += [f"{g}.{s}:{n}@{range_name(i, j)}" for n in st for i, j in RANGES]
             if s == "any":
                 neg_of += [f"{g}.{s}:{n}" for n in st[len(GEO):len(GEO) + nlab]]
+            if neg_states and g in ("veh", "ped", "cyc"):
+                neg_of += [f"{g}.{s}:{n}" for n in (st if s != "any" else st[:len(GEO)] + st[len(GEO) + nlab:])]
     for g in ("veh", "ped", "cyc"):
         names += [f"{g}.count>={c}" for c in COUNT_CUTS]
         neg_of += [f"{g}.count>={c}" for c in COUNT_CUTS]
@@ -1342,6 +1346,73 @@ def search(bits, args, forbid=()):
     return list(cands)
 
 
+def expand_hyps(hyps, names, max_each=12):
+    """Hypothesis rules whose atoms may hold a glob ("!veh.lead:hw<*": the cuts differ per dataset): one hypothesis
+    per matching atom (the first glob of a rule; at most max_each; a glob without "@" matches no event atom), named
+    <name> [<atom>]."""
+    import fnmatch
+    pos = [n for n in names if not n.startswith("!")]
+    out = []
+    for h in hyps:
+        g = next((k for k, a in enumerate(h["rule"]) if "*" in a), None)
+        if g is None:
+            out.append(h)
+            continue
+        neg, pat = h["rule"][g].startswith("!"), h["rule"][g].lstrip("!")
+        hits = [n for n in pos if fnmatch.fnmatchcase(n, pat) and ("@" in pat or "@" not in n)][:max_each]
+        if not hits:
+            out.append({"name": h["name"], "rule": h["rule"]})     # reported as missing
+        for n in hits:
+            r = list(h["rule"])
+            r[g] = ("!" if neg else "") + n
+            out += expand_hyps([{"name": f"{h['name']} [{r[g]}]", "rule": r}], names, max_each)
+    return out
+
+
+def add_exceptions(bits, rules, args, neg_ix):
+    """Default rules with exceptions (FOLD-R++ style, 2026-12-07: a shortcut appears when a frequent general rule
+    misses the precision bar and only its conjunctions with a co-occurring cue pass). For each candidate with train
+    precision in [--pr_exc_lo, --pr_min_prec) and >= --pr_exc_min_onsets train onsets (most onsets first, at most
+    --pr_exc_defaults): add greedily up to --pr_exc_max negated atoms, each the one with the best train Wilson bound
+    among those that keep >= --pr_exc_keep of the default's onsets, while the bound rises. -> (new rules, report)"""
+    K, w = bits.K, bits.w
+    L = args.pr_max_len + args.pr_exc_max
+    if not rules or not neg_ix:
+        return [], {"defaults": 0}
+    R = pad(rules, L, K)
+    pc, nc, cov = bits.stats(R)
+    prec = pc / np.maximum(pc + w * nc, 1e-9)
+    on = cov.sum(1)
+    cand = np.nonzero((prec >= args.pr_exc_lo) & (prec < args.pr_min_prec) & (on >= args.pr_exc_min_onsets))[0]
+    cand = cand[np.argsort(-on[cand], kind="stable")][:args.pr_exc_defaults]
+    NEG = np.asarray(neg_ix, dtype=np.int64)
+    have = set(rules)
+    out, steps = {}, Counter()
+    for i in cand:
+        cur, base_on = tuple(rules[i]), int(on[i])
+        cur_lb = float(wilson(pc[i], pc[i] + w * nc[i]))
+        for _ in range(args.pr_exc_max):
+            p, n = bits.masks(pad([cur], L, K))
+            p, n = p[0], n[0]
+            ok_ = ~np.isin(NEG, cur)
+            E = NEG[ok_]
+            cp = bits.P[E] & p
+            con = bits.cover(cp).sum(1)
+            cpc = cp.sum(1)
+            cnc = LUT[bits.Nb[E] & n].sum(1, dtype=np.int64)
+            lb = wilson(cpc, cpc + w * cnc)
+            lb[con < args.pr_exc_keep * base_on] = -1.0
+            j = int(np.argmax(lb))
+            if lb[j] <= cur_lb + 1e-6:
+                break
+            cur, cur_lb = tuple(sorted(cur + (int(E[j]),))), float(lb[j])
+            if cur not in have:
+                out[cur] = i
+                steps[len(cur) - len(rules[i])] += 1
+    return list(out), {"defaults": int(len(cand)), "rules": len(out), "by_exceptions": dict(steps),
+                       "pairs": [(tuple(rules[i]), r) for r, i in list(out.items())[:200]]}
+
+
 def prune(rules, prec, lb, vpos, vneg, jac):
     """Indices of the kept rules: by lb, dropping a rule whose flagged val rows overlap a kept one's by >= jac
     (Jaccard), or that a kept rule with a subset of its atoms matches in precision (-0.01)."""
@@ -1893,6 +1964,18 @@ def main():
     parser.add_argument("--pr_beam", type=int, default=300)
     parser.add_argument("--pr_children", type=int, default=40)
     parser.add_argument("--pr_max_len", type=int, default=3)
+    parser.add_argument("--pr_neg_states", type=str, default="False",
+                        help="True: the negation of every current state of each road-user selector joins the atoms")
+    parser.add_argument("--pr_exceptions", type=str, default="False",
+                        help="True: default rules with exceptions - a frequent candidate below --pr_min_prec gets up "
+                             "to --pr_exc_max negated atoms (greedy on the train Wilson bound) that keep >= "
+                             "--pr_exc_keep of its train onsets; the results join the candidates (same keep test)")
+    parser.add_argument("--pr_exc_lo", type=float, default=0.2, help="train precision of a default rule at least")
+    parser.add_argument("--pr_exc_min_onsets", type=int, default=10, help="train onsets of a default rule at least")
+    parser.add_argument("--pr_exc_defaults", type=int, default=300, help="default rules tried (most onsets first)")
+    parser.add_argument("--pr_exc_max", type=int, default=2, help="exceptions per default rule at most")
+    parser.add_argument("--pr_exc_keep", type=float, default=0.7,
+                        help="share of the default rule's train onsets its exceptions keep")
     parser.add_argument("--pr_min_onsets", type=int, default=5, help="train onsets a candidate covers")
     parser.add_argument("--pr_min_prec", type=float, default=0.7, help="val precision of a kept rule")
     parser.add_argument("--pr_min_val_onsets", type=int, default=2)
@@ -2059,7 +2142,7 @@ def main():
         set_geo_cuts(gcuts)
         os.environ["PR_GEO_CUTS"] = json.dumps(gcuts)     # the workers (spawned or forked later) build the same GEO
         print("[Prim] GEO cuts (train quantiles): " + "; ".join(f"{k} {v}" for k, v in gcuts.items()), flush=True)
-    names, neg_of = atom_names(vocab, ego_labels)
+    names, neg_of = atom_names(vocab, ego_labels, args.pr_neg_states == "True")
     extra = json.loads(Path(args.pr_extra).read_text()) if args.pr_extra else None
     inv = json.loads(Path(args.pr_inv).read_text())["preds"] if args.pr_inv else None
     names_prim = names[:len(names) - len(neg_of)]
@@ -2152,6 +2235,14 @@ def main():
     bits = {s: Bits(d["X"], d["keys"], w) for s, d in data.items()}
     t_ex = time.time() - t0
     rules = search(bits["train"], args)
+    exc_rep = None
+    if args.pr_exceptions == "True":
+        t_x = time.time()
+        neg_ix = [i for i, n in enumerate(names) if n.startswith("!")]
+        exc, exc_rep = add_exceptions(bits["train"], rules, args, neg_ix)
+        rules = rules + exc
+        print(f"[Prim] exceptions: {exc_rep['defaults']} default rules, {len(exc)} rules with exceptions; "
+              f"{time.time() - t_x:.0f} s", flush=True)
     # a learned (concept model) literal only extends the language: a rule needs another literal besides them
     learned = lambda a: names[a].lstrip("!").startswith("cn:") or ":c:" in names[a]
     n_cn = len(rules)
@@ -2159,7 +2250,7 @@ def main():
     n_cn -= len(rules)
     t_se = time.time() - t0 - t_ex
     print(f"[Prim] {len(rules)} candidates ({n_cn} of concept-model atoms only dropped); search {t_se:.0f} s")
-    L, K = args.pr_max_len, len(names)
+    L, K = max([args.pr_max_len] + [len(r) for r in rules]), len(names)
     R = pad(rules, L, K)
     Rcand = R                               # every candidate (the missed-onset diagnosis: which ones held, why dropped)
     vb = bits["val"]
@@ -2283,7 +2374,7 @@ def main():
     # ---- hypothesis rules (--pr_hyp; diagnosis only, like the canonical self-check)
     hyp_rep = []
     if args.pr_hyp:
-        for h in json.loads(Path(args.pr_hyp).read_text())["hypotheses"]:
+        for h in expand_hyps(json.loads(Path(args.pr_hyp).read_text())["hypotheses"], names):
             miss_ = [a for a in h["rule"] if a.lstrip("!") not in pos_of]
             if miss_:
                 hyp_rep.append({"name": h["name"], "rule": " & ".join(h["rule"]), "missing": miss_})
@@ -3543,6 +3634,24 @@ def main():
         main = ", ".join(f"{c} {v / tot:.0%}" for c, v in cs.most_common(2)) if tot else "-"
         tp = xpc[j] / max(xpc[j] + w * xnc[j], 1e-9)
         md.append(f"| {rank + 1} | {text(rules[i])} | {vprec[i]:.2f} | {tp:.2f} | {int(xcov[j].sum())} | {main} |")
+    if exc_rep is not None:     # default rules with exceptions (--pr_exceptions)
+        rix = {tuple(r): i for i, r in enumerate(rules)}
+        dflt = {r: d for d, r in exc_rep["pairs"]}
+        ej = [j for j in range(len(kept)) if tuple(rules[kept[j]]) in dflt]
+        ej.sort(key=lambda j: -xcov[j].sum())
+        md += ["", f"## Default rules with exceptions (--pr_exceptions; {exc_rep['defaults']} defaults tried, "
+                   f"{exc_rep['rules']} candidates, {len(ej)} kept; by test onsets, first 25)", "",
+               "| rule with exceptions | default | default val P | val P | test P | test onsets | main causes |",
+               "|---|---|---|---|---|---|---|"]
+        for j in ej[:25]:
+            i = kept[j]
+            d = dflt[tuple(rules[i])]
+            cs = Counter(tcause[o] for o in np.nonzero(xcov[j])[0])
+            tot = sum(cs.values())
+            main = ", ".join(f"{c} {v / tot:.0%}" for c, v in cs.most_common(2)) if tot else "-"
+            dp = f"{vprec[rix[d]]:.2f}" if d in rix else "-"
+            md.append(f"| {text(rules[i])} | {text(d)} | {dp} | {vprec[i]:.2f} | "
+                      f"{xpc[j] / max(xpc[j] + w * xnc[j], 1e-9):.2f} | {int(xcov[j].sum())} | {main} |")
     md += ["", "## Discovered predicates: primitive kinds used by the kept rules", "",
            "| kind (group.selector:primitive) | uses |", "|---|---|"]
     md += [f"| {k} | {v} |" for k, v in kinds.most_common(30)]

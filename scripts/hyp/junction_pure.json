@@ -1,11 +1,12 @@
 {"hypotheses": [
-  {"name": "J_0-20", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)"]},
+  {"name": "J", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)"]},
   {"name": "J_0-5", "rule": ["bk:must_yield", "bk:t_junction<2@[0-5)"]},
-  {"name": "J_5-10", "rule": ["bk:must_yield", "bk:t_junction<2@[5-10)"]},
   {"name": "J_1.4", "rule": ["bk:must_yield", "bk:t_junction<1.4@[0-5)"]},
-  {"name": "J_3.3", "rule": ["bk:must_yield", "bk:t_junction<3.3@[0-5)"]},
   {"name": "J & lead brakes", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "veh.lead:Brake@[0-20)"]},
   {"name": "J & no lead brake", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "!veh.lead:Brake@[0-20)"]},
-  {"name": "J & centre brakes", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "veh.centre:Brake"]},
-  {"name": "J & no centre brake", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "!veh.centre:Brake"]}
+  {"name": "J & no vehicle", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "!veh.count>=1"]},
+  {"name": "J unless lead near", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "!veh.lead:z<*"]},
+  {"name": "J unless lead headway", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "!veh.lead:hw<*"]},
+  {"name": "J unless lead slow", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "!veh.lead:v_obj<*"]},
+  {"name": "J unless ego slow", "rule": ["bk:must_yield", "bk:t_junction<2@[0-20)", "!ego:speed<*"]}
 ]}
