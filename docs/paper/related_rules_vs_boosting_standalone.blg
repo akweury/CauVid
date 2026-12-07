@@ -1,0 +1,46 @@
+This is BibTeX, Version 0.99d (TeX Live 2022)
+Capacity: max_strings=200000, hash_size=200000, hash_prime=170003
+The top-level auxiliary file: related_rules_vs_boosting_standalone.aux
+The style file: plainnat.bst
+Database file #1: related_rules_vs_boosting.bib
+You've used 14 entries,
+            2773 wiz_defined-function locations,
+            683 strings with 7686 characters,
+and the built_in function-call counts, 7412 in all, are:
+= -- 656
+> -- 450
+< -- 10
++ -- 152
+- -- 138
+* -- 607
+:= -- 1118
+add.period$ -- 50
+call.type$ -- 14
+change.case$ -- 87
+chr.to.int$ -- 14
+cite$ -- 28
+duplicate$ -- 337
+empty$ -- 594
+format.name$ -- 158
+if$ -- 1564
+int.to.chr$ -- 1
+int.to.str$ -- 1
+missing$ -- 15
+newline$ -- 86
+num.names$ -- 56
+pop$ -- 182
+preamble$ -- 1
+purify$ -- 74
+quote$ -- 0
+skip$ -- 265
+stack$ -- 0
+substring$ -- 284
+swap$ -- 53
+text.length$ -- 4
+text.prefix$ -- 0
+top$ -- 0
+type$ -- 149
+warning$ -- 0
+while$ -- 63
+width$ -- 0
+write$ -- 201

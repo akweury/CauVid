@@ -1,0 +1,61 @@
+% Related work: rule models vs. boosted tree ensembles on the same symbolic inputs (2026-12-07).
+% \input{related_rules_vs_boosting} into the paper; references in related_rules_vs_boosting.bib.
+
+\subsection{Rules versus boosted ensembles on the same symbolic inputs}
+\label{sec:rel-rules-boosting}
+
+\paragraph{Boosted trees as the reference on tabular inputs.}
+Once a video is turned into symbolic atoms (detected agents, their labels, geometric states and background
+knowledge), prediction becomes a problem over a wide, sparse binary table. On such tabular data, gradient-boosted
+decision-tree ensembles~\citep{friedman2001greedy,ke2017lightgbm} remain the strongest general-purpose learners:
+on a benchmark of 45 medium-sized tabular datasets, tree-based models stayed state of the art against deep
+architectures, which struggled with uninformative features and with irregular target functions
+\citep{grinsztajn2022tree}. We therefore use a gradient-boosted model trained on exactly the atoms of our rule
+learner as a reference for how much predictive information the symbolic representation carries, independently of
+whether the resulting model is readable.
+
+\paragraph{Why pure conjunctive rules can fall behind.}
+A rule set in disjunctive normal form (DNF) -- an alarm if any conjunction of a few atoms holds -- is a strictly
+smaller hypothesis class than an additive ensemble over the same atoms. The gap is sharpest for threshold
+concepts, where many individually weak cues have to add up: any DNF computing the majority of $n$ variables needs
+at least $\binom{n}{\lceil n/2 \rceil}$ terms, i.e.\ exponentially many conjunctions \citep{jukna2012boolean},
+whereas a weighted sum with a threshold represents it with $n$ weights. Classic rule extraction recognised this
+early and introduced M-of-N rules (\emph{at least $M$ of $N$ antecedents hold}), which contain conjunctions
+($M{=}N$) and disjunctions ($M{=}1$) as special cases \citep{towell1993extracting}. A second limitation is the
+coarse score of a rule set: a handful of rules produces few distinct confidence levels, which limits ranking-based
+metrics and the choice of operating points, whereas an ensemble yields a graded probability.
+
+\paragraph{Interpretable models need not be less accurate.}
+The trade-off is not inevitable. \citet{rudin2019stop} argues that the presumed accuracy--interpretability
+trade-off is often a myth for structured data with meaningful features, and that comparisons between interpretable
+and black-box models are frequently unfair. The Rashomon-set analysis of \citet{semenova2022existence} formalises
+when a simple model can match the best model of a richer class: when many diverse methods reach similar
+performance, the set of good models is large and likely contains a simple one. Empirically, certifiably optimal
+rule lists reach accuracy comparable to random forests and a proprietary risk tool on recidivism prediction
+\citep{angelino2018learning}; rule ensembles -- sparse linear combinations of short conjunctions extracted from
+boosted trees -- reach accuracy comparable to the best methods \citep{friedman2008predictive}; and neural rule
+learning (RRL) outperforms other interpretable models, with only boosted ensembles of hundreds of trees remaining
+comparable \citep{wang2021scalable}.
+
+\paragraph{Additive and weighted forms close the gap.}
+The most consistent route to boosting-level accuracy keeps the model additive while making each term readable.
+Generalised additive models with a few pairwise interactions (GA$^2$M) come close to full-complexity models
+\citep{lou2013accurate} and reach state-of-the-art accuracy on clinical risk prediction while remaining editable
+by experts \citep{caruana2015intelligible}; their boosted implementation, the Explainable Boosting Machine, is
+designed to match random forests and boosted trees \citep{nori2019interpretml}. In logic-based learning, Markov
+logic networks attach a weight to every first-order formula, so that evidence from several rules accumulates
+instead of a single rule having to be decisive \citep{richardson2006markov}.
+
+\paragraph{Implications for neuro-symbolic video reasoning.}
+These results suggest a precise reading of the gap we observe between our rules and the boosted model on the same
+atoms (Section~\ref{sec:results}). Where the generating mechanism is a sparse causal conjunction -- e.g.\ the
+injected rule \emph{a pedestrian starts crossing $\rightarrow$ brake within 1--2\,s} -- the learned rules match
+the boosted model (event recall 0.98). Where an action results from many weak, partly redundant cues (a slight
+required deceleration, a vehicle within a 4\,s headway, a closing vehicle, a pedestrian approaching), each only
+2--3 times more frequent before an onset than elsewhere, the onsets are detected by the boosted model but not by
+conjunctive rules with a precision threshold: this is the threshold-concept case above, a limitation of the rule
+form rather than of the symbolic representation. In our setting the boosted model on our atoms also outperforms
+a Transformer over the same kind of atoms, which indicates that the representation itself carries the information.
+We therefore treat the boosted model as an upper reference for the atoms, decompose the remaining gap into a
+sparse causal part (reached by the rules) and an additive or probabilistic part, and address the latter with
+M-of-N and weighted (scorecard-like) rule forms that keep each prediction explained by a few readable terms.

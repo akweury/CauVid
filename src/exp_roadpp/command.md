@@ -502,3 +502,9 @@ Summary: full/sync/<time>_roadpp_rules_all/summary.md (./sync_results.sh -e full
 ## l1_finish (2026-12-06): finish L1 of overnight.sh (its rule lab was killed): rule lab (nav), export, L1 heads with
 the baselines; when the machine is free:
 GPU=3 screen -dmS l1fin bash -c "bash scripts/l1_finish.sh; exec bash"
+
+## ego_alone (2026-12-07): the simplest scene, sumo_ego_l0 = the ego alone at the 40 junctions (no other vehicle, no
+pedestrian; exp config sumo_ego_l0.json): gen, dataset, brake_causes, prim_rules AV-Brake / AV-Stop (timing,
+min lead 0 / 0.5 s) vs GBM:
+GPU=3 screen -dmS egoalone bash -c "bash scripts/ego_alone.sh; exec bash"
+Summary: sumo_ego_l0/sync/<time>_ego_alone_all/summary.md (./sync_results.sh -e sumo_ego_l0)

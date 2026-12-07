@@ -102,7 +102,7 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     types, items = [], []
 
     t, k = 0.0, 0
-    while True:
+    while vehicle_rate > 0:                 # 0: no other vehicles (the ego alone; curriculum L0j, 2026-12-07)
         t += rng.expovariate(vehicle_rate)
         if t >= end:
             break
@@ -122,7 +122,7 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     edges = [e for r in all_routes for e in r]
     edges = sorted(set(edges))
     t, k = 0.0, 0
-    while True:
+    while p["person_rate"] > 0:             # 0: no pedestrians
         t += rng.expovariate(p["person_rate"])
         if t >= end:
             break
