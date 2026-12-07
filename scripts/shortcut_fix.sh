@@ -10,6 +10,7 @@
 #            rule must hold its precision in every environment where it fires (--pr_envs); near copies: the rule that
 #            holds in more environments wins
 #   inv_exc  both
+#   pool / pool_exc  ablation: the ego-alone data pooled in, no environment test, no environment ranking
 # Each on sumo_lead_l0 (test: recall per but-for group, why_eval) and on sumo_lead_cf (the edited test variants orig /
 # nocar / otherlane / samelane; train / val as sumo_lead_l0). AV-Brake, min lead 0, timing corrector. Hypothesis rules
 # (configs/hyp/junction_pure.json): the pure junction rule and its exceptions, per environment with inv.
@@ -29,6 +30,8 @@ flags() {
     exc) echo "--pr_neg_states True --pr_exceptions True" ;;
     inv) echo "--pr_envs sumo_ego_l0" ;;
     inv_exc) echo "--pr_envs sumo_ego_l0 --pr_neg_states True --pr_exceptions True" ;;
+    pool) echo "--pr_envs sumo_ego_l0 --pr_env_min_rows 1e12 --pr_env_rank False" ;;
+    pool_exc) echo "--pr_envs sumo_ego_l0 --pr_env_min_rows 1e12 --pr_env_rank False --pr_neg_states True --pr_exceptions True" ;;
   esac
 }
 prim() {        # prim <tag> <exp> [args]
