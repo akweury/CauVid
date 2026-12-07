@@ -1310,10 +1310,12 @@ def spread_beam(order, cov, B, per_onset=BEAM_PER_ONSET):
     return out
 
 
-def search(bits, args, forbid=(), trace=None):
+def search(bits, args, forbid=(), trace=None, fam=None):
     """Candidate rules (tuples of atom indices) with >= min_onsets train onsets. trace (--pr_trace): {target rule
     (sorted tuple): {}} filled with, per depth, whether its sub-rules were in the beam (rank of the parent by the
-    bound) and the rank of the missing atom among that parent's children."""
+    bound) and the rank of the missing atom among that parent's children. fam (--pr_child_family k > 0): an atom
+    family id per atom (the name without its cut and window); a parent takes its --pr_children best children with
+    at most k of one family (the best children are otherwise mostly cut / window variants of a few atoms)."""
     K, w, L = bits.K, bits.w, args.pr_max_len
     allowed = np.ones(K, bool)
     allowed[list(forbid)] = False
@@ -1358,6 +1360,19 @@ def search(bits, args, forbid=(), trace=None):
             keep = (cpc[cand] < par_pc) | (cnc < par_nc)               # adds something
             cand, cnc = cand[keep], cnc[keep]
             clb = wilson(cpc[cand], cpc[cand] + w * cnc)
+            corder = np.argsort(-clb, kind="stable")
+            if fam is not None and args.pr_child_family > 0:      # at most k children per atom family
+                cnt_, pick_ = Counter(), []
+                for j in corder:
+                    f_ = fam[cand[j]]
+                    if cnt_[f_] < args.pr_child_family:
+                        cnt_[f_] += 1
+                        pick_.append(j)
+                        if len(pick_) >= args.pr_children:
+                            break
+                chosen_ = cand[np.array(pick_, dtype=np.int64)]
+            else:
+                chosen_ = cand[corder[:args.pr_children]]
             if trace is not None:
                 for tg, rec in trace.items():
                     if len(tg) == len(r) + 1 and set(r) < set(tg):
@@ -1366,10 +1381,10 @@ def search(bits, args, forbid=(), trace=None):
                         rk_c = int((clb > clb[pos_[0]]).sum()) if len(pos_) else None
                         rec.setdefault("children", []).append(
                             {"parent": list(r), "atom": int(a_), "child_rank": rk_c, "of": len(cand),
-                             "chosen": rk_c is not None and rk_c < args.pr_children,
+                             "chosen": bool(np.isin(a_, chosen_)),
                              "why_not": None if len(pos_) else "not a child (< min onsets with the parent, "
                                                                    "or adds nothing)"})
-            for a in cand[np.argsort(-clb)[:args.pr_children]]:
+            for a in chosen_:
                 new.add(tuple(sorted(r + (int(a),))))
         new = [r for r in new if r not in cands]
         if not new:
@@ -2028,6 +2043,9 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_child_family", type=int, default=0,
+                        help="> 0: a beam parent's children hold at most this many atoms of one family (the name "
+                             "without cut and window), so cut / window variants do not fill the --pr_children")
     parser.add_argument("--pr_trace", type=str, default="",
                         help="json {rules: [{name, rule: [atoms]}]}: where each rule drops out (search beam / "
                              "children, keep test, near-copy pruning); a section of the report")
@@ -2329,7 +2347,14 @@ def main():
             h["missing"] = miss_
             if not miss_:
                 trace_t.setdefault(tuple(sorted(pos_of[a] for a in h["rule"])), {})
-    rules = search(bits["train"], args, trace=trace_t)
+    fam_ids = None
+    if args.pr_child_family > 0:
+        fk_ = {}
+        fam_ids = np.array([fk_.setdefault(atom_parts(n.lstrip("!"))[0] + ("!" if n.startswith("!") else ""),
+                                           len(fk_)) for n in names[:bits["train"].K]], dtype=np.int64)
+        print(f"[Prim] children: at most {args.pr_child_family} of one atom family ({len(fk_)} families) among the "
+              f"{args.pr_children} per parent", flush=True)
+    rules = search(bits["train"], args, trace=trace_t, fam=fam_ids)
     exc_rep = None
     if args.pr_exceptions == "True":
         t_x = time.time()
