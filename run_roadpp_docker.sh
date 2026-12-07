@@ -105,6 +105,8 @@ for arg in "${EXTRA_ARGS[@]}"; do
         ENTRY_MODULE="src.exp_roadpp.synth.sumo.check_rules"
     elif [[ "$arg" == "--sumo_render" ]]; then
         ENTRY_MODULE="src.exp_roadpp.synth.sumo.render"
+    elif [[ "$arg" == "--lead_contrast" ]]; then
+        ENTRY_MODULE="src.exp_roadpp.lead_contrast"
     elif [[ "$arg" == "--sumo_photo" ]]; then
         ENTRY_MODULE="src.exp_roadpp.synth.sumo.photo"
     elif [[ "$arg" == "--predict_check" ]]; then

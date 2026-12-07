@@ -518,3 +518,8 @@ Summary: sumo_lead_l0/sync/<time>_ego_alone_all/summary.md (./sync_results.sh -e
 the binomial keep test (--pr_keep_test binom, BH; default now; --pr_min_val_onsets 2) on the lead scene:
 screen -dmS leadchk bash -c "bash scripts/lead_check.sh; exec bash"
 Summary: sumo_lead_l0/sync/<time>_lead_check_all/summary.md (./sync_results.sh -e sumo_lead_l0)
+
+## lead_contrast (2026-12-07): brake vs no brake with a lead (sumo_lead_l0): per feature AUC (ego bk / lead box /
+lead truth), GBM + logistic per feature group and route, a depth-3 tree on ego + box:
+./run_roadpp_docker.sh --gpu none --lead_contrast -- --exp sumo_lead_l0 --machine dgx-jing
+Writes sumo_lead_l0/sync/<time>_lead_contrast/lead_contrast.md (./sync_results.sh -e sumo_lead_l0)
