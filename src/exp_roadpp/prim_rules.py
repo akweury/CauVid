@@ -2641,6 +2641,7 @@ def main():
         hyp_ok = [h for h in hyp_rep if "missing" not in h]
         hyp_ev = {h["name"]: [0, 0, 0, 0, 0] for h in hyp_ok}
         onset_cases = []
+        video_ev = defaultdict(dict)     # per test video: (true ep., false ep., detected, onsets, risk frames) per system
         ext = {}                                 # model -> {video: {frame: score}} of the head (--pr_ext)
         if args.pr_ext:
             ej = json.loads(Path(args.pr_ext).read_text())["heads"].get(
@@ -2737,6 +2738,9 @@ def main():
                     ev_acc[nm_] = [x + y for x, y in zip(ev_acc[nm_], c_)]
                     if nm_ in ("A", "R"):
                         hz_add(nm_, u, onsets, active, vid)
+                    if nm_ == "R":
+                        video_ev[vid]["R"] = list(event_counts(u, onsets, active, args.pr_episode_gap,
+                                                               args.pr_event_lead))
                     if nm_ == "R":          # per test onset: R's alarms in [o - 60, o + 20] (fail_viz) and the rules
                         for o in onsets:        # that alarmed in the 2 s before it, with every literal's frames
                             lo_, hi_ = max(0, o - 60), min(len(u), o + 21)
@@ -2824,6 +2828,9 @@ def main():
                 best_r["by_cause"] = {k: tuple(v) for k, v in rc.items()}
             inv_rep["gbm_R"] = best_r
             if best_r is not None:
+                for sc, o_, a_, vid, *_r in gbm_scores:
+                    video_ev[vid]["gbm"] = list(event_counts(sc >= best_r["threshold"], o_, a_, args.pr_episode_gap,
+                                                             args.pr_event_lead))
                 gidx = {(c["vid"], c["onset"]): c for c in onset_cases}
                 for sc, o_, a_, vid, *_r in gbm_scores:
                     hz_add("gbm", sc >= best_r["threshold"], o_, a_, vid)
@@ -2862,6 +2869,7 @@ def main():
                                        "by_cause": Counter(c for _v, _o, c in gonly)}
         inv_rep["horizon"] = hz
         inv_rep["onset_cases"] = onset_cases
+        inv_rep["video_events"] = video_ev
         # timing corrector (rules: that; a model on the context history: when)
         if args.pr_timing == "True" and sets.get("R"):
             from sklearn.ensemble import HistGradientBoostingClassifier as _HGB
@@ -2955,8 +2963,9 @@ def main():
                             if armed.any():
                                 p_[armed] = tm.predict_proba(X_[armed])[:, 1]
                             g = armed & (p_ >= th)
-                            accT = [x + y for x, y in zip(accT, event_counts(g, onsets, active, args.pr_episode_gap,
-                                                                              args.pr_event_lead))]
+                            ec_ = event_counts(g, onsets, active, args.pr_episode_gap, args.pr_event_lead)
+                            video_ev[vid]["T"] = list(ec_)
+                            accT = [x + y for x, y in zip(accT, ec_)]
                             accU = [x + y for x, y in zip(accU, event_counts(u, onsets, active, args.pr_episode_gap,
                                                                               args.pr_event_lead))]
                             L_ = args.pr_event_lead
@@ -3564,6 +3573,7 @@ def main():
                    "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
+                   "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
                    "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()
                                                            if k in ("event_precision", "event_recall", "fa_per_min")},
                    "budgets": {str(B): row for B, row in (inv_rep.get("budgets") or {}).items()},

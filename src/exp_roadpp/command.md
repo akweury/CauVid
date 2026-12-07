@@ -523,3 +523,9 @@ Summary: sumo_lead_l0/sync/<time>_lead_check_all/summary.md (./sync_results.sh -
 lead truth), GBM + logistic per feature group and route, a depth-3 tree on ego + box:
 ./run_roadpp_docker.sh --gpu none --lead_contrast -- --exp sumo_lead_l0 --machine dgx-jing
 Writes sumo_lead_l0/sync/<time>_lead_contrast/lead_contrast.md (./sync_results.sh -e sumo_lead_l0)
+
+## cf_lead (2026-12-07): paired variants of the lead scene's test videos (orig / nocar / otherlane / samelane; the ego
+untouched) -> prim_rules AV-Brake (min lead 0 / 0.5 s) -> per variant recall / FA of R, R + timing, GBM and the paired
+onsets that flip (synth/sumo/cf_variants.py; prim_rules.json now has video_events):
+screen -dmS cflead bash -c "bash scripts/cf_lead.sh; exec bash"
+Summary: sumo_lead_cf/sync/<time>_cf_lead_all/ (./sync_results.sh -e sumo_lead_cf)
