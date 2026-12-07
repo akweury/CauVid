@@ -1,0 +1,48 @@
+#!/bin/bash
+# The main method (rules + timing corrector) vs the GBM at fixed FA/min budgets (2026-12-07; the user: R + timing is
+# the main method, compare it, not the rules alone). Per budget (0.25 / 0.5 / 1 / 1.5 FA/min) the thresholds of
+# R + timing and of the GBM are chosen on val (the GBM also with a test-chosen threshold, an upper bound).
+#   c40   the default search (40 children per beam parent)      c150   --pr_children 150 (fixes the junction
+#         shortcut on the lead scene alone)
+# on sumo_lead_l0 (ego + one vehicle) and sumo_ego_l0 (ego alone), AV-Brake, min lead 0 and 0.5 s.
+#   screen -dmS budgets bash -c "bash scripts/main_budgets.sh; exec bash"
+#   EXPS="sumo_lead_l0" VARIANTS="c150" bash scripts/main_budgets.sh        (a subset)
+# 4 jobs at a time (8 workers each). Summary: sumo_lead_l0/sync/<time>_main_budgets/summary.md
+OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
+EXPS=${EXPS:-"sumo_lead_l0 sumo_ego_l0"}
+VARIANTS=${VARIANTS:-"c40 c150"}
+mkdir -p logs
+log() { echo "[mb] $* ($(date '+%F %T'))"; }
+flags() { case $1 in c40) echo "--pr_children 40" ;; c150) echo "--pr_children 150" ;; esac; }
+prim() {        # prim <tag> <exp> [args]
+  ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $2 --machine dgx-jing --pr_workers 8 --pr_head AV-Brake \
+      --pr_timing True --pr_scorecard False "${@:3}" > "logs/mb_$1.log" 2>&1 || log "$1 FAILED (logs/mb_$1.log)"
+  log "$1 done"
+}
+JOBS=()
+for E in $EXPS; do for v in $VARIANTS; do for ML in 0 5; do JOBS+=("$E:$v:$ML"); done; done; done
+log "start: ${JOBS[*]}"
+n=0
+for j in "${JOBS[@]}"; do
+  IFS=: read -r E v ML <<< "$j"
+  prim "${E}_${v}_ml$ML" $E $(flags $v) --pr_min_lead $ML & sleep 3
+  n=$((n + 1)); [ $((n % 4)) -eq 0 ] && wait
+done
+wait
+OUT=$OUT_ROOT/sumo_lead_l0/sync/$(date '+%Y%m%d-%H%M%S')_main_budgets
+mkdir -p "$OUT"
+{
+  echo "# R + timing corrector vs GBM at fixed FA/min budgets (AV-Brake; thresholds on val)"
+  for j in "${JOBS[@]}"; do
+    IFS=: read -r E v ML <<< "$j"; t="${E}_${v}_ml$ML"
+    p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/mb_$t.log" | tail -1)
+    echo; echo "## $E, $v, min lead $ML"; echo
+    [ -n "$p" ] && [ -f "$p" ] || { echo "missing (logs/mb_$t.log)"; tail -n 12 "logs/mb_$t.log"; continue; }
+    cp "$p" "$OUT/prim_rules_$t.md"; cp "${p%.md}.json" "$OUT/prim_rules_$t.json"
+    grep -E "^\| R: A \+ residual rules" "$p" | awk -F'|' '{print "R: " $3 " rules"}'
+    sed -n '/^### R + timing corrector vs GBM at fixed/,/^| cause/p' "$p" | grep -E "^\| (FA|[0-9])"
+    sed -n '/^## Timing corrector/,/^| cause/p' "$p" | grep -E "^\| (R \+ timing corrector|GBM at the corrected)"
+  done
+} > "$OUT/summary.md"
+cat "$OUT/summary.md"
+log "done; summary: $OUT/summary.md (./sync_results.sh -e sumo_lead_l0)"

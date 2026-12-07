@@ -1664,6 +1664,53 @@ def tm_bool(X_, n_cols, n_rules):
                            X_[:, -1:] > 0.5], axis=1)
 
 
+def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS):
+    """R + timing corrector vs the GBM at fixed FA/min budgets (the paper protocol): per budget and system the
+    threshold with the most val detections at val FA/min <= budget, then the test events at it; the GBM also with its
+    test-chosen threshold (an upper bound). Scores: lists of (score per frame, onsets, active)."""
+    def acc_at(S, th):
+        a = [0, 0, 0, 0, 0]
+        for sc, o_, ac_ in S:
+            a = [x + y for x, y in zip(a, event_counts(sc >= th, o_, ac_, args.pr_episode_gap, args.pr_event_lead))]
+        return a
+
+    def ev(a):
+        return {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
+                "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
+
+    def grid(S):
+        v = np.concatenate([sc[sc >= 0] for sc, *_r in S]) if S else np.zeros(0)
+        return np.unique(np.r_[0.0, np.quantile(v, np.linspace(0.0, 0.9995, 120))]) if len(v) else np.zeros(0)
+
+    def curve(S):
+        return [(th, acc_at(S, th)) for th in grid(S)]
+
+    def pick(cv, B):
+        best = None
+        for th, a in cv:
+            fa = a[1] / max(a[4] / FPS / 60, 1e-9)
+            if fa <= B and (best is None or a[2] > best[1]):
+                best = (th, a[2])
+        return best
+    out = []
+    cv_t = curve(val_s)
+    cv_g = curve(gval_s) if gval_s else []
+    cv_gt = curve(gtest_s) if gtest_s else []
+    for B in budgets:
+        row = {"budget": B}
+        b_ = pick(cv_t, B)
+        if b_ is not None:
+            row["timed"] = dict(ev(acc_at(test_s, b_[0])), theta=float(b_[0]))
+        b_ = pick(cv_g, B) if cv_g else None
+        if b_ is not None:
+            row["gbm_val"] = dict(ev(acc_at(gtest_s, b_[0])), theta=float(b_[0]))
+        b_ = pick(cv_gt, B) if cv_gt else None
+        if b_ is not None:
+            row["gbm_test"] = dict(ev(acc_at(gtest_s, b_[0])), theta=float(b_[0]))
+        out.append(row)
+    return out
+
+
 def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause, rule_text):
     """Rules say WHEN (--pr_tm_rules), as the GBM corrector does it: keep R's alarms, hold back the premature ones,
     alarm again at a better moment. Over the timing corrector's features as binary atoms (frames armed by an R alarm
@@ -3208,7 +3255,7 @@ def main():
                     TX.append(X_[armed]); TY.append(y_[armed])
                 TX, TY = np.concatenate(TX), np.concatenate(TY)
                 tm = _HGB(max_iter=200, random_state=0).fit(TX, TY) if TY.any() and (~TY).any() else None
-                vals = []
+                vals, gval = [], []
                 if tm is not None:
                     for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["val"]):
                         Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
@@ -3217,6 +3264,8 @@ def main():
                         if armed.any():
                             p_[armed] = tm.predict_proba(X_[armed])[:, 1]
                         vals.append((p_, armed, u, onsets, active))
+                        if gbm is not None:         # the GBM's val scores: its budget thresholds on val too
+                            gval.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active))
             tmr = {"rows": int(len(TY)), "pos": int(TY.sum()) if len(TY) else 0, "cols": int(len(tm_cols)) + 3}
             if tm is not None and vals:
                 accR = [0, 0, 0, 0, 0]
@@ -3241,6 +3290,7 @@ def main():
                     czT, czU, czN = Counter(), Counter(), Counter()
                     early_fixed = early = 0
                     tm_cases = {}
+                    ttest = []              # (R + timing score, -1 where not armed), onsets, active: the budgets
                     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
                         for vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["test"]):
                             Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
@@ -3249,6 +3299,7 @@ def main():
                             if armed.any():
                                 p_[armed] = tm.predict_proba(X_[armed])[:, 1]
                             g = armed & (p_ >= th)
+                            ttest.append((np.where(armed, p_, -1.0), onsets, active))
                             ec_ = event_counts(g, onsets, active, args.pr_episode_gap, args.pr_event_lead)
                             video_ev[vid]["T"] = list(ec_)
                             accT = [x + y for x, y in zip(accT, ec_)]
@@ -3299,6 +3350,10 @@ def main():
                         if bg is not None:
                             tmr["test"]["gbm"] = ev(bg[0])
                             tmr["test"]["gbm_cause"] = {c: bg[1][c] / max(czN[c], 1) for c in czN}
+                    # fixed FA/min budgets (the paper protocol): thresholds of R + timing and of the GBM on val
+                    tmr["budgets"] = timed_budgets(
+                        [(np.where(a_, p_, -1.0), o_, ac_) for p_, a_, _u, o_, ac_ in vals], ttest,
+                        gval, [(g_[0], g_[1], g_[2]) for g_ in gbm_scores], args)
             if args.pr_tm_rules == "True":         # the same features as binary atoms, rules instead of the GBM
                 tmr["rules"] = timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause,
                                             rule_text)
@@ -3671,6 +3726,19 @@ def main():
                f"late (no alarm in the 2 s before, a rule holding in the 2 s after the onset): {T_.get('late_only', '-')}.",
                "",
                "| cause | test onsets | R | R + timing | GBM |", "|---|---|---|---|---|"]
+        if tmr.get("budgets"):          # the main comparison: R + timing vs the GBM at fixed budgets
+            md = md[:-2]                # (the cause table's header follows the budgets)
+            md_b = ["### R + timing corrector vs GBM at fixed FA/min budgets (thresholds on val)", "",
+                    "Per budget and system the threshold with the most val detections at val FA/min <= budget; test "
+                    "events at it. GBM (test threshold): the best test detections at test FA/min <= budget (an upper "
+                    "bound for the GBM).", "",
+                    "| FA/min budget | R + timing: P / R / FA/min | GBM (val threshold) | GBM (test threshold) |",
+                    "|---|---|---|---|"]
+            for row in tmr["budgets"]:
+                md_b.append(f"| {row['budget']:g} | {f_(row.get('timed'))} | {f_(row.get('gbm_val'))} | "
+                            f"{f_(row.get('gbm_test'))} |")
+            md += md_b + [""]
+            md += ["| cause | test onsets | R | R + timing | GBM |", "|---|---|---|---|---|"]
         TR_ = (tmr.get("rules") or {}).get("test")
         for c, (n, rr, tt) in sorted(T_["by_cause"].items(), key=lambda x: -x[1][0])[:10]:
             md.append(f"| {c} | {n} | {rr:.2f} | {tt:.2f} | {T_.get('gbm_cause', {}).get(c, float('nan')):.2f} |")
