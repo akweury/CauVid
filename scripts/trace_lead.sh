@@ -4,6 +4,8 @@
 # per rule on sumo_lead_l0 alone - train / val precision, search (rank of its atoms and parents by the bound, in the
 # beam?, rank as a child), candidate?, keep test, near-copy pruning (by which rule, Jaccard, bounds).
 #   screen -dmS trace bash -c "bash scripts/trace_lead.sh; exec bash"
+#   other rules / options: bash scripts/trace_lead.sh --pr_min_lead 5 --pr_hyp configs/hyp/junction_follow.json \
+#       --pr_trace configs/hyp/junction_follow.json        (the later --pr_trace wins)
 # Output: sumo_lead_l0/sync/<time>_trace_lead/trace.md (./sync_results.sh -e sumo_lead_l0)
 EXP=${EXP:-sumo_lead_l0}
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
@@ -18,4 +20,5 @@ mkdir -p "$OUT"; cp "$p" "$OUT/prim_rules.md"; cp "${p%.md}.json" "$OUT/prim_rul
 sed -n '/^## Trace of given rules/,/^## /p' "$p" | sed '$d' > "$OUT/trace.md"
 grep -E "^\[Prim\] (trace|keep test|val: .* rules pass)" logs/tr_lead.log
 grep -E "^\| P[0-9]" "$OUT/trace.md" | awk -F'|' '{print $2 "|" $3 "|" $4 "|" $6 "|" $7 "|" $8 "|" $9}' | cut -c1-260
+sed -n '/^## Hypothesis rules/,/^## /p' "$p" | grep -E "^\|" | cut -d'|' -f2-8
 echo "[tr] done; $OUT/trace.md (./sync_results.sh -e $EXP)"

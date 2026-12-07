@@ -1,0 +1,100 @@
+{
+ "source": "2026-12-07 late_diag: the junction brakes R + timing still misses with a min lead of 0.5 s (sumo_lead_l0); the GBM-only onsets show a close headway to a vehicle near the junction",
+ "hypotheses": [
+  {
+   "name": "P1 junction near & close headway",
+   "rule": [
+    "bk:t_junction<6.2",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P2 must decelerate & close headway",
+   "rule": [
+    "bk:a_req_stop>=0.82",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P3 must decelerate a bit & close headway",
+   "rule": [
+    "bk:a_req_stop>=0.16",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P4 junction near & headway < 3.3",
+   "rule": [
+    "bk:t_junction<6.2",
+    "veh.any:hw<3.3"
+   ]
+  },
+  {
+   "name": "P5 after the stop line & close headway",
+   "rule": [
+    "bk:t_since_stopline<1.9",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P6 turn speed ok & close headway & junction",
+   "rule": [
+    "bk:a_req_turn<0.45",
+    "veh.any:hw<2.4",
+    "bk:t_junction<6.2"
+   ]
+  },
+  {
+   "name": "P7 must decelerate & no vehicle close",
+   "rule": [
+    "bk:a_req_stop>=0.82",
+    "!veh.any:hw<2.4"
+   ]
+  }
+ ],
+ "rules": [
+  {
+   "name": "P1 junction near & close headway",
+   "rule": [
+    "bk:t_junction<6.2",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P2 must decelerate & close headway",
+   "rule": [
+    "bk:a_req_stop>=0.82",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P3 must decelerate a bit & close headway",
+   "rule": [
+    "bk:a_req_stop>=0.16",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P4 junction near & headway < 3.3",
+   "rule": [
+    "bk:t_junction<6.2",
+    "veh.any:hw<3.3"
+   ]
+  },
+  {
+   "name": "P5 after the stop line & close headway",
+   "rule": [
+    "bk:t_since_stopline<1.9",
+    "veh.any:hw<2.4"
+   ]
+  },
+  {
+   "name": "P6 turn speed ok & close headway & junction",
+   "rule": [
+    "bk:a_req_turn<0.45",
+    "veh.any:hw<2.4",
+    "bk:t_junction<6.2"
+   ]
+  }
+ ]
+}
