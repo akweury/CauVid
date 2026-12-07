@@ -2070,7 +2070,8 @@ def main():
     parser.add_argument("--pr_workers", type=int, default=16)
     parser.add_argument("--pr_neg_keep", type=float, default=0.25)
     parser.add_argument("--pr_beam", type=int, default=300)
-    parser.add_argument("--pr_children", type=int, default=40)
+    parser.add_argument("--pr_children", type=int, default=150,
+                        help="children per beam parent (150 since 2026-12-07: with 40 the junction rules of the lead scene were never generated)")
     parser.add_argument("--pr_max_len", type=int, default=3)
     parser.add_argument("--pr_neg_states", type=str, default="False",
                         help="True: the negation of every current state of each road-user selector joins the atoms")
