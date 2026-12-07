@@ -12,14 +12,14 @@
 #   inv_exc  both
 # Each on sumo_lead_l0 (test: recall per but-for group, why_eval) and on sumo_lead_cf (the edited test variants orig /
 # nocar / otherlane / samelane; train / val as sumo_lead_l0). AV-Brake, min lead 0, timing corrector. Hypothesis rules
-# (scripts/hyp/junction_pure.json): the pure junction rule and its exceptions, per environment with inv.
+# (configs/hyp/junction_pure.json): the pure junction rule and its exceptions, per environment with inv.
 #   screen -dmS shortcut bash -c "bash scripts/shortcut_fix.sh; exec bash"
 #   VARIANTS="base inv" bash scripts/shortcut_fix.sh       (a subset)
 # 4 jobs at a time (8 workers each). Summary: sumo_lead_l0/sync/<time>_shortcut_fix/summary.md
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 DATA_ROOT=/storage-01/ml-jsha/CauVid_Data/synthetic
 WHY=$DATA_ROOT/sumo_lead_l0_why/meta/why_events.json
-HYP=scripts/hyp/junction_pure.json
+HYP=configs/hyp/junction_pure.json
 VARIANTS=${VARIANTS:-"base exc inv inv_exc"}
 mkdir -p logs
 log() { echo "[sc] $* ($(date '+%F %T'))"; }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Precision of the pure junction rule "must give way & about to reach the stop line" in the scene with the ego alone
-# (sumo_ego_l0) and with one lead vehicle (sumo_lead_l0), same hypothesis rules (scripts/hyp/junction_pure.json;
+# (sumo_ego_l0) and with one lead vehicle (sumo_lead_l0), same hypothesis rules (configs/hyp/junction_pure.json;
 # diagnosis only, not learned). Question (2026-12-07): does adding a vehicle lower this rule's precision?
 #   screen -dmS jprec bash -c "bash scripts/junction_prec.sh; exec bash"
 # Summary: sumo_lead_l0/sync/<time>_junction_prec/summary.md
@@ -8,7 +8,7 @@ HEAD=${HEAD:-AV-Brake}
 mkdir -p logs
 prim() {        # prim <exp>
   ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $1 --machine dgx-jing --pr_workers 12 --pr_timing False \
-      --pr_scorecard False --pr_head $HEAD --pr_hyp scripts/hyp/junction_pure.json > "logs/jp_$1.log" 2>&1 \
+      --pr_scorecard False --pr_head $HEAD --pr_hyp configs/hyp/junction_pure.json > "logs/jp_$1.log" 2>&1 \
       || echo "[jp] $1 FAILED (logs/jp_$1.log)"
   echo "[jp] $1 done ($(date '+%F %T'))"
 }
