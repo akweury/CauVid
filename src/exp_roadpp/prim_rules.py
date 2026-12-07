@@ -97,7 +97,8 @@ BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duratio
 RANGES = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (3, 3), (4, 4)]    # [0-5) [5-10) [10-20) [5-20) [0-20) [20-40) [40-80)
 MIN_OFF = 10                        # = duration.MIN_OFF_FRAMES
 WINDOW = int(os.environ.get("PR_WINDOW", 5))          # --pr_window (frames predicted ahead; via the environment so
-NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW), 2      # spawned workers see it too)
+LEAD0 = int(os.environ.get("PR_MIN_LEAD", 0))        # the target window [o - LEAD0 - WINDOW, o - LEAD0) (--pr_min_lead)
+NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW + LEAD0), 2      # spawned workers see it too)
 LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
 BUDGETS = (0.25, 0.5, 1.0, 1.5)                       # false alarms per minute of the fixed-budget comparison
 MIN_LEAD = 0            # --pr_min_lead (frames): an alarm detects an onset only if it comes at least this early (the
@@ -972,8 +973,8 @@ def rows_of(T, onsets, active, neg_keep, rng):
     """(row frames, onset frame per row or -1): positives t in [o - WINDOW, o - 1] with the head not active at t;
     negatives: no onset in [t - NEG_BEFORE, t + NEG_AFTER], head not active, every NEG_STRIDE-th, kept with neg_keep."""
     pos_t, pos_o = [], []
-    for o in onsets:
-        for t in range(max(0, o - WINDOW), o):
+    for o in onsets:            # with a minimum lead the target moves earlier: predict the onset LEAD0 frames ahead
+        for t in range(max(0, o - LEAD0 - WINDOW), max(0, o - LEAD0)):
             if not active[t]:
                 pos_t.append(t)
                 pos_o.append(o)
@@ -1458,7 +1459,7 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
         on_of = np.full(T, -1)
         useful = np.zeros(T, bool)                     # an onset in (t, t + lead]: R's alarm at t detects it
         for o in sorted(onsets, reverse=True):
-            on_of[max(0, o - WINDOW):o] = o
+            on_of[max(0, o - LEAD0 - WINDOW):max(0, o - LEAD0)] = o
             useful[max(0, o - Lw):max(0, o - MIN_LEAD)] = True
         ia = np.nonzero(armed)[0]
         Xs.append(Xb)
@@ -1868,13 +1869,14 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global MAX_EARLY, MIN_LEAD
-    MIN_LEAD = max(args.pr_min_lead, 0)
+    global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW
+    MIN_LEAD = LEAD0 = max(args.pr_min_lead, 0)
+    os.environ["PR_MIN_LEAD"] = str(LEAD0)               # the workers' target window (rows_of)
+    NEG_AFTER = max(20, WINDOW + LEAD0)
     MAX_EARLY = args.pr_max_early if args.pr_max_early >= 0 else (50 if agent_head(args.pr_head) else 0)
     if args.pr_window > 0:              # this process and the (forked or spawned) workers
-        global WINDOW, NEG_AFTER
         os.environ["PR_WINDOW"] = str(args.pr_window)
-        WINDOW, NEG_AFTER = args.pr_window, max(20, args.pr_window)
+        WINDOW, NEG_AFTER = args.pr_window, max(20, args.pr_window + LEAD0)
     if args.pr_hyp and not Path(args.pr_hyp).exists():     # a repo-relative path inside the container
         args.pr_hyp = str(Path(__file__).resolve().parents[2] / args.pr_hyp)
     from threadpoolctl import threadpool_limits
@@ -2609,7 +2611,7 @@ def main():
                 if gbm is not None:
                     fa_ = [fires(r, "test", Xf, Bf) for r in sets["A"]]
                     uA = np.logical_or.reduce(fa_) if fa_ else np.zeros(len(Xf), bool)
-                    xon = Xf[[max(o - WINDOW, 0) for o in onsets]] if onsets else np.zeros((0, Xf.shape[1]), bool)
+                    xon = Xf[[max(o - LEAD0 - WINDOW, 0) for o in onsets]] if onsets else np.zeros((0, Xf.shape[1]), bool)
                     gbm_scores.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active,
                                        vid, uA, xon))
         for nm_, (tp_, fp_, det_, non_, risk_) in ev_acc.items():
@@ -2740,7 +2742,7 @@ def main():
                 X_ = np.concatenate([Xf[:, tm_cols], recent, last[:, None], first[:, None], u[:, None]], 1)
                 y_ = np.zeros(T, bool)
                 for o in onsets:
-                    y_[max(0, o - WINDOW):o] = True
+                    y_[max(0, o - LEAD0 - WINDOW):max(0, o - LEAD0)] = True
                 return armed, X_.astype(np.float32), y_, u
             TX, TY = [], []
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
@@ -2970,7 +2972,7 @@ def main():
                 for vid, T, fr, o_, a_ in lst:
                     y_ = np.zeros(T, bool)
                     for o in o_:
-                        y_[max(0, o - WINDOW):o] = True
+                        y_[max(0, o - LEAD0 - WINDOW):max(0, o - LEAD0)] = True
                     sc = np.array([fr.get(k + off, 0.0) for k in range(T)])
                     ys.append(y_[~a_]); ss.append(sc[~a_])
                 if not ys:
