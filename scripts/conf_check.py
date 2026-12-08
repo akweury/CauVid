@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Is the confounding benchmark's distractor really there? (2026-12-09: at rho 1 the rules found the true rule and the
+pedestrian rules covered only 9 of 131 test brakes.) Standard library only, runs on the host:
+
+    python3 scripts/conf_check.py /storage-01/ml-jsha/CauVid_Data/synthetic/sumo_conf100 [max videos]
+
+Per (role, cause, distractor): videos; the pedestrian in the simulation (world frames with "ped"); its box in the
+labels (frames with a box of tube <vid>-ped); AV-Brake onsets and the share with the pedestrian's box in the 2 s
+before them (the window the rules see); where it is when not seen (distance to the ego, ahead / behind).
+"""
+import gzip
+import json
+import math
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+
+def main():
+    ds = Path(sys.argv[1])
+    cap = int(sys.argv[2]) if len(sys.argv) > 2 else 400
+    labels = json.loads((ds / "gt" / "label.json").read_text())
+    brake = labels["av_action_labels"].index("AV-Brake")
+    st = defaultdict(lambda: defaultdict(float))
+    n = 0
+    for f in sorted((ds / "meta" / "results").glob("sumo_*.json")):
+        r = json.loads(f.read_text())
+        c = r.get("confound")
+        if r.get("status") != "ok" or not c or not (ds / "gt" / f"{r['vid']}_gt.json").exists():
+            continue
+        n += 1
+        if n > cap:
+            break
+        key = (c["role"], c["cause"], c["distractor"])
+        s = st[key]
+        s["videos"] += 1
+        frames = json.loads((ds / "gt" / f"{r['vid']}_gt.json").read_text())["data"]["frames"]
+        T = len(frames)
+        box = [any(a.get("tube_uid", "").endswith("-ped") for a in frames[str(k + 1)]["annos"].values())
+               for k in range(T)]
+        av = [brake in frames[str(k + 1)].get("av_action_ids", []) for k in range(T)]
+        onsets = [k for k in range(T) if av[k] and (k == 0 or not av[k - 1])]
+        with gzip.open(ds / "meta" / "world" / f"{r['vid']}.json.gz", "rt") as fh:
+            world = json.load(fh)
+        wf = world[:T]                      # the clip's frames (+ a margin after it), as the labels
+        in_sim = [("ped" in (fr.get("ped") or {})) for fr in wf]
+        s["frames"] += T
+        s["ped_in_sim"] += sum(in_sim)
+        s["ped_box"] += sum(box)
+        s["videos_ped_in_sim"] += any(in_sim)
+        s["videos_ped_box"] += any(box)
+        for o in onsets:
+            if o < 20:
+                continue
+            s["onsets"] += 1
+            seen = any(box[max(0, o - 20):max(0, o - 5)])
+            s["onsets_ped_seen"] += seen
+            if c["distractor"] and not seen and o < len(wf):
+                fr = wf[o]
+                p, e = (fr.get("ped") or {}).get("ped"), (fr.get("veh") or {}).get("ego")
+                if p and e:
+                    dx, dy = p["x"] - e["x"], p["y"] - e["y"]
+                    ang = math.radians(e.get("angle", 0.0))
+                    fwd = dx * math.sin(ang) + dy * math.cos(ang)       # SUMO angle: 0 = north, clockwise
+                    s["unseen_dist"] += math.hypot(dx, dy)
+                    s["unseen_ahead"] += fwd > 0
+                    s["unseen_n"] += 1
+                else:
+                    s["unseen_no_ped_in_sim"] += 1
+    print(f"{ds.name}: {n - (n > cap)} videos checked")
+    print("role  cause distr | videos  ped in sim (videos)  ped box (videos) | frames: in sim / box | brakes  ped box "
+          "in [o-2s, o-0.5s] | unseen: mean dist, ahead share, not in sim")
+    for key in sorted(st):
+        s = st[key]
+        v = max(s["videos"], 1)
+        un = max(s["unseen_n"], 1)
+        print(f"{key[0]:5s} {str(key[1]):5s} {str(key[2]):5s} | {int(s['videos']):5d}  {s['videos_ped_in_sim'] / v:.2f}"
+              f"                {s['videos_ped_box'] / v:.2f}            | {s['ped_in_sim'] / max(s['frames'], 1):.2f} / "
+              f"{s['ped_box'] / max(s['frames'], 1):.2f}          | {int(s['onsets']):5d}  "
+              f"{s['onsets_ped_seen'] / max(s['onsets'], 1):.2f}                  | "
+              f"{s['unseen_dist'] / un:5.1f} m, {s['unseen_ahead'] / un:.2f}, {int(s['unseen_no_ped_in_sim'])}")
+
+
+if __name__ == "__main__":
+    main()
