@@ -44,11 +44,13 @@ DEFAULTS = {
     "leads": (0, 0),            # scripted scene (2026-12-07): this many vehicles (uniform in [lo, hi]) ahead of the ego
     "cross": (0, 0),            # ... and this many on the other incoming arms (left / right / opposite)
     "cross_t": (-3.0, 10.0),    # s after the ego departs that a cross vehicle departs (it meets the ego near the junction)
+    "ped_scene": None,          # scripted pedestrian scene (2026-12-08): cross / side / turn / mix (one pedestrian)
 }
+PED_SCENES = ("cross", "side", "turn", "mix")
 LEAD_CLASSES = ("Car", "MedVeh", "LarVeh", "Bus")
 
 
-def set_scene(leads=None, cross=None, lead_only=False):
+def set_scene(leads=None, cross=None, lead_only=False, ped=None):
     """A scripted scene of the junction layout (2026-12-07, the curriculum with vehicles only): `leads` / `cross` as
     "n" or "lo-hi" (vehicles ahead of the ego on its first edge / on the other incoming arms); lead_only = leads 1.
     Any scripted vehicle switches the random traffic and the pedestrians off."""
@@ -56,14 +58,57 @@ def set_scene(leads=None, cross=None, lead_only=False):
     DEFAULTS["leads"] = (1, 1) if lead_only else rng_(leads)
     DEFAULTS["cross"] = rng_(cross)
     DEFAULTS["lead_only"] = bool(lead_only)
-    if max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0:
+    if ped and ped not in PED_SCENES:
+        raise ValueError(f"--ped_scene {ped!r}: one of {PED_SCENES}")
+    DEFAULTS["ped_scene"] = ped or None
+    if max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0 or DEFAULTS["ped_scene"]:
         DEFAULTS["vehicle_rate"] = DEFAULTS["person_rate"] = 0.0
         return True
     return False
 
 
 def scripted(p):
-    return max(p.get("leads") or (0, 0)) > 0 or max(p.get("cross") or (0, 0)) > 0
+    return max(p.get("leads") or (0, 0)) > 0 or max(p.get("cross") or (0, 0)) > 0 or bool(p.get("ped_scene"))
+
+
+def turn_deg(spec, route):
+    """The route's turn at the junction (deg, + left, - right) from the arm angles."""
+    arms = (spec or scenario.DEFAULT_SPEC)["arms"]
+    a, b = route[0][:-2], route[1][2:]
+    heading_in = arms[a]["angle"] + 180.0           # driving from arm a towards the centre
+    return ((arms[b]["angle"] - heading_in + 180.0) % 360.0) - 180.0
+
+
+def ped_item(rng, p, spec, ego_route, kind):
+    """One scripted pedestrian (id "ped") for the ego's route: cross = over the crossing of the ego's approach or exit
+    arm; side = along a sidewalk of the ego's approach / exit arm (never crossing); turn = over the crossing of the
+    exit arm (the ego turns there). Timed to meet the ego near the junction: (depart time, xml)."""
+    arms = (spec or scenario.DEFAULT_SPEC)["arms"]
+    a_in, a_out = ego_route[0][:-2], ego_route[1][2:]
+    sp = (spec or scenario.DEFAULT_SPEC).get("speed", scenario.SPEED)
+    t_arr = p["warmup"] + arms[a_in]["length"] / max(sp, 1.0)          # the ego near the stop line
+    elen = lambda arm: max(30.0, arms[arm]["length"] - 20.0)            # the edge (without the junction)
+    if kind in ("cross", "turn"):
+        arm = a_out if kind == "turn" or rng.random() < 0.5 else a_in
+        L = elen(arm)
+        if rng.random() < 0.5:          # from the incoming edge's sidewalk (its end at the junction) to the other side
+            frm, dpos, to, apos = f"{arm}2C", L - rng.uniform(2, 12), f"C2{arm}", rng.uniform(3, 15)
+        else:
+            frm, dpos, to, apos = f"C2{arm}", rng.uniform(2, 12), f"{arm}2C", L - rng.uniform(3, 15)
+        t0 = t_arr + rng.uniform(-10.0, 2.0)
+    else:                               # along one sidewalk of the ego's arms, never crossing
+        arm = rng.choice([a_in, a_out])
+        edge = rng.choice([f"{arm}2C", f"C2{arm}"])
+        L = elen(arm)
+        x0, x1 = sorted(rng.sample([rng.uniform(5, L - 5) for _ in range(6)], 2))
+        if x1 - x0 < 15:
+            x0, x1 = max(5.0, x1 - 25.0), min(L - 5, x0 + 25.0)
+        dpos, apos = (x0, x1) if rng.random() < 0.5 else (x1, x0)
+        frm = to = edge
+        t0 = t_arr + rng.uniform(-15.0, 5.0)
+    xml = (f'<person id="ped" depart="{t0:.1f}" departPos="{dpos:.1f}"><walk from="{frm}" to="{to}" '
+           f'arrivalPos="{apos:.1f}"/></person>')
+    return t0, xml
 OPPOSITE = {"N": "S", "S": "N", "E": "W", "W": "E"}
 
 
@@ -139,7 +184,17 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
                          f'departSpeed="max"><route edges="{a} {b}"/></vehicle>'))
         k += 1
 
-    ego_route = rng.choice(ego_routes(all_routes, p.get("ego_straight")))
+    ped_kind = p.get("ped_scene")
+    if ped_kind == "mix":
+        ped_kind = rng.choice(["cross", "cross", "side", "turn"])
+    if ped_kind in ("cross", "side"):       # the pedestrian on the ego's path: the ego drives straight
+        ego_route = rng.choice(ego_routes(all_routes, True))
+    elif ped_kind == "turn":                # the ego turns right (else left, at junctions without a right turn)
+        rights = [r for r in all_routes if turn_deg(spec, r) < -45]
+        lefts = [r for r in all_routes if turn_deg(spec, r) > 45]
+        ego_route = rng.choice(rights or lefts or all_routes)
+    else:
+        ego_route = rng.choice(ego_routes(all_routes, p.get("ego_straight")))
     types.append(_vtype("Car__ego", "Car", rng))
     lane = "best" if p.get("lead_only") or scripted(p) else "random"
     items.append((p["warmup"], f'<vehicle id="ego" type="Car__ego" depart="{p["warmup"]:.1f}" departLane="{lane}" '
@@ -170,6 +225,8 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         items.append((tc, f'<vehicle id="{vid}" type="{lc}__{vid}" depart="{tc:.1f}" departLane="best" '
                           f'departSpeed="max"><route edges="{route[0]} {route[1]}"/></vehicle>'))
 
+    if ped_kind:
+        items.append(ped_item(rng, p, spec, ego_route, ped_kind))
     edges = [e for r in all_routes for e in r]
     edges = sorted(set(edges))
     t, k = 0.0, 0

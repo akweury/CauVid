@@ -8,6 +8,12 @@
 #   sumo_cross1_l0     nothing ahead, 1 vehicle on another arm (left / right / opposite) --cross 1
 #   sumo_leadcross_l0  1-2 vehicles ahead and 1-3 on the other arms                     --leads 1-2 --cross 1-3
 #   sumo_veh_l0        normal traffic on every arm, no pedestrians, no bicycles / motorbikes  --person_rate 0
+#   pedestrian scenes (2026-12-08; one pedestrian, no vehicles; --ped_scene):
+#   sumo_pedx_l0       the ego straight, a pedestrian crosses its approach or exit arm, timed to meet it
+#   sumo_pedside_l0    the ego straight, a pedestrian walks along a sidewalk of its arms (never crosses: no cause)
+#   sumo_pedturn_l0    the ego turns right, a pedestrian crosses the exit arm (left turn at junctions without a right)
+#   sumo_pedmix_l0     any of the three per video
+#   SCENES="sumo_pedx_l0 sumo_pedside_l0 sumo_pedturn_l0 sumo_pedmix_l0" GPUS="0 1 2 3" bash scripts/scenes.sh
 #   GPUS="0 1 2 3 4" bash scripts/scenes.sh          (one screen per scene: sc_<name>; GPUs in the order above)
 #   SCENES="sumo_lead2_l0 sumo_lead3_l0" GPUS="2 3" bash scripts/scenes.sh       (a subset)
 #   all seven (the datasets exist: CPU only):
@@ -25,6 +31,10 @@ flags() {
     sumo_cross1_l0) echo "--cross 1" ;;
     sumo_leadcross_l0) echo "--leads 1-2 --cross 1-3" ;;
     sumo_veh_l0) echo "--person_rate 0 --class_shares Cyc=0,Mobike=0" ;;
+    sumo_pedx_l0) echo "--ped_scene cross" ;;
+    sumo_pedside_l0) echo "--ped_scene side" ;;
+    sumo_pedturn_l0) echo "--ped_scene turn" ;;
+    sumo_pedmix_l0) echo "--ped_scene mix" ;;
     *) echo "unknown scene $1" >&2; return 1 ;;
   esac
 }
