@@ -13,8 +13,8 @@ RHOS=(${RHOS:-100 90 75})
 GPUS=(${GPUS:-5 6 7})
 BRAKES=${BRAKES:-1500}
 mkdir -p logs
-one() {         # one <rho percent> <gpu>
-  local R=$1 G=$2 NAME=sumo_conf$1
+one() {         # one <rho percent> <gpu> <brake onsets>
+  local R=$1 G=$2 B=$3 NAME=sumo_conf$1        # (the screen's shell has none of this script's variables)
   local DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$NAME ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
   local L=logs/cb_$NAME
   log() { echo "[cb $NAME] $* ($(date '+%F %T'))"; }
@@ -22,7 +22,7 @@ one() {         # one <rho percent> <gpu>
     ./run_roadpp_docker.sh --gpu "$gpu" "$@" > "${L}_${step}.log" 2>&1 || { log "$step FAILED (${L}_${step}.log)"; return 1; }; }
   local RHO=$(awk "BEGIN{print $R/100}")
   if grep -qE '"stop": "(targets|--num)' "$DATA/meta/generation.json" 2>/dev/null; then log "gen: exists"; else
-    run gen none --sumo_gen -- --name $NAME --maps 40 --confound $RHO --targets "av:AV-Brake=$BRAKES" --num 8000 \
+    run gen none --sumo_gen -- --name $NAME --maps 40 --confound $RHO --targets "av:AV-Brake=$B" --num 8000 \
         --workers 8 || return 1; fi
   grep "confound split" "${L}_gen.log" 2>/dev/null | tail -1
   for E in $NAME ${NAME}_flip; do
@@ -58,6 +58,6 @@ one() {         # one <rho percent> <gpu>
 }
 for k in "${!RHOS[@]}"; do
   R=${RHOS[$k]}; G=${GPUS[$((k % ${#GPUS[@]}))]}
-  screen -dmS cb_$R bash -c "$(declare -f one); one $R $G 2>&1 | tee logs/conf_bench_$R.log; exec bash"
+  screen -dmS cb_$R bash -c "$(declare -f one); one $R $G $BRAKES 2>&1 | tee logs/conf_bench_$R.log; exec bash"
   echo "[conf_bench] rho $R on GPU $G (screen cb_$R, logs/conf_bench_$R.log)"
 done
