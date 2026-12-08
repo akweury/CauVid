@@ -2916,16 +2916,16 @@ def main():
                     res = invent_mofn(Ep.astype(np.int16), oid, En.astype(np.int16), w, args.pr_target_prec,
                                       args.pr_min_onsets, n_tr, args.pr_evidence)
                     if res is None:
-                        return None, 0
+                        return None, 0, 0.0
                     r = {"form": "A", "core": core, "ev": [ev[j] for j in res[0]], "theta": res[1]}
                 else:
                     res = invent_linear(Ep, oid, En, w, args.pr_target_prec, args.pr_min_onsets, n_tr, args.pr_evidence)
                     if res is None:
-                        return None, 0
+                        return None, 0, 0.0
                     r = {"form": "B", "core": core, "ev": [ev[j] for j in res[0]], "w": [float(x) for x in res[1]],
                          "theta": res[2]}
                 p_, on_ = stats(fires(r, "train"), "train")
-                return (r, int((on_ & residual).sum())) if p_ >= args.pr_target_prec else (None, 0)
+                return (r, int((on_ & residual).sum()), p_) if p_ >= args.pr_target_prec else (None, 0, 0.0)
 
             invented = {"A": [], "B": []}
             for ci, c in enumerate(big):
@@ -2937,18 +2937,21 @@ def main():
                     for _step in range(args.pr_rules_per_cluster):
                         if residual.sum() < args.pr_min_onsets:
                             break
-                        best, best_on = None, 0
+                        best, best_on, best_p = None, 0, 0.0
                         for j in c:
                             on_j = int((cov_b[j] & residual).sum())
-                            if prec_b[j] >= args.pr_target_prec and on_j > best_on:
-                                best, best_on = {**conj(base[j]), "carried": True}, on_j
+                            if prec_b[j] >= args.pr_target_prec and (on_j, prec_b[j]) > (best_on, best_p):
+                                best, best_on, best_p = {**conj(base[j]), "carried": True}, on_j, float(prec_b[j])
                         by_cov = sorted(pool, key=lambda l: -(lit_cov(l) & residual).sum())
                         cores = list(dict.fromkeys([l for l, _n in freq.most_common(args.pr_cores)] + by_cov[:3]))
                         for core in cores:
-                            r, on_r = try_core(core, pool, residual, form)
-                            if r is not None and (on_r > best_on or (on_r == best_on and best is not None
-                                                                      and best.get("carried"))):
-                                best, best_on = r, on_r
+                            r, on_r, p_r = try_core(core, pool, residual, form)
+                            # an invented rule replaces the best so far if it covers more onsets, or as many at a
+                            # precision as high (2026-12-09: on a tie it used to win against any carried rule - the
+                            # confounding benchmark lost its precise true rule to a less precise m-of-n with the
+                            # distractor as one of its options)
+                            if r is not None and (on_r > best_on or (on_r == best_on and p_r >= best_p)):
+                                best, best_on, best_p = r, on_r, float(p_r)
                         if best is None or best_on < args.pr_min_onsets:
                             break
                         best["cluster"] = ci
