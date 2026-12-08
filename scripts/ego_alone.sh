@@ -65,6 +65,8 @@ mkdir -p "$OUT"
       sed -n '/^## Timing corrector/,/^| cause/p' "$p" | grep -E "^\| (R |GBM)"
       sed -n '/^### Timing rules/,/^| cause/p' "$p" | grep -E "^\| R \+ timing rules"
       sed -n '/^### R + timing corrector vs GBM at fixed/,/^| cause/p' "$p" | grep -E "^\| (FA|[0-9])"
+      sed -n '/^#### Recall per brake cause at the fixed/,/^| cause | test onsets | R |/p' "$p" | grep -E "^\|" \
+          | grep -v "| R + timing | GBM |"
       sed -n '/^| cause | test onsets | R | R + timing | GBM/,/^$/p' "$p"
       echo; sed -n '/^### Form A rules/,/^### Form B/p' "$p" | sed '1,2d;$d' | head -14
     else
