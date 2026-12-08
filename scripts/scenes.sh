@@ -19,6 +19,10 @@
 #   sumo_{cyc,mob}cross_l0  on another arm, reaching the junction near the ego
 #   sumo_{cyc,mob}hook_l0   ahead going straight while the ego turns right (the right-hook conflict)
 #   sumo_{cyc,mob}mix_l0    any of the three per video
+#   *_p two-wheeler scenes (along / hook; cyc and mob): generated until R3 (the two-wheeler ahead brakes -> the ego
+#   brakes) has R3_N instances (default 300, at most BIKE_NUM = 20000 simulations): the *_l0 runs had 1-8 test
+#   brakes caused by the two-wheeler
+#   SCENES="sumo_cycalong_p sumo_cychook_p sumo_mobalong_p sumo_mobhook_p" GPUS="5 6 7" bash scripts/scenes.sh
 #   SCENES="sumo_cycalong_l0 sumo_cyccross_l0 sumo_cychook_l0 sumo_cycmix_l0 sumo_mobalong_l0 sumo_mobcross_l0 \
 #           sumo_mobhook_l0 sumo_mobmix_l0" GPUS="0 1 2 3 4 5 6 7" bash scripts/scenes.sh
 #   *_p (2026-12-08): the same scenes generated until R1 (a pedestrian starts crossing -> the ego brakes) has R1_N
@@ -47,6 +51,8 @@ flags() {
     sumo_pedturn_l0) echo "--ped_scene turn" ;;
     sumo_pedmix_l0) echo "--ped_scene mix" ;;
     sumo_cyc*_l0) k=${1#sumo_cyc}; echo "--bike_scene ${k%_l0} --bike_class Cyc" ;;
+    sumo_cyc*_p) k=${1#sumo_cyc}; echo "--bike_scene ${k%_p} --bike_class Cyc" ;;
+    sumo_mob*_p) k=${1#sumo_mob}; echo "--bike_scene ${k%_p} --bike_class Mobike" ;;
     sumo_mob*_l0) k=${1#sumo_mob}; echo "--bike_scene ${k%_l0} --bike_class Mobike" ;;
     sumo_pedx_p) echo "--ped_scene cross" ;;
     sumo_pedturn_p) echo "--ped_scene turn" ;;
@@ -60,7 +66,10 @@ for i in "${!SCENES[@]}"; do
   f=$(flags $n) || exit 1
   [ -f src/exp_roadpp/exp_config/$n.json ] || { echo "missing src/exp_roadpp/exp_config/$n.json"; exit 1; }
   ext=""
-  case $n in *_p) ext="TARGETS=R1=${R1_N:-500} NUM=${PED_NUM:-20000}" ;; esac
+  case $n in
+    sumo_ped*_p) ext="TARGETS=R1=${R1_N:-500} NUM=${PED_NUM:-20000}" ;;
+    sumo_cyc*_p|sumo_mob*_p) ext="TARGETS=R3=${R3_N:-300} NUM=${BIKE_NUM:-20000}" ;;
+  esac
   screen -dmS sc_$n bash -c "NAME=$n GPU=$g GEN_FLAGS='$f' HEADS=AV-Brake GEN_WORKERS=8 PRIM_WORKERS=8 $ext \
       bash scripts/ego_alone.sh 2>&1 | tee logs/scene_$n.log; exec bash"
   echo "[scenes] $n on GPU $g: $f (screen sc_$n, logs/scene_$n.log)"
