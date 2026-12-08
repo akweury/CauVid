@@ -62,18 +62,21 @@ def confound_probs(rho, role):
 
 
 def distractor_item(rng, p, spec, ego_route):
-    """The confounding pair's distractor: one pedestrian (id "ped") walking along a sidewalk of the ego's approach
-    arm within ~45 m of the junction while the ego approaches; it never crosses."""
-    arms = (spec or scenario.DEFAULT_SPEC)["arms"]
-    a_in = ego_route[0][:-2]
-    L = max(30.0, arms[a_in]["length"] - 20.0)
-    edge = rng.choice([f"{a_in}2C", f"C2{a_in}"])          # the ego's side or the opposite side of its road
-    near = (lambda x: L - x) if edge.endswith("2C") else (lambda x: x)      # position x m from the junction
-    x0, x1 = near(rng.uniform(5, 20)), near(rng.uniform(25, 45))
-    dpos, apos = (x0, x1) if rng.random() < 0.5 else (x1, x0)
-    t0 = p["warmup"] + rng.uniform(-5.0, 3.0)
-    return t0, (f'<person id="ped" depart="{t0:.1f}" departPos="{dpos:.1f}"><walk from="{edge}" to="{edge}" '
-                f'arrivalPos="{apos:.1f}"/></person>')
+    """The confounding pair's distractor: one pedestrian (id "ped") walking back and forth on a sidewalk 2-12 m from
+    the junction, ahead of the ego for its whole approach (v2, 2026-12-09: v1 placed it 5-45 m before the junction,
+    so at the brake it was mostly behind the ego - in view before 41% of the brakes). The two sidewalks that start at
+    the junction (exact positions): the far side of the ego's approach road (C2<in>) or the near side of its exit road
+    (C2<out>). It never crosses; present from 10 s before the ego departs to ~45 s after."""
+    a_in, a_out = ego_route[0][:-2], ego_route[1][2:]
+    edge = rng.choice([f"C2{a_in}", f"C2{a_out}"])
+    lo, hi = sorted((rng.uniform(2.0, 5.0), rng.uniform(9.0, 12.0)))
+    first, second = (lo, hi) if rng.random() < 0.5 else (hi, lo)
+    t0 = p["warmup"] - 10.0
+    stages = "".join(f'<walk from="{edge}" to="{edge}" arrivalPos="{second if k % 2 == 0 else first:.1f}"/>'
+                     for k in range(8))                     # ~8 x 7 s back and forth
+    return t0, f'<person id="ped" depart="{t0:.1f}" departPos="{first:.1f}">{stages}</person>'
+
+
 PED_SCENES = ("cross", "side", "turn", "mix")
 BIKE_SCENES = ("along", "cross", "hook", "mix")
 LEAD_CLASSES = ("Car", "MedVeh", "LarVeh", "Bus")

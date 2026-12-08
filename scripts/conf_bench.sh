@@ -8,13 +8,16 @@
 #   sumo_conf<rho>       test = C, D independent        sumo_conf<rho>_flip   test = P(D | C), P(D | not C) swapped
 # Then brake_causes and prim_rules AV-Brake (R + timing vs GBM, fixed budgets, per-cause recall) on both.
 #   RHOS="100 90 75" GPUS="5 6 7" bash scripts/conf_bench.sh       (one screen per rho: cb_<rho>)
-# Results: sumo_conf<rho>/sync/<time>_conf_bench/summary.md (./sync_results.sh -e sumo_conf<rho>)
+# Results: <prefix><rho>/sync/<time>_conf_bench/summary.md (default prefix sumo_conf2_; check the distractor's
+# visibility first: python3 scripts/conf_check.py /storage-01/ml-jsha/CauVid_Data/synthetic/sumo_conf2_100)
 RHOS=(${RHOS:-100 90 75})
 GPUS=(${GPUS:-5 6 7})
 BRAKES=${BRAKES:-1500}
+PREFIX=${PREFIX:-sumo_conf2_}     # v2 (2026-12-09): the distractor 2-12 m from the junction, ahead of the ego (v1:
+                                  # sumo_conf<rho>, mostly behind the ego at the brake)
 mkdir -p logs
-one() {         # one <rho percent> <gpu> <brake onsets>
-  local R=$1 G=$2 B=$3 NAME=sumo_conf$1        # (the screen's shell has none of this script's variables)
+one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix>
+  local R=$1 G=$2 B=$3 NAME=$4$1              # (the screen's shell has none of this script's variables)
   local DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$NAME ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
   local L=logs/cb_$NAME
   log() { echo "[cb $NAME] $* ($(date '+%F %T'))"; }
@@ -58,6 +61,6 @@ one() {         # one <rho percent> <gpu> <brake onsets>
 }
 for k in "${!RHOS[@]}"; do
   R=${RHOS[$k]}; G=${GPUS[$((k % ${#GPUS[@]}))]}
-  screen -dmS cb_$R bash -c "$(declare -f one); one $R $G $BRAKES 2>&1 | tee logs/conf_bench_$R.log; exec bash"
-  echo "[conf_bench] rho $R on GPU $G (screen cb_$R, logs/conf_bench_$R.log)"
+  screen -dmS cb_$PREFIX$R bash -c "$(declare -f one); one $R $G $BRAKES $PREFIX 2>&1 | tee logs/conf_bench_$PREFIX$R.log; exec bash"
+  echo "[conf_bench] $PREFIX$R on GPU $G (screen cb_$PREFIX$R, logs/conf_bench_$PREFIX$R.log)"
 done
