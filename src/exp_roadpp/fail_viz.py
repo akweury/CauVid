@@ -30,7 +30,8 @@ from pathlib import Path
 import numpy as np
 
 TARGET = ("approach, turning", "pedestrian ahead (no R1)", "approach, straight", "in junction, turning",
-          "red / amber light", "slower lead", "car following", "R3 lead brakes (injected)", "R1 pedestrian (injected)")
+          "red / amber light", "slower lead", "car following", "R3 lead brakes (injected)", "R1 pedestrian (injected)",
+          "open road", "in junction, straight", "after junction")
 KEYS_S = (3.0, 2.0, 1.0, 0.5, 0.0)
 LOOK = 30                                   # frames before the onset the perception predicate may fire
 
