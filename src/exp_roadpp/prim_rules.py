@@ -2095,7 +2095,7 @@ def main():
     parser.add_argument("--pr_child_family", type=int, default=0,
                         help="> 0: a beam parent's children hold at most this many atoms of one family (the name "
                              "without cut and window), so cut / window variants do not fill the --pr_children")
-    parser.add_argument("--pr_target_select", type=str, default="",
+    parser.add_argument("--pr_target_select", type=str, default="0.8:0.7,0.8:0.45,0.65:0.55,0.5:0.45",   # 2026-12-08
                         help="\"t:r,t:r,...\": compress (m-of-n / weighted target t, residual target r) once per pair and "
                              "keep the rule set with the most val onsets at val FA/min <= --pr_select_budget")
     parser.add_argument("--pr_select_budget", type=float, default=1.0)
@@ -2150,7 +2150,7 @@ def main():
                         help="background knowledge atoms bk: (traffic law: must yield / has priority / pedestrian "
                              "priority; navigation: the route, the distance / time to the junction), grounded by SUMO "
                              "truth; auto (default since 2026-12-06): on for SUMO datasets (meta/world + meta/maps.json)")
-    parser.add_argument("--pr_keep_event", type=str, default="False",
+    parser.add_argument("--pr_keep_event", type=str, default="auto",   # auto (2026-12-08): True for ego heads
                         help="keep rules by their val EVENT precision (alarm episodes, as the final evaluation) instead "
                              "of the frame precision: a rule for a situation fires on more frames than the 5 before an "
                              "onset")
@@ -2215,6 +2215,11 @@ def main():
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
     global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW
+    ego_head = agent_head(args.pr_head) is None
+    if args.pr_keep_event == "auto":    # the event keep test and the compression chosen on val: ego heads (one unit
+        args.pr_keep_event = "True" if ego_head else "False"      # per video; agent heads: per track)
+    if not ego_head and args.pr_target_select:
+        args.pr_target_select = ""
     MIN_LEAD = LEAD0 = max(args.pr_min_lead, 0)
     os.environ["PR_MIN_LEAD"] = str(LEAD0)               # the workers' target window (rows_of)
     NEG_AFTER = max(20, WINDOW + LEAD0)
