@@ -286,19 +286,15 @@ def video_pack(args_):
     T, agents, ego = pr.parse_video(data, pr._G["labels"])
     X = pr.base_atoms(T, agents, ego)
     cpath = Path(cache_dir) / f"{vid}.npy"
-    if cpath.exists():
-        Q = np.load(cpath)
-    else:
+    Q = pr._cache_get(cpath)            # atomic / tolerant (parallel runs share the cache)
+    if Q is None:
         wpath = Path(world_dir) / f"{vid}.json.gz"
         if wpath.exists():
             with gzip.open(wpath, "rt") as fh:
                 Q = world_quantities(json.load(fh), spec, ego_route(Path(world_dir).parent.parent, vid))
         else:
             Q = np.full((T, len(QUANT)), np.nan, dtype=np.float32)
-        try:
-            np.save(cpath, Q)
-        except OSError:
-            pass
+        pr._cache_put(cpath, Q)
     Qf = np.full((T, len(QUANT)), np.nan, dtype=np.float32)
     Qf[:min(T, len(Q))] = Q[:T]
     active = np.array([pr._G["head"] in ego[t] for t in range(T)])

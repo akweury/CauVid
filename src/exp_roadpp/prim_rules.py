@@ -477,14 +477,48 @@ def inv_cols(X, names_pos, preds):
     return np.stack(out, axis=1) if out else np.zeros((len(X), 0), bool)
 
 
+def _cache_put(path, obj):
+    """Writes a cache file atomically (2026-12-08: parallel runs on one dataset read half-written .npy files): a
+    temporary file next to it, then os.replace; errors (a read-only cache) are ignored."""
+    import pickle
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            if path.suffix == ".npy":
+                np.save(fh, obj)
+            else:
+                pickle.dump(obj, fh)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _cache_get(path):
+    """A cache file's content, or None if it is missing or unreadable (half written by an older run: recompute)."""
+    import pickle
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        if path.suffix == ".npy":
+            return np.load(path)
+        with open(path, "rb") as fh:
+            return pickle.load(fh)
+    except (OSError, ValueError, EOFError, pickle.UnpicklingError):
+        return None
+
+
 def world_q(vid, T):
     """(T, len(concept_loop.QUANT)) SUMO world quantities of the ego (cached per video; nan without a world file)."""
     from src.exp_roadpp import concept_loop
     tr = _G["truth"]
     cpath = Path(tr["cache_dir"]) / f"{vid}.npy"
-    if cpath.exists():
-        Q = np.load(cpath)
-    else:
+    Q = _cache_get(cpath)
+    if Q is None:
         wpath = Path(tr["world_dir"]) / f"{vid}.json.gz"
         if not wpath.exists():
             return np.full((T, len(concept_loop.QUANT)), np.nan, dtype=np.float32)
@@ -492,10 +526,7 @@ def world_q(vid, T):
         with gzip.open(wpath, "rt") as fh:
             Q = concept_loop.world_quantities(json.load(fh), concept_loop.map_spec(tr["dataset"], vid),
                                               concept_loop.ego_route(tr["dataset"], vid))
-        try:
-            np.save(cpath, Q)
-        except OSError:
-            pass
+        _cache_put(cpath, Q)
     out = np.full((T, Q.shape[1]), np.nan, dtype=np.float32)
     out[:min(T, len(Q))] = Q[:T]
     return out
@@ -727,21 +758,15 @@ def agent_bk(vid, T):
     from src.exp_roadpp import concept_loop
     tr = _G["truth"]
     cpath = Path(tr["cache_dir"]) / f"{vid}.abk.pkl"
-    if cpath.exists():
-        with open(cpath, "rb") as fh:
-            Q = pickle.load(fh)
-    else:
+    Q = _cache_get(cpath)
+    if Q is None:
         wpath = Path(tr["world_dir"]) / f"{vid}.json.gz"
         if not wpath.exists():
             return {}
         import gzip
         with gzip.open(wpath, "rt") as fh:
             Q = agent_world(json.load(fh), concept_loop.map_spec(tr["dataset"], vid))
-        try:
-            with open(cpath, "wb") as fh:
-                pickle.dump(Q, fh)
-        except OSError:
-            pass
+        _cache_put(cpath, Q)
     out = {}
     for k, v in Q.items():
         o = np.full((T, v.shape[1]), np.nan, dtype=np.float32)
@@ -873,11 +898,7 @@ def add_cascade(vid, T, agents, ego):
         finally:
             _G.update(saved)
             set_geo_cuts(geo_prev)
-        try:
-            with open(cpath, "wb") as fh:
-                pickle.dump(got, fh)
-        except OSError:
-            pass
+        _cache_put(cpath, got)
     for uid, f in got.items():
         if uid in agents:
             agents[uid]["lab"][lab] = f[:T] if len(f) >= T else np.r_[f, np.zeros(T - len(f), bool)]
