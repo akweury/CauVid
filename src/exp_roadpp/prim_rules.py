@@ -1674,19 +1674,34 @@ def tm_bool(X_, n_cols, n_rules):
                            X_[:, -1:] > 0.5], axis=1)
 
 
-def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS):
+def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=None):
     """R + timing corrector vs the GBM at fixed FA/min budgets (the paper protocol): per budget and system the
     threshold with the most val detections at val FA/min <= budget, then the test events at it; the GBM also with its
-    test-chosen threshold (an upper bound). Scores: lists of (score per frame, onsets, active)."""
+    test-chosen threshold (an upper bound). Scores: lists of (score per frame, onsets, active[, video]); with the
+    video and `cause` also the detected onsets per brake cause (2026-12-08) at each budget's threshold."""
     def acc_at(S, th):
         a = [0, 0, 0, 0, 0]
-        for sc, o_, ac_ in S:
+        for sc, o_, ac_, *_r in S:
             a = [x + y for x, y in zip(a, event_counts(sc >= th, o_, ac_, args.pr_episode_gap, args.pr_event_lead))]
         return a
 
     def ev(a):
         return {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
                 "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
+
+    def cz_at(S, th):           # {cause: [onsets, detected]}
+        out = defaultdict(lambda: [0, 0])
+        if cause is None:
+            return {}
+        for sc, o_, ac_, *r_ in S:
+            if not r_:
+                return {}
+            f_ = (sc >= th) & ~np.asarray(ac_, bool)
+            for o in o_:
+                c = cause((r_[0], o))
+                out[c][0] += 1
+                out[c][1] += int(f_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any())
+        return {c: tuple(v) for c, v in out.items()}
 
     def grid(S):
         v = np.concatenate([sc[sc >= 0] for sc, *_r in S]) if S else np.zeros(0)
@@ -1711,9 +1726,11 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS):
         b_ = pick(cv_t, B)
         if b_ is not None:
             row["timed"] = dict(ev(acc_at(test_s, b_[0])), theta=float(b_[0]))
+            row["timed_cause"] = cz_at(test_s, b_[0])
         b_ = pick(cv_g, B) if cv_g else None
         if b_ is not None:
             row["gbm_val"] = dict(ev(acc_at(gtest_s, b_[0])), theta=float(b_[0]))
+            row["gbm_cause"] = cz_at(gtest_s, b_[0])
         b_ = pick(cv_gt, B) if cv_gt else None
         if b_ is not None:
             row["gbm_test"] = dict(ev(acc_at(gtest_s, b_[0])), theta=float(b_[0]))
@@ -3469,7 +3486,7 @@ def main():
                             if armed.any():
                                 p_[armed] = tm.predict_proba(X_[armed])[:, 1]
                             g = armed & (p_ >= th)
-                            ttest.append((np.where(armed, p_, -1.0), onsets, active))
+                            ttest.append((np.where(armed, p_, -1.0), onsets, active, vid))
                             ec_ = event_counts(g, onsets, active, args.pr_episode_gap, args.pr_event_lead)
                             video_ev[vid]["T"] = list(ec_)
                             accT = [x + y for x, y in zip(accT, ec_)]
@@ -3556,7 +3573,7 @@ def main():
                     # fixed FA/min budgets (the paper protocol): thresholds of R + timing and of the GBM on val
                     tmr["budgets"] = timed_budgets(
                         [(np.where(a_, p_, -1.0), o_, ac_) for p_, a_, _u, o_, ac_ in vals], ttest,
-                        gval, [(g_[0], g_[1], g_[2]) for g_ in gbm_scores], args)
+                        gval, [(g_[0], g_[1], g_[2], g_[3]) for g_ in gbm_scores], args, cause=cause)
             if args.pr_tm_rules == "True":         # the same features as binary atoms, rules instead of the GBM
                 tmr["rules"] = timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause,
                                             rule_text)
@@ -3978,6 +3995,24 @@ def main():
                 md_b.append(f"| {row['budget']:g} | {f_(row.get('timed'))} | {f_(row.get('gbm_val'))} | "
                             f"{f_(row.get('gbm_test'))} |")
             md += md_b + [""]
+            czs = Counter()
+            for row in tmr["budgets"]:
+                for c, (n, _d) in (row.get("timed_cause") or {}).items():
+                    czs[c] = max(czs[c], n)
+            if czs:                     # recall per brake cause at each budget (the same val thresholds)
+                Bs = [row["budget"] for row in tmr["budgets"]]
+                md += ["#### Recall per brake cause at the fixed budgets (R + timing / GBM, thresholds on val)", "",
+                       "| cause | test onsets | " + " | ".join(f"budget {B:g}" for B in Bs) + " |",
+                       "|---|---|" + "---|" * len(Bs)]
+                for c, n in czs.most_common(10):
+                    cells = []
+                    for row in tmr["budgets"]:
+                        t_ = (row.get("timed_cause") or {}).get(c)
+                        g_ = (row.get("gbm_cause") or {}).get(c)
+                        cells.append((f"{t_[1] / max(t_[0], 1):.2f}" if t_ else "-") + " / "
+                                     + (f"{g_[1] / max(g_[0], 1):.2f}" if g_ else "-"))
+                    md.append(f"| {c} | {n} | " + " | ".join(cells) + " |")
+                md.append("")
             md += ["| cause | test onsets | R | R + timing | GBM |", "|---|---|---|---|---|"]
         TR_ = (tmr.get("rules") or {}).get("test")
         for c, (n, rr, tt) in sorted(T_["by_cause"].items(), key=lambda x: -x[1][0])[:10]:

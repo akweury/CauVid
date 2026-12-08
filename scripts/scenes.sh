@@ -14,6 +14,10 @@
 #   sumo_pedturn_l0    the ego turns right, a pedestrian crosses the exit arm (left turn at junctions without a right)
 #   sumo_pedmix_l0     any of the three per video
 #   SCENES="sumo_pedx_l0 sumo_pedside_l0 sumo_pedturn_l0 sumo_pedmix_l0" GPUS="0 1 2 3" bash scripts/scenes.sh
+#   *_p (2026-12-08): the same scenes generated until R1 (a pedestrian starts crossing -> the ego brakes) has R1_N
+#   instances (default 500; at most PED_NUM simulations, default 20000) - the *_l0 runs had only 14-58 test brakes
+#   caused by a pedestrian, most brakes were junction brakes
+#   SCENES="sumo_pedx_p sumo_pedturn_p sumo_pedmix_p" GPUS="0 1 2" bash scripts/scenes.sh
 #   GPUS="0 1 2 3 4" bash scripts/scenes.sh          (one screen per scene: sc_<name>; GPUs in the order above)
 #   SCENES="sumo_lead2_l0 sumo_lead3_l0" GPUS="2 3" bash scripts/scenes.sh       (a subset)
 #   all seven (the datasets exist: CPU only):
@@ -35,6 +39,9 @@ flags() {
     sumo_pedside_l0) echo "--ped_scene side" ;;
     sumo_pedturn_l0) echo "--ped_scene turn" ;;
     sumo_pedmix_l0) echo "--ped_scene mix" ;;
+    sumo_pedx_p) echo "--ped_scene cross" ;;
+    sumo_pedturn_p) echo "--ped_scene turn" ;;
+    sumo_pedmix_p) echo "--ped_scene mix" ;;
     *) echo "unknown scene $1" >&2; return 1 ;;
   esac
 }
@@ -43,7 +50,9 @@ for i in "${!SCENES[@]}"; do
   n=${SCENES[$i]}; g=${GPUS[$((i % ${#GPUS[@]}))]}
   f=$(flags $n) || exit 1
   [ -f src/exp_roadpp/exp_config/$n.json ] || { echo "missing src/exp_roadpp/exp_config/$n.json"; exit 1; }
-  screen -dmS sc_$n bash -c "NAME=$n GPU=$g GEN_FLAGS='$f' HEADS=AV-Brake GEN_WORKERS=8 PRIM_WORKERS=8 \
+  ext=""
+  case $n in *_p) ext="TARGETS=R1=${R1_N:-500} NUM=${PED_NUM:-20000}" ;; esac
+  screen -dmS sc_$n bash -c "NAME=$n GPU=$g GEN_FLAGS='$f' HEADS=AV-Brake GEN_WORKERS=8 PRIM_WORKERS=8 $ext \
       bash scripts/ego_alone.sh 2>&1 | tee logs/scene_$n.log; exec bash"
   echo "[scenes] $n on GPU $g: $f (screen sc_$n, logs/scene_$n.log)"
 done

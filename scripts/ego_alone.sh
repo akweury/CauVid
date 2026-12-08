@@ -16,6 +16,8 @@ GEN_FLAGS=${GEN_FLAGS:-"--vehicle_rate 0 --person_rate 0"}   # the lead scene: N
 GEN_WORKERS=${GEN_WORKERS:-16}      # several scenes at once (scripts/scenes.sh): fewer workers each
 PRIM_WORKERS=${PRIM_WORKERS:-12}
 HEADS=${HEADS:-"AV-Brake AV-Stop"}
+TARGETS=${TARGETS:-"av:AV-Brake=$BRAKES"}   # sumo_gen stops when every target is reached (pedestrian scenes: R1=500)
+NUM=${NUM:-6000}                            # ... or after this many simulations
 L=logs/ea_$NAME                     # per scene: parallel scenes do not share log files
 DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$NAME
 ROOT=/storage-01/ml-jsha/CauVid_output/roadpp/$NAME
@@ -30,8 +32,8 @@ run() {     # run <step> <gpu> <docker args...>
 # the exp config src/exp_roadpp/exp_config/sumo_ego_l0.json: sumo_ped_l2's settings, dataset_name sumo_ego_l0
 [ -f src/exp_roadpp/exp_config/$NAME.json ] || { log "missing src/exp_roadpp/exp_config/$NAME.json"; exit 1; }
 grep -qE '"stop": "(targets|--num)' "$DATA/meta/generation.json" 2>/dev/null && log "gen: finished earlier, skipped" || \
-  run gen none --sumo_gen -- --name $NAME --maps 40 $GEN_FLAGS --targets "av:AV-Brake=$BRAKES" \
-      --num 6000 --workers $GEN_WORKERS || exit 1
+  run gen none --sumo_gen -- --name $NAME --maps 40 $GEN_FLAGS --targets "$TARGETS" \
+      --num $NUM --workers $GEN_WORKERS || exit 1
 [ -e "$ROOT/step_dataset_output/atoms/split.json" ] && log "dataset: exists, skipped" || \
   run dataset "$GPU" -- $COMMON --dataset_only True || exit 1
 run brake_causes none --brake_causes -- --exp $NAME --machine dgx-jing
