@@ -105,6 +105,9 @@ LEAD0 = int(os.environ.get("PR_MIN_LEAD", 0))        # the target window [o - LE
 NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW + LEAD0), 2      # spawned workers see it too)
 LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
 BUDGETS = (0.25, 0.5, 1.0, 1.5)                       # false alarms per minute of the fixed-budget comparison
+MIN_HISTORY = int(os.environ.get("PR_MIN_HISTORY", 0))   # --pr_min_history (frames; the workers read the env): an
+                        # onset this early in a clip has no history to predict it from - not counted for any model
+                        # (the clip before it is masked like an active head); 2026-12-08, default the 2 s window
 MIN_LEAD = 0            # --pr_min_lead (frames): an alarm detects an onset only if it comes at least this early (the
                         # last MIN_LEAD frames before an onset are ignored: neither a detection nor a false alarm)
 MAX_EARLY = 0           # --pr_max_early (frames; 0: off): an alarm episode counts for an onset only if it began at most
@@ -1170,7 +1173,13 @@ def process_full(path):
     out = []
     for u in units:
         if u["uid"] is None:
-            out.append((vid, X, B, u["onsets"], u["active"]))
+            ons, act = u["onsets"], u["active"]
+            early = [o for o in ons if o < MIN_HISTORY]
+            if early:               # no history before them: neither a detection nor a miss nor a false alarm
+                act = np.array(act, bool).copy()
+                act[:max(early)] = True
+                ons = [o for o in ons if o >= MIN_HISTORY]
+            out.append((vid, X, B, ons, act))
             continue
         lo, hi = u["lo"], u["hi"]
         out.append((f"{u['key']}|{lo}", unit_atoms(vid, T, agents, X, u, Qa)[lo:hi], B[lo:hi],
@@ -2099,6 +2108,14 @@ def main():
                         help="\"t:r,t:r,...\": compress (m-of-n / weighted target t, residual target r) once per pair and "
                              "keep the rule set with the most val onsets at val FA/min <= --pr_select_budget")
     parser.add_argument("--pr_select_budget", type=float, default=1.0)
+    parser.add_argument("--pr_min_history", type=int, default=-1,
+                        help="onsets earlier than this many frames into a clip are not evaluated (for every model; "
+                             "-1: --pr_event_lead, the 2 s detection window; 0: all)")
+    parser.add_argument("--pr_complete", type=str, default="auto",
+                        help="coverage completion after the compression (auto: ego heads): kept rules added to R "
+                             "greedily by the val onsets R misses that they detect, each with marginal val event "
+                             "precision >= --pr_min_prec and >= --pr_min_val_onsets new onsets")
+    parser.add_argument("--pr_complete_max", type=int, default=20, help="rules the completion adds at most")
     parser.add_argument("--pr_trace", type=str, default="",
                         help="json {rules: [{name, rule: [atoms]}]}: where each rule drops out (search beam / "
                              "children, keep test, near-copy pruning); a section of the report")
@@ -2214,8 +2231,12 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW
+    global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW, MIN_HISTORY
     ego_head = agent_head(args.pr_head) is None
+    MIN_HISTORY = args.pr_event_lead if args.pr_min_history < 0 else args.pr_min_history
+    os.environ["PR_MIN_HISTORY"] = str(MIN_HISTORY)      # the workers (process_full)
+    if args.pr_complete == "auto":
+        args.pr_complete = "True" if ego_head else "False"
     if args.pr_keep_event == "auto":    # the event keep test and the compression chosen on val: ego heads (one unit
         args.pr_keep_event = "True" if ego_head else "False"      # per video; agent heads: per track)
     if not ego_head and args.pr_target_select:
@@ -3018,6 +3039,72 @@ def main():
             inv_rep["compression_select"] = {"budget": args.pr_select_budget, "tried": sel_log,
                                              "chosen": [S_["tp"], S_["rp"]]}
             print(f"[Prim] compression: chosen targets {S_['tp']} / {S_['rp']} (val onsets {sel_best[0]})", flush=True)
+        # 2d. coverage completion (2026-12-08, the user: the kept rules that hold before a missed onset but are not in R):
+        # kept rules added to R greedily by the val onsets R misses that they detect, while the increment is precise
+        # on val events (marginal event precision >= pr_min_prec, >= pr_min_val_onsets new onsets)
+        if args.pr_complete == "True" and sets.get("R") is not None and sets.get("p1"):
+            t_cp = time.time()
+            cand_ = [r for r in sets["p1"] if all(l[0] == "x" for l in [r["core"]] + list(r["ev"]))]
+            Ka = len(names)
+            Lc = max(1 + len(r["ev"]) for r in cand_) if cand_ else 1
+            CI = np.full((len(cand_), Lc), Ka, dtype=np.int64)
+            for i, r in enumerate(cand_):
+                ats = [r["core"][1]] + [l[1] for l in r["ev"]]
+                CI[i, :len(ats)] = ats
+            vids_ = []
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src], np.ones((len(Xf), 1), bool)], axis=1)
+                    uR = np.zeros(len(Xf), bool)
+                    for r in sets["R"]:
+                        uR |= fires(r, "val", Xf[:, :-1], Bf)
+                    C = Xf[:, CI[:, 0]].copy()
+                    for j in range(1, Lc):
+                        C &= Xf[:, CI[:, j]]
+                    C &= ~np.asarray(a_, bool)[:, None]
+                    for o in o_ if MIN_LEAD else ():
+                        C[max(0, o - MIN_LEAD):o] = False
+                    vids_.append([uR, C, list(o_), np.asarray(a_, bool)])
+            L_ = args.pr_event_lead
+
+            def ev_tot(get_f):
+                acc = [0, 0, 0, 0, 0]
+                for k_, (uR, C, o_, a_) in enumerate(vids_):
+                    acc = [x + y for x, y in zip(acc, event_counts(get_f(k_), o_, a_, args.pr_episode_gap, L_))]
+                return acc
+            added, tried = [], set()
+            base_acc = ev_tot(lambda k_: vids_[k_][0])
+            for _it in range(args.pr_complete_max):
+                new_det = np.zeros(len(cand_), np.int64)
+                for uR, C, o_, a_ in vids_:
+                    for o in o_:
+                        w_ = slice(max(0, o - L_), max(0, o - MIN_LEAD))
+                        if not uR[w_].any():
+                            new_det += C[w_].any(0)
+                order_ = [int(i) for i in np.argsort(-new_det, kind="stable") if new_det[i] >= args.pr_min_val_onsets
+                          and int(i) not in tried][:10]
+                pick = None
+                for i in order_:          # exact check of the increment on the val events
+                    tried.add(i)
+                    acc = ev_tot(lambda k_: vids_[k_][0] | vids_[k_][1][:, i])
+                    d_tp, d_fp, d_det = acc[0] - base_acc[0], acc[1] - base_acc[1], acc[2] - base_acc[2]
+                    if d_det >= args.pr_min_val_onsets and d_tp / max(d_tp + d_fp, 1) >= args.pr_min_prec:
+                        pick = (i, acc, d_det, d_fp)
+                        break
+                if pick is None:
+                    break
+                i, base_acc = pick[0], pick[1]
+                for v_ in vids_:
+                    v_[0] = v_[0] | v_[1][:, i]
+                r_ = {**cand_[i], "complete": True}
+                sets["R"].append(r_)
+                added.append({"rule": rule_text(r_), "new_val_onsets": int(pick[2]), "new_false": int(pick[3]),
+                              "val_precision": float(cand_[i].get("val_precision", 0.0))})
+            fa_ = base_acc[1] / max(base_acc[4] / FPS / 60, 1e-9)
+            inv_rep["complete"] = {"added": added, "val_det": int(base_acc[2]), "val_onsets": int(base_acc[3]),
+                                   "val_fa": float(fa_), "candidates": len(cand_)}
+            print(f"[Prim] completion: +{len(added)} kept rules -> R {len(sets['R'])}; val onsets "
+                  f"{base_acc[2]}/{base_acc[3]}, val FA/min {fa_:.2f}; {time.time() - t_cp:.0f} s", flush=True)
         # 2c. latent variables behind the weak cues of the onsets A misses (latent_cues; causal check)
         if args.pr_latent == "True":
             from src.exp_roadpp import latent_cues
@@ -3749,6 +3836,15 @@ def main():
                   f"Wilson lower bound over the val onsets >= {args.pr_min_lb}. ")
                + 
                f"Time {t_inv:.0f} s.", ""]
+        cp_ = inv_rep.get("complete")
+        if cp_ is not None:
+            md += [f"Coverage completion (--pr_complete): {len(cp_['added'])} of {cp_['candidates']} kept rules added to R "
+                   f"(val onsets R + added: {cp_['val_det']}/{cp_['val_onsets']}, val FA/min {cp_['val_fa']:.2f}). "
+                   f"Onsets in the first {MIN_HISTORY} frames of a clip are not evaluated (no history; every model).", ""]
+            if cp_["added"]:
+                md += ["| added rule | new val onsets | new false episodes | val precision |", "|---|---|---|---|"] + [
+                    f"| {a_['rule']} | {a_['new_val_onsets']} | {a_['new_false']} | {a_['val_precision']:.2f} |"
+                    for a_ in cp_["added"]] + [""]
         cs_ = inv_rep.get("compression_select")
         if cs_:
             md += [f"Compression targets chosen on val (--pr_target_select; the most val onsets at val FA/min <= "

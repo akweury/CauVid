@@ -10,12 +10,16 @@
 #   sumo_veh_l0        normal traffic on every arm, no pedestrians, no bicycles / motorbikes  --person_rate 0
 #   GPUS="0 1 2 3 4" bash scripts/scenes.sh          (one screen per scene: sc_<name>; GPUs in the order above)
 #   SCENES="sumo_lead2_l0 sumo_lead3_l0" GPUS="2 3" bash scripts/scenes.sh       (a subset)
+#   all seven (the datasets exist: CPU only):
+#   SCENES="sumo_ego_l0 sumo_lead_l0 sumo_lead2_l0 sumo_lead3_l0 sumo_cross1_l0 sumo_leadcross_l0 sumo_veh_l0" bash scripts/scenes.sh
 # Per scene: <scene>/sync/<time>_scene_all/summary.md (./sync_results.sh -e <scene>); logs/ea_<scene>_*.log
 mkdir -p logs
 GPUS=(${GPUS:-0 1 2 3 4})
 SCENES=(${SCENES:-sumo_lead2_l0 sumo_lead3_l0 sumo_cross1_l0 sumo_leadcross_l0 sumo_veh_l0})
 flags() {
   case $1 in
+    sumo_ego_l0) echo "--vehicle_rate 0 --person_rate 0" ;;
+    sumo_lead_l0) echo "--lead_only" ;;
     sumo_lead2_l0) echo "--leads 2" ;;
     sumo_lead3_l0) echo "--leads 3" ;;
     sumo_cross1_l0) echo "--cross 1" ;;
@@ -24,9 +28,9 @@ flags() {
     *) echo "unknown scene $1" >&2; return 1 ;;
   esac
 }
-[ ${#GPUS[@]} -ge ${#SCENES[@]} ] || { echo "need one GPU per scene: ${#SCENES[@]} scenes, GPUS=${GPUS[*]}"; exit 1; }
+# one GPU per scene for a new dataset (step 2); scenes whose dataset exists only use CPU, so GPUS may repeat (cycled)
 for i in "${!SCENES[@]}"; do
-  n=${SCENES[$i]}; g=${GPUS[$i]}
+  n=${SCENES[$i]}; g=${GPUS[$((i % ${#GPUS[@]}))]}
   f=$(flags $n) || exit 1
   [ -f src/exp_roadpp/exp_config/$n.json ] || { echo "missing src/exp_roadpp/exp_config/$n.json"; exit 1; }
   screen -dmS sc_$n bash -c "NAME=$n GPU=$g GEN_FLAGS='$f' HEADS=AV-Brake GEN_WORKERS=8 PRIM_WORKERS=8 \
