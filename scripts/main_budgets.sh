@@ -13,6 +13,8 @@
 #         pre-filter only: each must still reach event precision >= 0.7 on val) - with ev the R set lost coverage there
 #   ev3   ev + only the residual rules at train frame precision 0.45 (the m-of-n rules keep 0.8: ev2 lowered both and
 #         lost min-lead-0 recall)
+#   evs   ev + the compression targets chosen on val: (m-of-n, residual) = 0.8/0.7, 0.65/0.55 or 0.5/0.45, whichever R
+#         detects the most val onsets at val FA/min <= 1 (--pr_target_select; the choice is in the report)
 # on sumo_lead_l0 (ego + one vehicle) and sumo_ego_l0 (ego alone), AV-Brake, min lead 0 and 0.5 s.
 #   screen -dmS budgets bash -c "bash scripts/main_budgets.sh; exec bash"
 #   EXPS="sumo_lead_l0" VARIANTS="c150" bash scripts/main_budgets.sh        (a subset)
@@ -30,6 +32,7 @@ flags() {      # flags <variant> <min lead frames>
     ev) echo "--pr_children 150 --pr_keep_event True" ;;   # keep test on val EVENTS (episodes), as the evaluation
     ev2) echo "--pr_children 150 --pr_keep_event True --pr_target_prec 0.5 --pr_res_prec 0.45" ;;  # + invention
     ev3) echo "--pr_children 150 --pr_keep_event True --pr_res_prec 0.45" ;;   # ev2 with the m-of-n target kept
+    evs) echo "--pr_children 150 --pr_keep_event True --pr_target_select 0.8:0.7,0.65:0.55,0.5:0.45" ;;
   esac
 }
 prim() {        # prim <tag> <exp> [args]
@@ -60,6 +63,7 @@ mkdir -p "$OUT"
     grep -E "^\| R: A \+ residual rules" "$p" | awk -F'|' '{print "R: " $3 " rules"}'
     sed -n '/^### R + timing corrector vs GBM at fixed/,/^| cause/p' "$p" | grep -E "^\| (FA|[0-9])"
     sed -n '/^## Timing corrector/,/^| cause/p' "$p" | grep -E "^\| (R \+ timing corrector|GBM at the corrected)"
+    grep -E "^Compression targets chosen" "$p" | cut -c1-140
   done
 } > "$OUT/summary.md"
 cat "$OUT/summary.md"
