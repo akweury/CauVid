@@ -9,6 +9,8 @@
 #   VARIANTS="c150" bash scripts/main_budgets.sh       (the new default)
 #   ev    c150 + the keep test on val events (precision of alarm episodes, detected onsets) instead of frames
 #   EXPS="sumo_lead_l0" VARIANTS="ev" bash scripts/main_budgets.sh
+#   ev2   ev + the invented / residual rules (m-of-n, weighted) built at a train FRAME precision of 0.5 / 0.45 (a
+#         pre-filter only: each must still reach event precision >= 0.7 on val) - with ev the R set lost coverage there
 # on sumo_lead_l0 (ego + one vehicle) and sumo_ego_l0 (ego alone), AV-Brake, min lead 0 and 0.5 s.
 #   screen -dmS budgets bash -c "bash scripts/main_budgets.sh; exec bash"
 #   EXPS="sumo_lead_l0" VARIANTS="c150" bash scripts/main_budgets.sh        (a subset)
@@ -24,6 +26,7 @@ flags() {      # flags <variant> <min lead frames>
     c150) echo "--pr_children 150" ;;
     w05) echo "--pr_children 150 --pr_window 5" ;;     # the old target: only the 0.5 s right after the min lead
     ev) echo "--pr_children 150 --pr_keep_event True" ;;   # keep test on val EVENTS (episodes), as the evaluation
+    ev2) echo "--pr_children 150 --pr_keep_event True --pr_target_prec 0.5 --pr_res_prec 0.45" ;;  # + invention
   esac
 }
 prim() {        # prim <tag> <exp> [args]

@@ -2690,6 +2690,7 @@ def main():
             min_prec = args.pr_min_prec if min_prec is None else min_prec
             lits_ = [r["core"]] + list(r["ev"])
             if vev is not None and all(l[0] != "b" for l in lits_):      # event precision on every val frame
+                min_prec = max(min_prec, args.pr_min_prec)  # (frame targets are a pre-filter only: the bar on events)
                 tp_ = fp_ = det_ = 0
                 for Xv, ons_, act_ in vev["frames"]:
                     c_ = event_counts(fires(r, "val", Xv, np.zeros((len(Xv), 0), bool)), ons_, act_,
