@@ -47,13 +47,39 @@ DEFAULTS = {
     "ped_scene": None,          # scripted pedestrian scene (2026-12-08): cross / side / turn / mix (one pedestrian)
     "bike_scene": None,         # scripted two-wheeler scene (2026-12-08): along / cross / hook / mix (one vehicle)
     "bike_class": "Cyc",        # ... a bicycle (Cyc) or a motorbike (Mobike)
+    "confound": None,           # controlled confounding (2026-12-08): rho = P(distractor | cause) in the train videos
+    "confound_role": None,      # per video (params): train / ind / flip
 }
+# controlled confounding, pair 1: the cause C = the ego must stop at the junction (all-way stop, or the side road of a
+# priority junction; the ego drives straight, no other traffic); the distractor D = one pedestrian walking along a
+# sidewalk of the ego's approach arm near the junction, never crossing (no cause of any brake). P(D | C), P(D | not C):
+# train (rho, 1 - rho), ind (0.5, 0.5: C and D independent), flip (1 - rho, rho)
+CONF_ROLES = {"train": 0.8, "ind": 0.1, "flip": 0.1}
+
+
+def confound_probs(rho, role):
+    return {"train": (rho, 1.0 - rho), "ind": (0.5, 0.5), "flip": (1.0 - rho, rho)}[role]
+
+
+def distractor_item(rng, p, spec, ego_route):
+    """The confounding pair's distractor: one pedestrian (id "ped") walking along a sidewalk of the ego's approach
+    arm within ~45 m of the junction while the ego approaches; it never crosses."""
+    arms = (spec or scenario.DEFAULT_SPEC)["arms"]
+    a_in = ego_route[0][:-2]
+    L = max(30.0, arms[a_in]["length"] - 20.0)
+    edge = rng.choice([f"{a_in}2C", f"C2{a_in}"])          # the ego's side or the opposite side of its road
+    near = (lambda x: L - x) if edge.endswith("2C") else (lambda x: x)      # position x m from the junction
+    x0, x1 = near(rng.uniform(5, 20)), near(rng.uniform(25, 45))
+    dpos, apos = (x0, x1) if rng.random() < 0.5 else (x1, x0)
+    t0 = p["warmup"] + rng.uniform(-5.0, 3.0)
+    return t0, (f'<person id="ped" depart="{t0:.1f}" departPos="{dpos:.1f}"><walk from="{edge}" to="{edge}" '
+                f'arrivalPos="{apos:.1f}"/></person>')
 PED_SCENES = ("cross", "side", "turn", "mix")
 BIKE_SCENES = ("along", "cross", "hook", "mix")
 LEAD_CLASSES = ("Car", "MedVeh", "LarVeh", "Bus")
 
 
-def set_scene(leads=None, cross=None, lead_only=False, ped=None, bike=None, bike_class=None):
+def set_scene(leads=None, cross=None, lead_only=False, ped=None, bike=None, bike_class=None, confound=None):
     """A scripted scene of the junction layout (2026-12-07, the curriculum with vehicles only): `leads` / `cross` as
     "n" or "lo-hi" (vehicles ahead of the ego on its first edge / on the other incoming arms); lead_only = leads 1.
     Any scripted vehicle switches the random traffic and the pedestrians off."""
@@ -68,9 +94,14 @@ def set_scene(leads=None, cross=None, lead_only=False, ped=None, bike=None, bike
         raise ValueError(f"--bike_scene {bike!r}: one of {BIKE_SCENES}")
     if bike_class and bike_class not in ("Cyc", "Mobike"):
         raise ValueError(f"--bike_class {bike_class!r}: Cyc or Mobike")
+    DEFAULTS["confound"] = None if confound is None else float(confound)
+    if confound is not None:            # the confounding pair: all-way stop / priority junctions, four arms
+        scenario.CONTROLS = {"priority": 0.5, "allway_stop": 0.5}
+        scenario.P_THREE_ARMS = 0.0
     DEFAULTS["bike_scene"] = bike or None
     DEFAULTS["bike_class"] = bike_class or "Cyc"
-    if max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0 or DEFAULTS["ped_scene"] or DEFAULTS["bike_scene"]:
+    if (max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0 or DEFAULTS["ped_scene"] or DEFAULTS["bike_scene"]
+            or DEFAULTS["confound"] is not None):
         DEFAULTS["vehicle_rate"] = DEFAULTS["person_rate"] = 0.0
         return True
     return False
@@ -78,7 +109,7 @@ def set_scene(leads=None, cross=None, lead_only=False, ped=None, bike=None, bike
 
 def scripted(p):
     return (max(p.get("leads") or (0, 0)) > 0 or max(p.get("cross") or (0, 0)) > 0 or bool(p.get("ped_scene"))
-            or bool(p.get("bike_scene")))
+            or bool(p.get("bike_scene")) or p.get("confound") is not None)
 
 
 def bike_item(rng, p, all_routes, ego_route, kind):
@@ -226,6 +257,16 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         bike_kind = rng.choice(["along", "cross", "hook"])
     if ped_kind in ("cross", "side"):       # the pedestrian on the ego's path: the ego drives straight
         ego_route = rng.choice(ego_routes(all_routes, True))
+    elif p.get("confound") is not None:    # the confounding pair: straight; on a priority junction main / side 50:50
+        straight = ego_routes(all_routes, True)
+        sp_ = spec or scenario.DEFAULT_SPEC
+        if sp_.get("control") == "priority" and sp_.get("main"):
+            on_main = [r for r in straight if r[0][:-2] in sp_["main"]]
+            on_side = [r for r in straight if r[0][:-2] not in sp_["main"]]
+            pool_ = (on_main if rng.random() < 0.5 else on_side) or straight
+        else:
+            pool_ = straight
+        ego_route = rng.choice(pool_)
     elif ped_kind == "turn" or bike_kind == "hook":     # the ego turns right (else left, without a right turn)
         rights = [r for r in all_routes if turn_deg(spec, r) < -45]
         lefts = [r for r in all_routes if turn_deg(spec, r) > 45]
@@ -268,6 +309,17 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         vt_, it_ = bike_item(rng, p, all_routes, ego_route, bike_kind)
         types.append(vt_)
         items.append(it_)
+    conf = None
+    if p.get("confound") is not None:
+        sp_ = spec or scenario.DEFAULT_SPEC
+        cause = sp_.get("control") == "allway_stop" or (sp_.get("control") == "priority" and bool(sp_.get("main"))
+                                                         and ego_route[0][:-2] not in sp_["main"])
+        role = p.get("confound_role") or "train"
+        pc, pn = confound_probs(float(p["confound"]), role)
+        dist = rng.random() < (pc if cause else pn)
+        if dist:
+            items.append(distractor_item(rng, p, spec, ego_route))
+        conf = {"role": role, "cause": bool(cause), "distractor": bool(dist), "rho": float(p["confound"])}
     edges = [e for r in all_routes for e in r]
     edges = sorted(set(edges))
     t, k = 0.0, 0
@@ -283,7 +335,7 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     items.sort(key=lambda x: x[0])
     route_file.write_text("<routes>\n  " + "\n  ".join(types) + "\n  "
                           + "\n  ".join(x for _t, x in items) + "\n</routes>\n")
-    return {"ego_route": list(ego_route), "ego_depart": p["warmup"]}
+    return {"ego_route": list(ego_route), "ego_depart": p["warmup"], "confound": conf}
 
 
 def _vehicle_classes(rng):

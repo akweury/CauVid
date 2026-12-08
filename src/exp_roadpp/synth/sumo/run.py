@@ -93,6 +93,45 @@ def shift_env(seed, i):
     return env
 
 
+def conf_role(seed, i):
+    """The confounding benchmark's role of video i (traffic.CONF_ROLES): train (P(D | C) = rho) / ind / flip."""
+    r, acc = random.Random(seed * 15_485_863 + i * 37 + 11).random(), 0.0
+    for role, share in traffic.CONF_ROLES.items():
+        acc += share
+        if r < acc:
+            return role
+    return role
+
+
+def _conf_params(result):
+    """The route parameters a re-simulation needs to rebuild the source video (its confounding role)."""
+    c = (result or {}).get("confound")
+    return {"confound_role": c["role"]} if c else None
+
+
+def _write_conf_splits(out, seed):
+    """Controlled confounding: meta/conf_split_ind.json and meta/conf_split_flip.json with the same train / val (the
+    train-role videos, 85 / 15) and the test = the ind videos (C and D independent) / the flip videos (P(D | C) and
+    P(D | not C) swapped); the exps sumo_conf<rho> / sumo_conf<rho>_flip read them ("split_from")."""
+    roles, cd = {}, Counter()
+    for f in sorted((out / "meta" / "results").glob("sumo_*.json")):
+        r = json.loads(f.read_text())
+        if r.get("status") == "ok" and r.get("confound") and (out / "gt" / f"{r['vid']}_gt.json").exists():
+            roles[r["vid"]] = r["confound"]["role"]
+            cd[(r["confound"]["role"], r["confound"]["cause"], r["confound"]["distractor"])] += 1
+    tr = sorted(v for v, ro in roles.items() if ro == "train")
+    random.Random(seed * 3_571).shuffle(tr)
+    n_val = round(len(tr) * 0.15)
+    val, train = sorted(tr[:n_val]), sorted(tr[n_val:])
+    for name in ("ind", "flip"):
+        test = sorted(v for v, ro in roles.items() if ro == name)
+        (out / "meta" / f"conf_split_{name}.json").write_text(json.dumps(
+            {"splits": {"train": train, "val": val, "test": test}}, indent=1))
+    print(f"[SUMO] confound split: train {len(train)}, val {len(val)}, test ind "
+          f"{sum(ro == 'ind' for ro in roles.values())}, flip {sum(ro == 'flip' for ro in roles.values())}; "
+          "(role, cause, distractor): " + ", ".join(f"{k} {v}" for k, v in sorted(cd.items())))
+
+
 def _clip_firings(log, frames, num_frames, visible):
     """The triggers of the rule log inside the clip, with their frames (1-based) and visibility."""
     t0 = frames[0]["t"]
@@ -123,7 +162,8 @@ def _onsets(video, labels_json):
 
 
 def generate_one(job):
-    i, out, net_file, spec, map_id, labels_json, seed, clip_mode, clip_frames, env = job
+    i, out, net_file, spec, map_id, labels_json, seed, clip_mode, clip_frames, env = job[:10]
+    role = job[10] if len(job) > 10 else None
     vid = f"sumo_{i:05d}"
     gt_file = out / "gt" / f"{vid}_gt.json"
     result_file = out / "meta" / "results" / f"{vid}.json"
@@ -134,7 +174,8 @@ def generate_one(job):
     rng = random.Random(seed)
     route_file = out / "sumo" / f"{vid}.rou.xml"
     try:
-        info = traffic.write_routes(route_file, rng, spec=spec, clip_s=clip_frames * simulate.DT)
+        info = traffic.write_routes(route_file, rng, spec=spec, clip_s=clip_frames * simulate.DT,
+                                    params={"confound_role": role} if role else None)
     except RuntimeError as e:                               # grids: no ego route inside the grid
         return {"vid": vid, "status": "no_route", "error": str(e)}
     extra = ("R5",) if scenario.is_grid(spec) else ()
@@ -149,6 +190,8 @@ def generate_one(job):
             "clip": sim["clip"]}
     if env is not None:
         meta.update(env=env, lead_brakes=sim["lead_brakes"])
+    if info.get("confound"):
+        meta["confound"] = info["confound"]
     return _write_video(out, vid, frames, num_frames, sim["firings"], labels_json, meta)
 
 
@@ -416,7 +459,8 @@ def cf_one(job):
         for suffix, iv in (("_fx", None), ("_cf", {**CF_INTERVENTION, "vehicle": lead, "t_sim": fact[t0]["t"]})):
             rng = random.Random(result["seed"])
             route_file = out / "sumo" / f"{vid}{suffix}.rou.xml"
-            info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT)
+            info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT,
+                                        params=_conf_params(result))
             sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
                                     result["clip"]["mode"], simulate.CLIP_FRAMES, (), intervention=iv,
                                     force_window=window)
@@ -455,7 +499,8 @@ def cf_dataset(args, src, out):
             traffic.DEFAULTS[key] = gen_args[key]
     traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
     traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
-                      gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"))
+                      gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"),
+                      gen_args.get("confound"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     print(f"[SUMO] source settings: person_rate {traffic.DEFAULTS.get('person_rate')}, vehicle_rate "
@@ -551,7 +596,8 @@ def why_one(job):
             rng = random.Random(result["seed"])
             route_file = Path("/tmp") / f"why_{vid}_{random.random():.9f}.rou.xml"
             try:
-                info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT)
+                info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT,
+                                        params=_conf_params(result))
                 sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
                                         result["clip"]["mode"], simulate.CLIP_FRAMES, (), intervention=iv,
                                         force_window=window)
@@ -611,7 +657,8 @@ def why_dataset(args, src, out):
             traffic.DEFAULTS[key] = gen_args[key]
     traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
     traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
-                      gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"))
+                      gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"),
+                      gen_args.get("confound"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     vids = sorted(json.loads(Path(args.why_split_file).read_text())["splits"][args.why_split])[:args.why_max]
@@ -755,6 +802,12 @@ def main():
     parser.add_argument("--leads", type=str, default=None,
                         help="scripted scene (2026-12-07): vehicles ahead of the ego on its first edge, \"n\" or \"lo-hi\" "
                              "(ids lead, lead2, ...; no other traffic, no pedestrians)")
+    parser.add_argument("--confound", type=float, default=None,
+                        help="controlled confounding, pair 1 (2026-12-08): rho = P(distractor | cause) in the train "
+                             "videos (cause: the ego must stop - all-way stop or the side road of a priority junction, "
+                             "the ego straight, no traffic; distractor: one pedestrian walking along the sidewalk near "
+                             "the junction, never crossing); 10%% of the videos each with C, D independent (test ind) "
+                             "and swapped (test flip); meta/conf_split_{ind,flip}.json")
     parser.add_argument("--bike_scene", type=str, default=None,
                         help="scripted scene (2026-12-08): one two-wheeler (--bike_class), no other traffic: along "
                              "(ahead of the ego on its edge), cross (on another arm, meeting the ego near the "
@@ -833,7 +886,7 @@ def main():
             traffic.DEFAULTS[key] = getattr(args, key)          # before the pool forks: the workers inherit it
             print(f"[SUMO] {key} {traffic.DEFAULTS[key]}")
     if traffic.set_scene(args.leads, args.cross, args.lead_only, args.ped_scene, args.bike_scene,
-                         args.bike_class):     # before the pool forks
+                         args.bike_class, args.confound):     # before the pool forks (and before the maps)
         print(f"[SUMO] scripted scene, no other traffic: {traffic.DEFAULTS['leads']} vehicles ahead of the ego, "
               f"{traffic.DEFAULTS['cross']} on the other arms, pedestrian scene {traffic.DEFAULTS['ped_scene']}, "
               f"two-wheeler scene {traffic.DEFAULTS['bike_scene']} ({traffic.DEFAULTS['bike_class']})")
@@ -857,11 +910,12 @@ def main():
     def job(i, mode):
         seed = args.seed * 1_000_003 + i
         env = shift_env(args.seed, i) if args.shift else None
+        role = conf_role(args.seed, i) if args.confound is not None else None
         if args.maps:
             m = f"map_{i % args.maps:03d}"
             return (i, out, out / "sumo" / maps[m]["net"], maps[m]["spec"], m, labels_json, seed, mode, clip_frames,
-                    env)
-        return (i, out, net_file, None, None, labels_json, seed, mode, clip_frames, env)
+                    env, role)
+        return (i, out, net_file, None, None, labels_json, seed, mode, clip_frames, env, role)
 
     gen_file = out / "meta" / "generation.json"
     earlier = _earlier_results(out)
@@ -916,6 +970,8 @@ def main():
         _write_video_split(out, [r["vid"] for r in results if r["status"] == "ok"], args.seed)
     if args.shift:
         _write_shift_splits(out, {f"sumo_{k:05d}": shift_env(args.seed, k) for k in range(i)}, args.seed)
+    if args.confound is not None:
+        _write_conf_splits(out, args.seed)
     print(json.dumps(report, indent=1, default=list))
     print(f"[SUMO] done: {gen_file}")
     check_rules.print_report(check_rules.check(out))
