@@ -45,12 +45,15 @@ DEFAULTS = {
     "cross": (0, 0),            # ... and this many on the other incoming arms (left / right / opposite)
     "cross_t": (-3.0, 10.0),    # s after the ego departs that a cross vehicle departs (it meets the ego near the junction)
     "ped_scene": None,          # scripted pedestrian scene (2026-12-08): cross / side / turn / mix (one pedestrian)
+    "bike_scene": None,         # scripted two-wheeler scene (2026-12-08): along / cross / hook / mix (one vehicle)
+    "bike_class": "Cyc",        # ... a bicycle (Cyc) or a motorbike (Mobike)
 }
 PED_SCENES = ("cross", "side", "turn", "mix")
+BIKE_SCENES = ("along", "cross", "hook", "mix")
 LEAD_CLASSES = ("Car", "MedVeh", "LarVeh", "Bus")
 
 
-def set_scene(leads=None, cross=None, lead_only=False, ped=None):
+def set_scene(leads=None, cross=None, lead_only=False, ped=None, bike=None, bike_class=None):
     """A scripted scene of the junction layout (2026-12-07, the curriculum with vehicles only): `leads` / `cross` as
     "n" or "lo-hi" (vehicles ahead of the ego on its first edge / on the other incoming arms); lead_only = leads 1.
     Any scripted vehicle switches the random traffic and the pedestrians off."""
@@ -61,14 +64,45 @@ def set_scene(leads=None, cross=None, lead_only=False, ped=None):
     if ped and ped not in PED_SCENES:
         raise ValueError(f"--ped_scene {ped!r}: one of {PED_SCENES}")
     DEFAULTS["ped_scene"] = ped or None
-    if max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0 or DEFAULTS["ped_scene"]:
+    if bike and bike not in BIKE_SCENES:
+        raise ValueError(f"--bike_scene {bike!r}: one of {BIKE_SCENES}")
+    if bike_class and bike_class not in ("Cyc", "Mobike"):
+        raise ValueError(f"--bike_class {bike_class!r}: Cyc or Mobike")
+    DEFAULTS["bike_scene"] = bike or None
+    DEFAULTS["bike_class"] = bike_class or "Cyc"
+    if max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0 or DEFAULTS["ped_scene"] or DEFAULTS["bike_scene"]:
         DEFAULTS["vehicle_rate"] = DEFAULTS["person_rate"] = 0.0
         return True
     return False
 
 
 def scripted(p):
-    return max(p.get("leads") or (0, 0)) > 0 or max(p.get("cross") or (0, 0)) > 0 or bool(p.get("ped_scene"))
+    return (max(p.get("leads") or (0, 0)) > 0 or max(p.get("cross") or (0, 0)) > 0 or bool(p.get("ped_scene"))
+            or bool(p.get("bike_scene")))
+
+
+def bike_item(rng, p, all_routes, ego_route, kind):
+    """One scripted two-wheeler (id "bike", class p["bike_class"]): along = ahead of the ego on its first edge (half
+    on the ego's route); cross = on another incoming arm, reaching the junction near the ego; hook = ahead of the ego
+    on its first edge going straight while the ego turns right (the right-hook conflict). -> (vType xml, item)."""
+    cls = p.get("bike_class") or "Cyc"
+    a_in = ego_route[0]
+    same = [r for r in all_routes if r[0] == a_in]
+    if kind == "cross":
+        others = [r for r in all_routes if r[0] != a_in]
+        route = rng.choice(others or all_routes)
+        t0 = p["warmup"] + rng.uniform(*p["cross_t"])
+    else:
+        if kind == "hook":
+            straight = [r for r in same if OPPOSITE.get(r[0][:-2]) == r[1][2:]]
+            route = rng.choice(straight or same)
+            t0 = p["warmup"] - rng.uniform(0.5, 3.0)
+        else:
+            route = ego_route if rng.random() < p["lead_same_route"] or not same else rng.choice(same)
+            t0 = p["warmup"] - rng.uniform(*p["lead_gap_s"])
+    vt = _vtype(f"{cls}__bike", cls, rng)
+    return vt, (t0, f'<vehicle id="bike" type="{cls}__bike" depart="{t0:.1f}" departLane="best" '
+                    f'departSpeed="max"><route edges="{route[0]} {route[1]}"/></vehicle>')
 
 
 def turn_deg(spec, route):
@@ -187,9 +221,12 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     ped_kind = p.get("ped_scene")
     if ped_kind == "mix":
         ped_kind = rng.choice(["cross", "cross", "side", "turn"])
+    bike_kind = p.get("bike_scene")
+    if bike_kind == "mix":
+        bike_kind = rng.choice(["along", "cross", "hook"])
     if ped_kind in ("cross", "side"):       # the pedestrian on the ego's path: the ego drives straight
         ego_route = rng.choice(ego_routes(all_routes, True))
-    elif ped_kind == "turn":                # the ego turns right (else left, at junctions without a right turn)
+    elif ped_kind == "turn" or bike_kind == "hook":     # the ego turns right (else left, without a right turn)
         rights = [r for r in all_routes if turn_deg(spec, r) < -45]
         lefts = [r for r in all_routes if turn_deg(spec, r) > 45]
         ego_route = rng.choice(rights or lefts or all_routes)
@@ -227,6 +264,10 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
 
     if ped_kind:
         items.append(ped_item(rng, p, spec, ego_route, ped_kind))
+    if bike_kind:
+        vt_, it_ = bike_item(rng, p, all_routes, ego_route, bike_kind)
+        types.append(vt_)
+        items.append(it_)
     edges = [e for r in all_routes for e in r]
     edges = sorted(set(edges))
     t, k = 0.0, 0

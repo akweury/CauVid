@@ -455,7 +455,7 @@ def cf_dataset(args, src, out):
             traffic.DEFAULTS[key] = gen_args[key]
     traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
     traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
-                      gen_args.get("ped_scene"))
+                      gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     print(f"[SUMO] source settings: person_rate {traffic.DEFAULTS.get('person_rate')}, vehicle_rate "
@@ -521,7 +521,7 @@ def why_candidates(fr):
         out.append({"kind": "junction_vehicle", "id": inj[0][1]})
     peds = sorted((d(p), pid) for pid, p in fr["ped"].items() if p["road"].startswith(":") and d(p) <= 50)
     out += [{"kind": "pedestrian", "id": pid} for _dist, pid in peds[:WHY_MAX_PEDS]]
-    for sid in sorted(v for v in fr["veh"] if v.startswith(("lead", "cross"))):   # the scripted vehicles
+    for sid in sorted(v for v in fr["veh"] if v.startswith(("lead", "cross", "bike"))):   # the scripted vehicles
         if all(c["id"] != sid for c in out):                             # (--lead_only / --leads / --cross),
             out.append({"kind": "other_vehicle", "id": sid})             # wherever they are: is one
     tl = fr.get("tl")                                                     # a cause or only a distractor?
@@ -611,7 +611,7 @@ def why_dataset(args, src, out):
             traffic.DEFAULTS[key] = gen_args[key]
     traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
     traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
-                      gen_args.get("ped_scene"))
+                      gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     vids = sorted(json.loads(Path(args.why_split_file).read_text())["splits"][args.why_split])[:args.why_max]
@@ -755,6 +755,11 @@ def main():
     parser.add_argument("--leads", type=str, default=None,
                         help="scripted scene (2026-12-07): vehicles ahead of the ego on its first edge, \"n\" or \"lo-hi\" "
                              "(ids lead, lead2, ...; no other traffic, no pedestrians)")
+    parser.add_argument("--bike_scene", type=str, default=None,
+                        help="scripted scene (2026-12-08): one two-wheeler (--bike_class), no other traffic: along "
+                             "(ahead of the ego on its edge), cross (on another arm, meeting the ego near the "
+                             "junction), hook (ahead going straight while the ego turns right), mix (any per video)")
+    parser.add_argument("--bike_class", type=str, default=None, help="Cyc (bicycle, default) or Mobike (motorbike)")
     parser.add_argument("--ped_scene", type=str, default=None,
                         help="scripted scene (2026-12-08): one pedestrian, no other traffic: cross (over the crossing "
                              "of the ego's approach or exit arm, the ego straight), side (along a sidewalk of the "
@@ -827,9 +832,11 @@ def main():
         if getattr(args, key) is not None:
             traffic.DEFAULTS[key] = getattr(args, key)          # before the pool forks: the workers inherit it
             print(f"[SUMO] {key} {traffic.DEFAULTS[key]}")
-    if traffic.set_scene(args.leads, args.cross, args.lead_only, args.ped_scene):    # before the pool forks
+    if traffic.set_scene(args.leads, args.cross, args.lead_only, args.ped_scene, args.bike_scene,
+                         args.bike_class):     # before the pool forks
         print(f"[SUMO] scripted scene, no other traffic: {traffic.DEFAULTS['leads']} vehicles ahead of the ego, "
-              f"{traffic.DEFAULTS['cross']} on the other arms, pedestrian scene {traffic.DEFAULTS['ped_scene']}")
+              f"{traffic.DEFAULTS['cross']} on the other arms, pedestrian scene {traffic.DEFAULTS['ped_scene']}, "
+              f"two-wheeler scene {traffic.DEFAULTS['bike_scene']} ({traffic.DEFAULTS['bike_class']})")
     if args.ego_straight:
         traffic.DEFAULTS["ego_straight"] = True                 # before the pool forks: the workers inherit it
         print("[SUMO] the ego only drives straight through the junction")

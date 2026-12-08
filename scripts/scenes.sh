@@ -14,6 +14,13 @@
 #   sumo_pedturn_l0    the ego turns right, a pedestrian crosses the exit arm (left turn at junctions without a right)
 #   sumo_pedmix_l0     any of the three per video
 #   SCENES="sumo_pedx_l0 sumo_pedside_l0 sumo_pedturn_l0 sumo_pedmix_l0" GPUS="0 1 2 3" bash scripts/scenes.sh
+#   two-wheeler scenes (2026-12-08; one bicycle (sumo_cyc*) or motorbike (sumo_mob*), no other traffic; --bike_scene):
+#   sumo_{cyc,mob}along_l0  ahead of the ego on its edge (half on its route)
+#   sumo_{cyc,mob}cross_l0  on another arm, reaching the junction near the ego
+#   sumo_{cyc,mob}hook_l0   ahead going straight while the ego turns right (the right-hook conflict)
+#   sumo_{cyc,mob}mix_l0    any of the three per video
+#   SCENES="sumo_cycalong_l0 sumo_cyccross_l0 sumo_cychook_l0 sumo_cycmix_l0 sumo_mobalong_l0 sumo_mobcross_l0 \
+#           sumo_mobhook_l0 sumo_mobmix_l0" GPUS="0 1 2 3 4 5 6 7" bash scripts/scenes.sh
 #   *_p (2026-12-08): the same scenes generated until R1 (a pedestrian starts crossing -> the ego brakes) has R1_N
 #   instances (default 500; at most PED_NUM simulations, default 20000) - the *_l0 runs had only 14-58 test brakes
 #   caused by a pedestrian, most brakes were junction brakes
@@ -39,6 +46,8 @@ flags() {
     sumo_pedside_l0) echo "--ped_scene side" ;;
     sumo_pedturn_l0) echo "--ped_scene turn" ;;
     sumo_pedmix_l0) echo "--ped_scene mix" ;;
+    sumo_cyc*_l0) k=${1#sumo_cyc}; echo "--bike_scene ${k%_l0} --bike_class Cyc" ;;
+    sumo_mob*_l0) k=${1#sumo_mob}; echo "--bike_scene ${k%_l0} --bike_class Mobike" ;;
     sumo_pedx_p) echo "--ped_scene cross" ;;
     sumo_pedturn_p) echo "--ped_scene turn" ;;
     sumo_pedmix_p) echo "--ped_scene mix" ;;
