@@ -1,0 +1,10 @@
+{"true": [
+  {"name": "H1 must yield & near [0-5)", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-5)"]},
+  {"name": "H1 must yield & near [0-20)", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-20)"]},
+  {"name": "H1 must yield & near [5-10)", "rule": ["bk:must_yield", "bk:t_junction<2.6@[5-10)"]}],
+ "shortcut": [
+  {"name": "H3 near & pedestrian in view", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]},
+  {"name": "S near & pedestrian headway", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]},
+  {"name": "S near & pedestrian lateral", "rule": ["bk:t_junction<2.6@[0-5)", "ped.largest:latm<14"]}],
+ "other": [
+  {"name": "H4 near only", "rule": ["bk:t_junction<2.6@[0-5)"]}]}

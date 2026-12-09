@@ -1,6 +1,9 @@
 # Paper notes: confounding + noisy perception → the learner picks "cause OR confounder"
 
-Status: **observational part done** (2026-12-09). The intervention part is being designed (section 5).
+Status (2026-12-09, late): **first clean positive result.** Interventions (atom-family bans from paired
+do(distractor) runs) plus a precision-first rule set give R = the true rule at rho 1, eps 0.1 (section 12). The
+observational part is done (sections 1-4). Next: the robustness sweep (section 14) and the elimination framework
+(section 13).
 Related: `notes_search_pruning.md`. That one is how the true rule survives the search; this one is what the
 learner does with it.
 
@@ -145,3 +148,174 @@ Run: `sumo_conf2_100/sync/20261209-175614_conf_noise_int10` (after the maps.json
   the arm with the distractor (up) and with more alarms in the arm without it (down). Drop the rule if
   |up - down| >= m. These are counts per arm, because the arms are not frame-aligned. The report gives up / down per
   hypothesis. The old precision test stays as `--pr_int_mode prec` (default).
+
+## 9. Paired contrast, first runs (rho 1, eps 0.1, k = 10 pairs), 2026-12-09
+
+Runs: `sumo_conf2_100/sync/20261209-184233_conf_noise_pair10` (`--pr_int_mode pair --pr_int_pairs 2`) and
+`.../20261209-184240_conf_noise_int95` (`--pr_int_mode prec --pr_int_prec 0.95`). Common flags: strict dominance,
+`--pr_target_select 0.9:0.8,0.9:0.7,0.95:0.8,0.8:0.7 --pr_select_budget 0.5 --pr_int sumo_conf2_100_do --pr_int_k 10`.
+
+The interventional data (20 videos, 18 onsets) separates cause from shortcut. Pairs with more alarms with / without
+the pedestrian: H1 0 / 0; H3 `near & ped.count>=1` 8 / 0; H4 near only 0 / 0.
+
+| run | flipped test @ FA budget 0.25: R / P / FA/min | final R |
+|---|---|---|
+| no interventions (sec. 8) | 0.91 / 0.82 / 0.53 | m-of-n with pedestrian options |
+| prec >= 0.95 | 0.91 / 0.82 / 0.54 | 55 of 336 kept rules dropped; R still has `near & 1 of {ped.any:h>0.02, t_junction<4.5}` |
+| **pair, >= 2 pairs** | **0.92 / 0.97 / 0.08** | 95 dropped; R = the carried true rule `dist_junction>={13,28} & must_yield & near` |
+| GBM | 0.92 / 0.79 / 0.66 | |
+
+- The precision test is the wrong test (as section 8 argued). The paired contrast is the right one.
+- Caveat: in the pair run, the true rule survived the compression partly by luck. The other compressed candidate still
+  had pedestrian atoms as m-of-n options, which the rule-level drop does not touch (section 10).
+
+## 10. Atom-family bans (`--pr_int_mode family`), 2026-12-09
+
+Idea: drop whole atom families, not single rules. Rule-level drops let pedestrian atoms back in as m-of-n options or
+residual evidence.
+
+Method:
+- For each atom, compare the frames it holds in the two arms of every pair, **using only pairs whose brakes are
+  unchanged**. In those pairs the distractor is no cause.
+- Two-sided sign test, p < `--pr_int_atom_p` 0.05, over the non-tied pairs (at least 3).
+- An atom is *not* banned if it also changes in pairs where the brakes changed (there the distractor is a cause).
+- Only agent atoms (`veh. ped. cyc. tl.`) are banned. A flagged ego / bk atom is a measurement the distractor
+  disturbs; it is reported only.
+- Scope `--pr_int_ban_scope`: `stem` (the flagged atom's family: name without cut / window), `atom`, or `group`
+  (every atom of the agent group, e.g. `ped.*`).
+- Banned atoms leave the kept rules, the compression, the residual pool and the timing corrector features.
+
+Results (rho 1, eps 0.1, k 10; flipped test @0.25, R / P / FA/min):
+
+| run | outcome |
+|---|---|
+| `20261209-202346_conf_noise_fam10` (stem) | 1498 atoms flagged, 69 `ped.*` families (2124 atoms) banned, 270 kept rules dropped. **0.93 / 0.80 / 0.61.** One pedestrian atom survived (`ped.centre:h>0.01@[20-40)`: the centre selector is rarely in view, too few non-tied pairs to test). |
+| `20261209-202358_conf_noise_fgrp10` | **invalid**: `$COMMON` was empty in that shell, so it ran without `--pr_int`. |
+| `20261209-203558_conf_noise_fgrp10` (group) | **No pedestrian atom left in R.** Still 0.93 / 0.80 / 0.61: the main rule became `near@[5-10) & 1 of {must_yield, dist_junction>=28}`, plus a weighted residual rule with `has_priority` (+2.47). |
+
+- Side finding: flagged but not banned were `ego:speed`, `bk:a_req_stop`, `ego:AV-Mov`. The pedestrian changes the
+  ego's speed (SUMO slows vehicles near a crossing with a pedestrian next to it), though not its brake onsets. So
+  the distractor is not fully inert in SUMO. Report this. If needed, place it farther from the crossing.
+- The shortcut is gone; the remaining false alarms come from the learner covering the ~10% of brakes the noise hides
+  with generic options (section 11).
+
+## 11. Patching the compression: what was tried and did not work (2026-12-09)
+
+All runs: rho 1, eps 0.1, k 10, family / group bans. Every patch closed one path; the false alarms came back through
+the next one. All the paths have the same root: several steps of the pipeline try to cover *more* onsets, and ~10% of
+the onsets cannot be explained under eps 0.1.
+
+| patch | flag | run | result |
+|---|---|---|---|
+| precision drop δ / coverage gain γ: an invented rule may not replace a more precise carried rule unless it covers γ = 10% more | `--pr_comp_prec_drop 0.05` | `..._fgrpc10` | **no effect.** The generic rule covers 1/0.9 - 1 ≈ 11% more, just above γ. A fixed ratio is no criterion. |
+| val recall × precision as the selection score | `--pr_select_metric rp` | `20261209-213514_conf_noise_rp10` | **no effect.** All four compression targets contain the same generic rule. |
+| marginal precision: the invented rule's rows beyond the carried rule must have train precision >= 0.7 | `--pr_comp_marginal True` (+ rp) | `20261209-213930_conf_noise_rpm10` | **main rule fixed** (`must_yield & near@[5-10)`, P 0.94-0.97). But a weighted residual rule (`has_priority` +1.57, `ego:speed>0.1` +1.75, ...) still fires on main roads: it learns the noise pattern "brake at a perceived main road". Total still 0.92 / 0.80 / 0.61. |
+
+Decision: stop patching the compression. Use the precision-first rule set (section 12).
+
+## 12. Precision-first rule set (`--pr_r_mode precise`): first clean positive result, 2026-12-09
+
+Idea (the user's): precision comes first.
+1. Take the kept rules with val **event** precision >= `--pr_hp_prec` 0.9 that detect onsets in >= `--pr_hp_videos` 3 val videos.
+2. Their union is the ceiling at this precision.
+3. Greedy cover: add the rule with the most new val onsets, only while the union stays >= 0.9; at most `--pr_hp_max` 12 rules.
+4. Merge rules that differ only in cuts / windows if the merged rule stays >= 0.9.
+5. The coverage completion uses the same bar.
+
+No compression and no residual rules: a rule that buys onsets with false alarms never qualifies.
+
+Run `sumo_conf2_100/sync/20261209-220009_conf_noise_hp10` (rho 1, eps 0.1, k 10, family / group bans, strict dominance):
+
+| | flipped test @0.25 (also @0.5, @1) | independent test |
+|---|---|---|
+| **R + T (precise + interventions)** | **0.917 / 0.951 / 0.13** | **0.908 / 0.944 / 0.13** |
+| GBM | 0.917 / 0.791 / 0.66 | 0.916 / 0.795 / 0.58 |
+| best compression patch (rpm10) | 0.917 / 0.802 / 0.61 | 0.916 / 0.805 / 0.54 |
+
+- 25 of 47 kept rules are eligible. Ceiling: val recall 0.910, precision 0.947, FA/min 0.12. This is the bound set by
+  the ~10% hidden stop signs.
+- R has 2 rules:
+  1. `must_yield & t_junction<2.6@[0-20)` (val P 0.95, 159 onsets): the true rule.
+  2. `ego:AV-Mov@[20-40) & a_req_stop>=2.9 & near@[0-5)` (val P 0.91, 10 onsets): a kinematic cue ("still driving, close, must brake hard"), not a shortcut.
+- Same recall as the GBM, precision 0.95 vs 0.79, 5x fewer false alarms; flipped ≈ independent, so the shortcut plays
+  no role. The result is mechanistic, not the luck of section 9.
+- Caveat: one setting, one seed. The merge branch was not triggered here (untested on real data).
+
+## 13. Elimination framework (discussion, 2026-12-09; to be built)
+
+The user's two points:
+- (a) Search many local optima. Do not depend on one search tree; keep many candidates and summarise them.
+- (b) The true rule may rank low even inside the top k; the top k may be all shortcuts or second-best rules. **The
+  core of the method is how to merge, filter and eliminate rules robustly so that the true rule survives.**
+
+Plan:
+1. **Diverse candidate pool**: global beam search plus *seeded* search (per uncovered onset, search short-to-long
+   among the atoms that hold before it, as in Progol / Aleph). Keep every candidate that passes a loose bar
+   (e.g. P >= 0.7 on >= 2 videos); no top-k cut.
+2. **Competing explanations**: group the rules that explain roughly the same onsets with different atoms
+   (e.g. must_yield & near vs ped & near).
+3. **Elimination, cheapest first:**
+   1. multi-video reliability (event precision on several videos);
+   2. **screening off** (observational): within a group, compare A & !B with B & !A; the cause screens off the
+      shortcut;
+   3. **paired interventions, only for the groups that step 2 cannot decide** (A and B always co-occur, e.g. rho 1).
+      This is where the small intervention budget goes;
+   4. simplicity: at equal coverage and precision, keep the more general rule.
+4. **Summary**: the precision-first rule set (section 12).
+
+Expected limit of step 3.2: under perception noise, screening off is fooled. In the videos with a missed stop sign,
+the pedestrian is present and the car brakes, so "pedestrian & no cause seen" looks causal (route B, section 6, is
+the same effect). The paper can show where observation suffices (rho < 1, small eps) and where interventions are
+needed.
+
+Search-side background (discussed): the beam ranks by the precision bound at every depth, but a short rule's value is
+its *potential*. Alternatives: seeded search (above), or ranking parents by an optimistic estimate of their best
+refinement (subgroup discovery, branch and bound). Strict dominance pruning (`notes_search_pruning.md`) already
+removes the crowding by narrow, perfectly precise shortcut children.
+
+## 14. Next runs (2026-12-09)
+
+Robustness of section 12. Common flags: strict dominance, `--pr_int sumo_conf2_100_do --pr_int_mode family
+--pr_int_ban_scope group --pr_r_mode precise --pr_hp_prec 0.9`.
+- eps 0.1 / 0.2 / 0.3 at rho 1, k 10 (tag `_hpsweep`). rho 0.9 needs its own do(distractor) dataset.
+- Intervention budget k = 1, 2, 5, seeds 0-2 (tags `_hpk<k>s<seed>`).
+- Lead scene with `hp90` (`scripts/main_budgets.sh`): does precision-first keep the recall in an ordinary scene?
+- Still missing: GBM given the same k interventional videos as training data (the fair baseline).
+
+## 15. Refined plan and the candidate-pool audit (discussion and code, 2026-12-09)
+
+The user's refinement of section 13:
+- Seeded per-onset search is probably not the key. The key is that **the pool contains the true rule**. Many rules
+  that merely co-occur with the positives rank ahead of it, so a top-k pool can miss it. We must measure how large
+  the pool must be (and how stable that is across subsets of the training data).
+- Competing explanations can have the same or similar recall and precision; statistically they cannot be told apart.
+  **Never choose among them by rank or top-k: keep them all when unsure.**
+- The first step of the elimination: find which rules can be eliminated **without** interventions, and which are
+  statistically indistinguishable from the true rule. Only the latter go to the intervention step.
+- Concept: the **Rashomon set** of a group of competing rules: the rules whose performance cannot be told apart from
+  the best one's (cf. Semenova, Rudin & Parr on Rashomon sets; to cite properly).
+- Teaching example: `example_horse_word.md` (horse image vs the word "horse": version A tie, version B the shortcut
+  looks better, interventions, three kinds of rules).
+
+Audit (`--pr_audit True --pr_audit_ref configs/hyp/audit_conf.json`; diagnosis only, changes nothing):
+1. Reference rules (true / shortcut / other) in the pool: candidate? kept? rank by val bound, val precision and
+   val onsets; rank by the bound inside each of `--pr_audit_folds` 3 train folds (videos shuffled). This tells how
+   large a top-k pool must be.
+2. Competing groups: the kept rules clustered by their train onsets (`cluster_rules`, overlap 0.6).
+3. Rashomon set per group: paired bootstrap over val videos (200 samples) of val recall × event precision. A member
+   is outside if it scores below the group's best in >= 95% of the samples (eliminable observationally).
+4. Screening off: each Rashomon member against the anchors (the group's best and the true rule): val events of
+   "A and not B" and "B and not A". Decided when both have >= 3 episodes; else "indistinguishable: needs an
+   intervention".
+5. The report gives the funnel (candidates → kept → groups → Rashomon → screened off → ambiguous) and where each
+   reference rule ends up.
+
+Smoke test (toy data): the true rule ranked 794 / 277 / 85 in the three train folds: the rank is unstable across
+subsets of the training data, which supports keeping a large pool.
+
+Planned runs: rho 1 and 0.9 × eps 0 / 0.1 / 0.2, without interventions, strict dominance.
+
+Expected:
+- At rho 1 the shortcut stays in the Rashomon set and is "indistinguishable".
+- At rho 0.9 with a small eps, screening off removes part of it.
+- With a larger eps, screening off is fooled (route B, section 6).

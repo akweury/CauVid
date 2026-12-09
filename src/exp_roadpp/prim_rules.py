@@ -2275,6 +2275,21 @@ def main():
                              "train precision is higher by more than this, unless it covers --pr_comp_cov_gain more "
                              "of the residual onsets (2026-12-09)")
     parser.add_argument("--pr_comp_cov_gain", type=float, default=0.1)
+    parser.add_argument("--pr_audit", type=str, default="False",
+                        help="candidate-pool audit (2026-12-09, diagnosis only): the reference rules in the pool (ranks "
+                             "per ordering and per train fold), competing groups, their Rashomon sets (paired bootstrap "
+                             "over val videos), screening off between members")
+    parser.add_argument("--pr_audit_ref", type=str, default="",
+                        help='json {"true": [{name, rule}], "shortcut": [...], "other": [...]}: the rules to locate '
+                             '(synthetic truth)')
+    parser.add_argument("--pr_audit_folds", type=int, default=3)
+    parser.add_argument("--pr_audit_overlap", type=float, default=0.6, help="cluster_rules min overlap of the groups")
+    parser.add_argument("--pr_audit_boot", type=int, default=200)
+    parser.add_argument("--pr_audit_alpha", type=float, default=0.05,
+                        help="a member is outside the Rashomon set if it scores below the group's best in >= 1 - "
+                             "alpha of the bootstrap samples")
+    parser.add_argument("--pr_audit_support", type=int, default=3,
+                        help="val episodes of 'A and not B' needed to judge it (screening off)")
     parser.add_argument("--pr_r_mode", type=str, default="compress", choices=["compress", "precise"],
                         help="how R is built: compress (m-of-n / weighted invention, the target chosen on val) or "
                              "precise (2026-12-09, the user: precision first - the kept rules with val event precision "
@@ -2931,6 +2946,155 @@ def main():
                  f"({len(fam_rep['stems'])} families), {fam_rep['rules_with_banned']} kept rules use them"
                  if fam_rep else "")
               + f"), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
+    # ---- candidate-pool audit (--pr_audit, 2026-12-09; direction 1, the user): diagnosis only, changes nothing.
+    # (1) is the true rule in the pool, and how large must a top-k pool be to hold it (per ordering, per train fold);
+    # (2) the kept rules grouped into competing explanations (the same train onsets); (3) per group the Rashomon set:
+    # the members a paired bootstrap over val videos cannot tell from the group's best (val recall x event precision);
+    # (4) screening off: per member vs the group's anchors, the val events of "A and not B" / "B and not A" - decided
+    # observationally if both have support, else "needs an intervention".
+    audit_rep = None
+    if args.pr_audit == "True":
+        def _audit():
+            t_a = time.time()
+            refs = []
+            if args.pr_audit_ref:
+                rp_ = Path(args.pr_audit_ref) if Path(args.pr_audit_ref).exists() else \
+                    Path(__file__).resolve().parents[2] / args.pr_audit_ref
+                for kind_, lst_ in json.loads(rp_.read_text()).items():
+                    if kind_ not in ("true", "shortcut", "other"):
+                        continue
+                    for h in lst_:
+                        miss_ = [a for a in h["rule"] if a not in pos_of]
+                        refs.append({"kind": kind_, "name": h["name"], "rule": " & ".join(h["rule"]), "missing": miss_,
+                                     "t": None if miss_ else tuple(sorted(pos_of[a] for a in h["rule"]))})
+            rix = {tuple(sorted(r)): i for i, r in enumerate(rules)}
+            kpos = {int(i): k for k, i in enumerate(kept)}
+            orders = {"val bound": np.argsort(-vlb, kind="stable"), "val precision": np.argsort(-vprec, kind="stable"),
+                      "val onsets": np.argsort(-von, kind="stable")}
+            rank_of = {nm: np.empty(len(rules), np.int64) for nm in orders}
+            for nm, o_ in orders.items():
+                rank_of[nm][o_] = np.arange(len(rules))
+            # train folds (by video): the rank of each reference rule among all candidates by the fold's bound
+            tr = data["train"]
+            vids_ = sorted({v for v, _t in tr["rows"]})
+            np.random.default_rng(1).shuffle(vids_)         # (ids may cycle through scene types: shuffle first)
+            fold_of = {v: k % args.pr_audit_folds for k, v in enumerate(vids_)}
+            fold_rows = np.array([fold_of[v] for v, _t in tr["rows"]])
+            fold_lb = []
+            for f_ in range(args.pr_audit_folds):
+                m_ = fold_rows == f_
+                bf = Bits(tr["X"][m_], [k for k, keep_ in zip(tr["keys"], m_) if keep_], w)
+                pc_, nc_, cv_ = bf.stats(R)
+                fold_lb.append((wilson(pc_, pc_ + w * nc_), pc_ / np.maximum(pc_ + w * nc_, 1e-9), cv_.sum(1)))
+            for r_ in refs:
+                if r_["t"] is None:
+                    continue
+                i = rix.get(r_["t"])
+                r_["candidate"] = i is not None
+                r_["kept"] = i is not None and int(i) in kpos
+                if i is not None:
+                    r_["val_precision"], r_["val_onsets"] = float(vprec[i]), int(von[i])
+                    r_["rank"] = {nm: int(rank_of[nm][i]) + 1 for nm in orders}
+                    r_["fold"] = [{"rank": int((lb_ > lb_[i]).sum()) + 1, "precision": float(p_[i]), "onsets": int(o_[i])}
+                                  for lb_, p_, o_ in fold_lb]
+            # competing explanations among the kept rules
+            Rk_ = R[kept]
+            _pc, _nc, covk = bits["train"].stats(Rk_)
+            groups = cluster_rules(covk, args.pr_audit_overlap) if len(kept) else []
+            # val events per kept rule and val video
+            if vev is not None and vev.get("frames"):
+                vfr = vev["frames"]
+            else:
+                vfr = []
+                with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                         initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names,
+                                                   (), extra, inv, names_prim, truth, bk, ac)) as ex_a:
+                    for _v, Xf, _Bf, o_, a_ in fmap(ex_a, process_full, paths["val"]):
+                        vfr.append((np.concatenate([Xf, ~Xf[:, neg_src]], axis=1), o_, a_))
+            nk, nv = len(kept), len(vfr)
+            E_ = np.zeros((nk, nv, 4), np.int64)          # tp episodes, fp episodes, detected, onsets
+            masks = []
+            for vi, (Xv, o_, a_) in enumerate(vfr):
+                mv = []
+                for k in range(nk):
+                    m_ = Xv[:, list(rules[kept[k]])].all(1)
+                    c_ = event_counts(m_, o_, a_, args.pr_episode_gap, args.pr_event_lead)
+                    E_[k, vi] = (c_[0], c_[1], c_[2], c_[3])
+                    mv.append(m_)
+                masks.append(mv)
+
+            def score(tot):              # recall x event precision of summed counts (..., 4)
+                rec = tot[..., 2] / np.maximum(tot[..., 3], 1)
+                prc = tot[..., 0] / np.maximum(tot[..., 0] + tot[..., 1], 1)
+                return rec * prc, rec, prc
+            rng_a = np.random.default_rng(0)
+            boot = rng_a.integers(0, max(nv, 1), size=(args.pr_audit_boot, nv)) if nv else np.zeros((0, 0), np.int64)
+            ref_k = {kpos[rix[r_["t"]]]: r_ for r_ in refs if r_.get("kept")}
+            grp_rep, n_rash, n_out, n_scr, n_amb = [], 0, 0, 0, 0
+            for gi, g in enumerate(groups):
+                tot = E_[g].sum(1)
+                sc, rec, prc = score(tot)
+                best = g[int(np.argmax(sc))]
+                bs = np.stack([score(E_[g][:, b_].sum(1))[0] for b_ in boot], 1) if len(boot) else np.zeros((len(g), 0))
+                jb = g.index(best)
+                worse = (bs < bs[jb][None, :]).mean(1) if bs.shape[1] else np.zeros(len(g))
+                rash = [g[j] for j in range(len(g)) if worse[j] < 1 - args.pr_audit_alpha]
+                out_ = [g[j] for j in range(len(g)) if g[j] not in rash]
+                anchors = [best] + [k for k in ref_k if k in g and ref_k[k]["kind"] == "true" and k != best]
+                decided, ambiguous = [], []
+                for k in rash:
+                    if k in anchors:
+                        continue
+                    res_ = []
+                    for a in anchors:
+                        ab, ba = np.zeros(4, np.int64), np.zeros(4, np.int64)
+                        for vi, (Xv, o_, a_) in enumerate(vfr):
+                            ab += event_counts(masks[vi][k] & ~masks[vi][a], o_, a_, args.pr_episode_gap,
+                                               args.pr_event_lead)[:4]
+                            ba += event_counts(masks[vi][a] & ~masks[vi][k], o_, a_, args.pr_episode_gap,
+                                               args.pr_event_lead)[:4]
+                        sup_ab, sup_ba = ab[0] + ab[1], ba[0] + ba[1]
+                        p_ab, p_ba = ab[0] / max(sup_ab, 1), ba[0] / max(sup_ba, 1)
+                        if sup_ab >= args.pr_audit_support and sup_ba >= args.pr_audit_support:
+                            verdict = ("member screened off" if p_ab < args.pr_min_prec <= p_ba else
+                                       "anchor screened off" if p_ba < args.pr_min_prec <= p_ab else "both hold")
+                        elif sup_ab >= args.pr_audit_support and p_ab < args.pr_min_prec:
+                            verdict = "member screened off"
+                        else:
+                            verdict = "indistinguishable"
+                        res_.append({"anchor": int(a), "ab": [int(x) for x in ab], "ba": [int(x) for x in ba],
+                                     "verdict": verdict})
+                    if any(r["verdict"] == "member screened off" for r in res_):
+                        decided.append((k, res_))
+                    elif all(r["verdict"] == "indistinguishable" for r in res_):
+                        ambiguous.append((k, res_))
+                    else:
+                        decided.append((k, res_))
+                n_rash += len(rash); n_out += len(out_)
+                n_scr += sum(any(r["verdict"] == "member screened off" for r in res_) for _k, res_ in decided)
+                n_amb += len(ambiguous)
+                txt = lambda k: text(rules[kept[k]])
+                grp_rep.append({
+                    "group": gi, "size": len(g), "best": txt(best), "best_score": [float(sc[jb]), float(rec[jb]), float(prc[jb])],
+                    "rashomon": len(rash), "out": len(out_), "ambiguous": len(ambiguous),
+                    "screened": sum(any(r["verdict"] == "member screened off" for r in res_) for _k, res_ in decided),
+                    "refs": [{"name": ref_k[k]["name"], "kind": ref_k[k]["kind"],
+                              "where": ("anchor" if k in anchors else "outside the Rashomon set" if k in out_ else
+                                        "ambiguous: needs an intervention" if any(k == a for a, _r in ambiguous) else
+                                        "screened off" if any(k == a and any(r["verdict"] == "member screened off" for r in rr)
+                                                              for a, rr in decided) else "decided, kept")}
+                             for k in g if k in ref_k],
+                    "ambiguous_rules": [txt(k) for k, _r in ambiguous[:8]],
+                    "out_rules": [txt(k) for k in out_[:5]]})
+            return {"refs": refs, "pool": {"candidates": len(rules), "kept": len(kept)}, "groups": grp_rep,
+                    "funnel": {"groups": len(groups), "rashomon": n_rash, "out": n_out, "screened": n_scr,
+                               "ambiguous": n_amb}, "folds": args.pr_audit_folds, "boot": args.pr_audit_boot,
+                    "time_s": time.time() - t_a}
+        audit_rep = _audit()
+        f_ = audit_rep["funnel"]
+        print(f"[Prim] audit: {audit_rep['pool']['candidates']} candidates, {audit_rep['pool']['kept']} kept, "
+              f"{f_['groups']} competing groups; Rashomon {f_['rashomon']} (out {f_['out']}), screened off "
+              f"{f_['screened']}, ambiguous {f_['ambiguous']}; {audit_rep['time_s']:.0f} s", flush=True)
     # test
     tb = bits["test"]
     Rk = R[kept]
@@ -4650,6 +4814,41 @@ def main():
         md.append("")
     if inv_rep.get("latent"):
         md += inv_rep["latent"][0]
+    if audit_rep:
+        fa_ = audit_rep["funnel"]
+        md += ["## Candidate-pool audit (--pr_audit; diagnosis only)", "",
+               f"Pool: {audit_rep['pool']['candidates']} candidates, {audit_rep['pool']['kept']} kept rules in "
+               f"{fa_['groups']} competing groups (cluster_rules, overlap {args.pr_audit_overlap}). Rashomon sets (paired "
+               f"bootstrap over val videos, {audit_rep['boot']} samples, val recall x event precision): {fa_['rashomon']} "
+               f"members, {fa_['out']} outside (eliminable from the observational data). Screening off against the group's "
+               f"anchors (its best and the true rule): {fa_['screened']} members screened off, {fa_['ambiguous']} "
+               f"indistinguishable (need an intervention).", "",
+               "Reference rules: | name | kind | candidate | kept | val P (onsets) | rank by val bound / val precision / "
+               "val onsets | per train fold: rank (P, onsets) |", "|---|---|---|---|---|---|---|"]
+        for r_ in audit_rep["refs"]:
+            if r_.get("missing"):
+                md.append(f"| {r_['name']} | {r_['kind']} | missing {r_['missing']} | | | | |")
+                continue
+            rk_ = r_.get("rank") or {}
+            md.append(f"| {r_['name']} | {r_['kind']} | {'yes' if r_.get('candidate') else 'no'} | "
+                      f"{'yes' if r_.get('kept') else 'no'} | "
+                      + (f"{r_['val_precision']:.2f} ({r_['val_onsets']})" if r_.get("candidate") else "-") + " | "
+                      + (" / ".join(str(rk_.get(k, "-")) for k in ("val bound", "val precision", "val onsets"))
+                         if rk_ else "-") + " | "
+                      + ("; ".join(f"{x['rank']} ({x['precision']:.2f}, {x['onsets']})" for x in r_.get("fold", []))
+                         or "-") + " |")
+        md += ["", "| group | size | best (recall x precision = R x P) | Rashomon | outside | screened off | ambiguous | "
+               "reference rules in it |", "|---|---|---|---|---|---|---|---|"]
+        for gr in audit_rep["groups"][:15]:
+            b_ = gr["best_score"]
+            md.append(f"| {gr['group']} | {gr['size']} | `{gr['best']}` ({b_[0]:.2f} = {b_[1]:.2f} x {b_[2]:.2f}) | "
+                      f"{gr['rashomon']} | {gr['out']} | {gr['screened']} | {gr['ambiguous']} | "
+                      + ("; ".join(f"{x['name']} ({x['kind']}): {x['where']}" for x in gr["refs"]) or "-") + " |")
+        amb_ = [(gr["group"], r) for gr in audit_rep["groups"] for r in gr["ambiguous_rules"]]
+        if amb_:
+            md += ["", "Indistinguishable from the anchors (first ones per group):", ""] + [
+                f"- group {g}: `{r}`" for g, r in amb_[:20]]
+        md.append("")
     if int_rep:
         md += ["## Interventional selection (--pr_int)", "",
                f"{int_rep['pairs']} do(distractor) pairs of {int_rep['dataset']} ({int_rep['videos']} videos, "
@@ -4848,7 +5047,8 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep, "trace": tr_rows,
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep,
+                   "audit": audit_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
                    "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
