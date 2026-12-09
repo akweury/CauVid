@@ -64,6 +64,7 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):      #
     os.environ.setdefault(_v, "8")      # several runs at once on all cores oversubscribe (2026-12-05)
 import json
 import math
+import random
 import re
 import time
 import warnings
@@ -2240,6 +2241,13 @@ def main():
     parser.add_argument("--pr_exc_max", type=int, default=2, help="exceptions per default rule at most")
     parser.add_argument("--pr_exc_keep", type=float, default=0.7,
                         help="share of the default rule's train onsets its exceptions keep")
+    parser.add_argument("--pr_int", type=str, default="",
+                        help="a do(distractor) dataset (synth/sumo/run.py --do_from, e.g. sumo_conf2_100_do): the kept "
+                             "rules are scored on its pairs and those with event precision < --pr_int_prec dropped "
+                             "before the compression (interventional selection, 2026-12-09; never training data)")
+    parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
+    parser.add_argument("--pr_int_seed", type=int, default=-1, help=">= 0: the pairs shuffled with this seed first")
+    parser.add_argument("--pr_int_prec", type=float, default=0.7)
     parser.add_argument("--pr_envs", type=str, default="",
                         help="rule-level invariance (2026-12-07): comma list of further exps (e.g. sumo_ego_l0) whose "
                              "train / val videos join the search and the keep test as environments of their own; a "
@@ -2740,6 +2748,67 @@ def main():
               f"{sum(r.get('candidate', False) for r in tr_rows)} candidates", flush=True)
     print(f"[Prim] val: {int(ok.sum())} rules pass, {len(kept)} kept after near copies")
     text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
+    # ---- interventional selection (--pr_int, 2026-12-09; direction 1): the kept rules scored on k do(distractor)
+    # pairs (synth/sumo/run.py --do_from; the brakes come from the re-simulation). A rule whose event precision on
+    # them is below --pr_int_prec is contradicted by the interventions and dropped before the compression: the
+    # observational data cannot tell "cause" from "cause OR confounder", the interventions can. Selection only:
+    # the interventional videos are never training data.
+    int_rep = None
+    if args.pr_int:
+        ds_i = Path(config.synthetic_dataset_path(args.machine, args.pr_int))
+        order_i = json.loads((ds_i / "meta" / "do_split.json").read_text())["splits"]["int"]
+        pairs_i = list(dict.fromkeys(re.sub(r"__ped[01]$", "", v) for v in order_i))
+        if args.pr_int_seed >= 0:
+            random.Random(args.pr_int_seed).shuffle(pairs_i)
+        pairs_i = pairs_i[:args.pr_int_k or None]
+        paths_i = [str(ds_i / "gt" / f"{p_}__ped{a_}_gt.json") for p_ in pairs_i for a_ in (1, 0)
+                   if (ds_i / "gt" / f"{p_}__ped{a_}_gt.json").exists()]
+        if truth is not None and truth.get("world_dir"):       # the workers read each video's world from its dataset
+            tenv_ = json.loads(os.environ.get("PR_TRUTH_ENVS") or "{}")
+            tenv_.setdefault(str(dataset), {k: truth[k] for k in ("world_dir", "dataset", "cache_dir")})
+            cd_ = Path(truth["cache_dir"]).parent / f"int_{args.pr_int}"
+            cd_.mkdir(parents=True, exist_ok=True)
+            tenv_[str(ds_i)] = {"world_dir": str(ds_i / "meta" / "world"), "dataset": str(ds_i), "cache_dir": str(cd_)}
+            os.environ["PR_TRUTH_ENVS"] = json.dumps(tenv_)
+        Rk_ = [list(rules[i]) for i in kept]
+        hyps_i = []
+        if args.pr_hyp:
+            for h in expand_hyps(json.loads(Path(args.pr_hyp).read_text())["hypotheses"], names):
+                t_ = hyp_terms(h)
+                if all(a.lstrip("!") in pos_of for t in t_ for a in t):
+                    hyps_i.append((h["name"], hyp_text(t_), t_))
+        acc_r = np.zeros((len(Rk_), 5), np.int64)
+        acc_h = np.zeros((len(hyps_i), 5), np.int64)
+        n_on_i = 0
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
+                                           extra, inv, names_prim, truth, bk, ac)) as ex_i:
+            for _v, Xf, _Bf, o_, a_ in fmap(ex_i, process_full, paths_i):
+                Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                n_on_i += len(o_)
+                for j, r_ in enumerate(Rk_):
+                    acc_r[j] += event_counts(Xf[:, r_].all(1), o_, a_, args.pr_episode_gap, args.pr_event_lead)
+                for j, (_n, _t, t_) in enumerate(hyps_i):
+                    acc_h[j] += event_counts(hyp_mask(Xf, t_, pos_of), o_, a_, args.pr_episode_gap,
+                                             args.pr_event_lead)
+        ep_ = acc_r[:, 0] + acc_r[:, 1]
+        prec_i = np.where(ep_ > 0, acc_r[:, 0] / np.maximum(ep_, 1), np.nan)
+        bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
+        risk_min = max(int(acc_r[:, 4].max()) if len(acc_r) else 0, int(acc_h[:, 4].max()) if len(acc_h) else 0,
+                       1) / FPS / 60
+        int_rep = {"dataset": args.pr_int, "pairs": len(pairs_i), "videos": len(paths_i), "onsets": n_on_i,
+                   "prec": args.pr_int_prec, "seed": args.pr_int_seed, "kept_before": len(kept),
+                   "dropped": int(bad_i.sum()), "silent": int((ep_ == 0).sum()),
+                   "dropped_rules": sorted(({"rule": text(rules[kept[j]]), "int_true": int(acc_r[j, 0]),
+                                             "int_false": int(acc_r[j, 1]), "val_precision": float(vprec[kept[j]])}
+                                            for j in np.nonzero(bad_i)[0]), key=lambda d: -d["int_false"]),
+                   "hyp": [{"name": n_, "rule": t_, "event": (int(c[0]) / max(int(c[0] + c[1]), 1),
+                                                             int(c[2]) / max(int(c[3]), 1), int(c[1]) / risk_min)}
+                           for (n_, t_, _t), c in zip(hyps_i, acc_h)]}
+        kept = kept[~bad_i]
+        print(f"[Prim] interventions (--pr_int {args.pr_int}): {len(pairs_i)} pairs, {len(paths_i)} videos, {n_on_i} "
+              f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted (event precision < "
+              f"{args.pr_int_prec}), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
     # test
     tb = bits["test"]
     Rk = R[kept]
@@ -4284,6 +4353,21 @@ def main():
         md.append("")
     if inv_rep.get("latent"):
         md += inv_rep["latent"][0]
+    if int_rep:
+        md += ["## Interventional selection (--pr_int)", "",
+               f"{int_rep['pairs']} do(distractor) pairs of {int_rep['dataset']} ({int_rep['videos']} videos, "
+               f"{int_rep['onsets']} onsets; seed {int_rep['seed']}): {int_rep['dropped']} of {int_rep['kept_before']} "
+               f"kept rules have event precision < {int_rep['prec']:g} on them and are dropped before the compression; "
+               f"{int_rep['silent']} never fire on them (kept).", ""]
+        if int_rep["hyp"]:
+            md += ["| hypothesis | rule | interventional event P / R / FA/min |", "|---|---|---|"] + [
+                f"| {h['name']} | `{h['rule']}` | {h['event'][0]:.2f} / {h['event'][1]:.2f} / {h['event'][2]:.2f} |"
+                for h in int_rep["hyp"]] + [""]
+        if int_rep["dropped_rules"]:
+            md += ["Dropped (most false episodes first, up to 25):", "",
+                   "| rule | true / false episodes on the interventions | val precision |", "|---|---|---|"] + [
+                f"| `{d['rule']}` | {d['int_true']} / {d['int_false']} | {d['val_precision']:.2f} |"
+                for d in int_rep["dropped_rules"][:25]] + [""]
     if hyp_rep:
         cz_ = [c for c, (n, _k) in sorted(by_cause.items(), key=lambda x: -x[1][0])][:7]
         md += ["## Hypothesis rules (diagnosis only: hand-written, may use SUMO truth wq:; not part of the model)", "",
@@ -4446,7 +4530,7 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "trace": tr_rows,
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
                    "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
