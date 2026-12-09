@@ -34,7 +34,8 @@ flags() {      # flags <variant> <min lead frames>
     ev3) echo "--pr_children 150 --pr_keep_event True --pr_res_prec 0.45" ;;   # ev2 with the m-of-n target kept
     dom) echo "--pr_child_dominate 0.95" ;;   # relaxed: dominated by onsets / bound, before the 150 are chosen (2026-12-09)
     domS) echo "--pr_child_dominate 1 --pr_child_dom_mode strict" ;;   # strictly dominated children only (TP / FP row sets)
-    cc50) echo "--pr_child_cover 50" ;;   # 50 of the 150 children by coverage at a bound >= 0.6 (2026-12-09)
+    cc50) echo "--pr_child_cover 50" ;;
+    hp90) echo "--pr_r_mode precise --pr_hp_prec 0.9" ;;    # precision-first R (2026-12-09, the user)   # 50 of the 150 children by coverage at a bound >= 0.6 (2026-12-09)
     evs) echo "--pr_children 150 --pr_keep_event True --pr_target_select 0.8:0.7,0.65:0.55,0.5:0.45" ;;
   esac
 }

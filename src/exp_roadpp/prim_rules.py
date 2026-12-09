@@ -3460,8 +3460,7 @@ def main():
         # several videos at a high precision, their union's recall as the ceiling, then a greedy cover by them (each
         # increment precise too) and a merge of rules that differ only in cuts / windows when the merge stays precise;
         # a cap on the number of rules, but no precision traded for fewer rules)
-        hp_rep = None
-        if args.pr_r_mode == "precise" and sets.get("p1"):
+        def _precise_r():               # (a function of its own: its names do not touch main's)
             t_hp = time.time()
             hp = args.pr_hp_prec
             L_ = args.pr_event_lead
@@ -3551,19 +3550,24 @@ def main():
                     done_.update(k for k, _a in mem_)
                     merged_n += len(mem_) - 1
             out_R += [r for k_, r in enumerate(R_hp) if k_ not in done_]
-            if out_R:
-                sets["R"] = out_R
             ev_ = lambda a: (a[2] / max(a[3], 1), a[0] / max(a[0] + a[1], 1), a[1] / max(a[4] / FPS / 60, 1e-9))
             hp_rep = {"prec": hp, "videos": args.pr_hp_videos, "max": args.pr_hp_max, "candidates": len(cand_),
                       "eligible": len(elig), "ceiling": ev_(ceil_acc), "selected": len(sel_), "merged": merged_n,
                       "R": len(out_R), "R_val": ev_(cur_acc),
                       "rules": [{"rule": rule_text(cand_[ci]), "val_precision": float(eprec_c[ci]),
                                  "val_onsets": len(det_c[ci]), "videos": int(vids_c[ci])} for ci in sel_]}
-            inv_rep["precise"] = hp_rep
             print(f"[Prim] precision-first R (>= {hp}, >= {args.pr_hp_videos} videos): {len(elig)} of {len(cand_)} "
                   f"rules eligible, their union recall {hp_rep['ceiling'][0]:.3f} / precision {hp_rep['ceiling'][1]:.3f}; "
                   f"{len(sel_)} chosen ({merged_n} merged away) -> R {len(out_R)}: val recall {hp_rep['R_val'][0]:.3f}, "
                   f"precision {hp_rep['R_val'][1]:.3f}; {time.time() - t_hp:.0f} s", flush=True)
+            return out_R, hp_rep
+
+        hp_rep = None
+        if args.pr_r_mode == "precise" and sets.get("p1"):
+            out_R_, hp_rep = _precise_r()
+            if out_R_:
+                sets["R"] = out_R_
+            inv_rep["precise"] = hp_rep
         # 2d. coverage completion (2026-12-08, the user: the kept rules that hold before a missed onset but are not in R):
         # kept rules added to R greedily by the val onsets R misses that they detect, while the increment is precise
         # on val events (marginal event precision >= pr_min_prec, >= pr_min_val_onsets new onsets)
