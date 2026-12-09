@@ -11,5 +11,6 @@
   {"name": "H2 cause OR confounder", "any_of": [["bk:must_yield", "bk:t_junction<2.6@[0-5)"], ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]]},
   {"name": "H3 confounder", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]},
   {"name": "H4 near only", "rule": ["bk:t_junction<2.6@[0-5)"]},
-  {"name": "H5 shortcut (hw)", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]}
+  {"name": "H5 shortcut (hw)", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]},
+  {"name": "H6 marginal term (ped, no stop seen)", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1", "!bk:must_yield"]}
  ]}

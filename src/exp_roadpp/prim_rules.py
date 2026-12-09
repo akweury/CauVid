@@ -597,8 +597,9 @@ def bk_cols(vid, T):
         go_c = prio & main
         eps = BK_NOISE
         if eps > 0:     # --pr_bk_noise (2026-12-09): the perceived junction control, wrong for a whole video with
-            r_ = np.random.default_rng(zlib.crc32(f"bknoise:{vid}".encode())).random()     # prob. eps (the same
-            if r_ < eps:                                                            # video always the same way)
+            src_ = re.sub(r"__ped[01]$", "", vid)       # do(distractor) arms: the source's draw (the same scene,
+            r_ = np.random.default_rng(zlib.crc32(f"bknoise:{src_}".encode())).random()     # the same detector error)
+            if r_ < eps:                                    # prob. eps (the same video always the same way)
                 if stop_c.any():                    # a missed stop sign: the stop junction perceived as main road
                     stop_c, go_c = np.zeros_like(stop_c), go_c | stop_c
                 elif go_c.any():                    # a false stop sign: the main road perceived as a stop junction

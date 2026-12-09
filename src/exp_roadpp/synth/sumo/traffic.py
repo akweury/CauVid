@@ -49,6 +49,7 @@ DEFAULTS = {
     "bike_class": "Cyc",        # ... a bicycle (Cyc) or a motorbike (Mobike)
     "confound": None,           # controlled confounding (2026-12-08): rho = P(distractor | cause) in the train videos
     "confound_role": None,      # per video (params): train / ind / flip
+    "confound_do": None,        # per video (params): True / False forces the distractor (an intervention), None: drawn
 }
 # controlled confounding, pair 1: the cause C = the ego must stop at the junction (all-way stop, or the side road of a
 # priority junction; the ego drives straight, no other traffic); the distractor D = one pedestrian walking along a
@@ -320,9 +321,16 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         role = p.get("confound_role") or "train"
         pc, pn = confound_probs(float(p["confound"]), role)
         dist = rng.random() < (pc if cause else pn)
-        if dist:
+        do_ = p.get("confound_do")
+        if do_ is not None:     # do(distractor) (2026-12-09, run.py --do_from): forced on / off; its position is drawn
+            item_ = distractor_item(rng, p, spec, ego_route)     # either way, so both arms use the same random draws
+            dist = bool(do_)
+            if dist:
+                items.append(item_)
+        elif dist:
             items.append(distractor_item(rng, p, spec, ego_route))
-        conf = {"role": role, "cause": bool(cause), "distractor": bool(dist), "rho": float(p["confound"])}
+        conf = {"role": role, "cause": bool(cause), "distractor": bool(dist), "rho": float(p["confound"]),
+                "do": do_}
     edges = [e for r in all_routes for e in r]
     edges = sorted(set(edges))
     t, k = 0.0, 0

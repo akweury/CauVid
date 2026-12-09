@@ -531,6 +531,103 @@ def cf_dataset(args, src, out):
           f"failed {dict(Counter(r['status'] for r in recs if r and r.get('status') != 'ok'))}")
 
 
+# --- do(distractor): interventional pairs of the confounding benchmark (2026-12-09) ---
+DO_VERSION = "sumo_do_v1"
+
+
+def do_one(job):
+    """One source video of the confounding benchmark -> two re-simulations with its seed, routes, map and clip window:
+    <vid>__ped1 with the distractor pedestrian forced on, <vid>__ped0 forced off (traffic `confound_do`; the
+    pedestrian's position is drawn in both, so they differ only in its presence). The ego's brakes come from the
+    simulation: the interventional outcome, not an assumption. Returns the pair's record."""
+    src, out, vid, result, net_file, spec, labels_json = job
+    try:
+        start = int(round(result["clip"]["start_s"] / simulate.DT))
+        window = (start, start + result["frames"])
+        rec = {"vid": vid, "cause": result["confound"]["cause"], "source_distractor": result["confound"]["distractor"],
+               "status": "ok", "onsets": {}}
+        ego = {}
+        for arm in (1, 0):
+            rng = random.Random(result["seed"])
+            route_file = out / "sumo" / f"{vid}__ped{arm}.rou.xml"
+            info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT,
+                                        params={**(_conf_params(result) or {}), "confound_do": bool(arm)})
+            sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
+                                    result["clip"]["mode"], simulate.CLIP_FRAMES, (), force_window=window)
+            frames = sim["frames"]
+            n = min(result["frames"], len(frames) - simulate.MARGIN_FRAMES)
+            if n < MIN_FRAMES:
+                return {"vid": vid, "status": f"short_ped{arm}"}
+            ego[arm] = [(fr["veh"].get("ego", {}).get("x"), fr["veh"].get("ego", {}).get("y")) for fr in frames[:n]]
+            r_ = _write_video(out, f"{vid}__ped{arm}", frames, n, sim["firings"], labels_json,
+                              {"seed": result["seed"], "map": result.get("map"), "clip": sim["clip"], "source": vid,
+                               "confound": info.get("confound")})
+            rec["onsets"][f"ped{arm}"] = r_.get("onsets", {})
+        # SUMO draws per simulation: a person may shift the ego's random draws; record how far the arms' egos part
+        dev = [abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(ego[1], ego[0])
+               if None not in a and None not in b]
+        rec["ego_max_dev_m"] = round(max(dev), 3) if dev else None
+        return rec
+    except Exception as e:                                  # one failed pair must not stop the others
+        return {"vid": vid, "status": f"error: {e!r}"[:200]}
+
+
+def do_dataset(args, src, out):
+    """--do_from: interventional pairs (do_one) of the source's videos in --do_split_file [--do_split] (default the
+    train videos: the interventions are a cost paid at training time), at most --do_max per cause class (must stop /
+    not), in a fixed shuffled order (the first k pairs are a nested sample for the k-curve). meta/do_pairs.json:
+    {vid: cause, source distractor, onsets per arm, ego deviation}; meta/do_split.json: {"splits": {"int": [...]}}."""
+    _check_version(out, DO_VERSION)
+    for d in ("gt", "sumo", "meta/firings", "meta/world", "meta/results"):
+        (out / d).mkdir(parents=True, exist_ok=True)
+    (out / "meta" / "version.txt").write_text(DO_VERSION)
+    shutil.copy(src / "gt" / "label.json", out / "gt" / "label.json")
+    labels_json = json.loads((out / "gt" / "label.json").read_text())
+    gen_args = json.loads((src / "meta" / "generation.json").read_text()).get("args", {})
+    for key in ("person_rate", "vehicle_rate"):
+        if gen_args.get(key) is not None:
+            traffic.DEFAULTS[key] = gen_args[key]
+    traffic.DEFAULTS["ego_straight"] = bool(gen_args.get("ego_straight"))
+    traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
+                      gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"),
+                      gen_args.get("confound"))
+    if gen_args.get("confound") is None:
+        raise SystemExit(f"[SUMO] --do_from {src.name}: not a confounding benchmark (no --confound)")
+    vids = sorted(json.loads(Path(args.do_split_file).read_text())["splits"][args.do_split])
+    random.Random(17).shuffle(vids)
+    maps = json.loads((src / "meta" / "maps.json").read_text())
+    jobs, per_class = [], Counter()
+    for vid in vids:
+        rf = src / "meta" / "results" / f"{vid}.json"
+        if not rf.exists():
+            continue
+        result = json.loads(rf.read_text())
+        m = maps["videos"].get(vid)
+        if m is None or result.get("status") != "ok" or not result.get("confound"):
+            continue
+        c_ = bool(result["confound"]["cause"])
+        if per_class[c_] >= args.do_max:
+            continue
+        per_class[c_] += 1
+        jobs.append((src, out, vid, result, src / "sumo" / maps["maps"][m]["net"], maps["maps"][m]["spec"], labels_json))
+    print(f"[SUMO] do(distractor) pairs of {len(jobs)} videos of {src.name} ({args.do_split}; must stop "
+          f"{per_class[True]}, not {per_class[False]}) -> {out}")
+    with Pool(args.workers) as pool:
+        recs = list(tqdm_iter(pool.imap_unordered(do_one, jobs), len(jobs)))
+    order = {j[2]: i for i, j in enumerate(jobs)}
+    ok = {r["vid"]: {**r, "order": order[r["vid"]]} for r in recs if r and r.get("status") == "ok"}
+    (out / "meta" / "do_pairs.json").write_text(json.dumps(
+        {"source": src.name, "split": args.do_split, "pairs": ok,
+         "failed": Counter(r["status"] for r in recs if r and r.get("status") != "ok")}, indent=1, default=str))
+    arms = sorted(ok, key=lambda v: ok[v]["order"])
+    (out / "meta" / "do_split.json").write_text(json.dumps(
+        {"splits": {"int": [f"{v}__ped{a}" for v in arms for a in (1, 0)]}}, indent=1))
+    devs = [r["ego_max_dev_m"] for r in ok.values() if r.get("ego_max_dev_m") is not None]
+    print(f"[SUMO] {len(ok)} pairs; ego deviation between the arms: max {max(devs, default=0):.3f} m, "
+          f"{sum(d > 0.01 for d in devs)} pairs > 1 cm; failed "
+          f"{dict(Counter(r['status'] for r in recs if r and r.get('status') != 'ok'))}")
+
+
 # --- why did the ego brake? but-for causes by removal (2026-12-02) ---
 WHY_VERSION = "sumo_why_v1"
 WHY_REMOVE_BEFORE = 40      # frames before the brake onset the candidate is removed (it must not act any more)
@@ -782,6 +879,11 @@ def main():
     parser.add_argument("--cf_split_file", default=None, help="a split json ({'splits': {...}}) of the videos to use")
     parser.add_argument("--cf_split", default="test")
     parser.add_argument("--cf_max", type=int, default=1500)
+    parser.add_argument("--do_from", default=None, help="name of a confounding benchmark (--confound): do(distractor) "
+                        "pairs of its videos, the pedestrian forced on / off (2026-12-09, interventions for rule selection)")
+    parser.add_argument("--do_split_file", default=None, help="a split json ({'splits': {...}}) of the videos to use")
+    parser.add_argument("--do_split", default="train")
+    parser.add_argument("--do_max", type=int, default=100, help="pairs per cause class (must stop / not) at most")
     parser.add_argument("--cut_s", type=float, default=20.0)
     parser.add_argument("--cut_overlap_s", type=float, default=CUT_OVERLAP_S)
     parser.add_argument("--num", type=int, default=3000, help="simulations at most (with --targets: stop earlier "
@@ -852,6 +954,10 @@ def main():
         if not args.cf_split_file:
             raise SystemExit("--cf_from needs --cf_split_file (e.g. <output>/<exp>/step_dataset_output/atoms/split.json)")
         return cf_dataset(args, config.synthetic_dataset_path(args.machine, args.cf_from), out)
+    if args.do_from:
+        if not args.do_split_file:
+            raise SystemExit("--do_from needs --do_split_file (e.g. <output>/<exp>/step_dataset_output/atoms/split.json)")
+        return do_dataset(args, config.synthetic_dataset_path(args.machine, args.do_from), out)
     if args.cut_from:
         return cut_dataset(args, config.synthetic_dataset_path(args.machine, args.cut_from), out)
     grid = args.layout == "grid"
