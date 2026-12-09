@@ -129,3 +129,19 @@ Run: `sumo_conf2_100/sync/20261209-175614_conf_noise_int10` (after the maps.json
   0.83 / 0.91 / 0.45 and 0.82 / 0.91 / 0.53. The selection scores a prefix of R, but R is not cut to that prefix
   (a bug: `sel_score` vs the restore of `sel_best`). Again no H2-like m-of-n rule appears, and the interventions
   change nothing.
+- After the prefix fix (runs `20261209-1829{45_conf_noise_cut,40_conf_noise_cutint10}`; identical): R is cut 2 -> 1
+  (the H1-like rule). Then coverage completion (`--pr_complete`) adds `ped.any:hw<8.3 & near@[0-5)` (= H3; 12 new val
+  onsets, 0 false, val precision 1.00). **So R = H1 + H3 = H2, and now for the stated reason.** Test: independent
+  0.83 / 0.92 / 0.45, flipped 0.82 / 0.92 / 0.53, i.e. H2's numbers. The confounding claim holds for the learned
+  model (supersedes the "coincidence" correction above).
+- The interventions did not remove it: H3's interventional event precision is 0.88 (>= `--pr_int_prec` 0.7). Most of
+  the interventional videos are stop junctions, where "near & pedestrian" is still a true alarm. Only the arms with
+  a pedestrian added at a main-road junction expose it (H6: 0.00 precision, FA 0.18/min). A precision threshold
+  is the wrong test. The right one is the paired contrast: a rule whose alarms change between the two arms of a pair
+  while the brake does not is responding to the distractor. Perception noise is the same in both arms (keyed by the
+  source video), so this test is not affected by eps.
+- Implemented the paired contrast: `--pr_int_mode pair --pr_int_pairs m`. Per pair whose two arms have the same
+  number of onsets, the rule's alarms per arm = detected onsets + false episodes. Count the pairs with more alarms in
+  the arm with the distractor (up) and with more alarms in the arm without it (down). Drop the rule if
+  |up - down| >= m. These are counts per arm, because the arms are not frame-aligned. The report gives up / down per
+  hypothesis. The old precision test stays as `--pr_int_mode prec` (default).

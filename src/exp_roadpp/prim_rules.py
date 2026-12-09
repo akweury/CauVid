@@ -2248,6 +2248,13 @@ def main():
     parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
     parser.add_argument("--pr_int_seed", type=int, default=-1, help=">= 0: the pairs shuffled with this seed first")
     parser.add_argument("--pr_int_prec", type=float, default=0.7)
+    parser.add_argument("--pr_int_mode", type=str, default="prec", choices=["prec", "pair"],
+                        help="prec: drop rules with event precision < --pr_int_prec on the interventional videos; "
+                             "pair (2026-12-09): the paired contrast, drop rules whose alarms follow do(distractor) "
+                             "while the brakes do not (see --pr_int_pairs)")
+    parser.add_argument("--pr_int_pairs", type=int, default=2,
+                        help="pair mode: drop a rule if |pairs where it alarms more with the distractor - pairs where "
+                             "it alarms more without| >= this, over the pairs whose two arms have the same onsets")
     parser.add_argument("--pr_envs", type=str, default="",
                         help="rule-level invariance (2026-12-07): comma list of further exps (e.g. sumo_ego_l0) whose "
                              "train / val videos join the search and the keep test as environments of their own; a "
@@ -2782,6 +2789,7 @@ def main():
                     hyps_i.append((h["name"], hyp_text(t_), t_))
         acc_r = np.zeros((len(Rk_), 5), np.int64)
         acc_h = np.zeros((len(hyps_i), 5), np.int64)
+        per_r, per_h, on_v = {}, {}, {}          # per video: counts per rule / hypothesis, its onsets (paired contrast)
         n_on_i = 0
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                                  initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
@@ -2789,29 +2797,59 @@ def main():
             for _v, Xf, _Bf, o_, a_ in fmap(ex_i, process_full, paths_i):
                 Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                 n_on_i += len(o_)
-                for j, r_ in enumerate(Rk_):
-                    acc_r[j] += event_counts(Xf[:, r_].all(1), o_, a_, args.pr_episode_gap, args.pr_event_lead)
-                for j, (_n, _t, t_) in enumerate(hyps_i):
-                    acc_h[j] += event_counts(hyp_mask(Xf, t_, pos_of), o_, a_, args.pr_episode_gap,
-                                             args.pr_event_lead)
+                cr_ = np.array([event_counts(Xf[:, r_].all(1), o_, a_, args.pr_episode_gap, args.pr_event_lead)
+                                for r_ in Rk_], np.int64).reshape(len(Rk_), 5)
+                ch_ = np.array([event_counts(hyp_mask(Xf, t_, pos_of), o_, a_, args.pr_episode_gap,
+                                             args.pr_event_lead) for (_n, _t, t_) in hyps_i],
+                               np.int64).reshape(len(hyps_i), 5)
+                acc_r += cr_
+                acc_h += ch_
+                per_r[_v], per_h[_v], on_v[_v] = cr_, ch_, len(o_)
+
+        # paired contrast (2026-12-09): do(distractor) leaves the brakes alone, so a rule whose alarms (detected onsets
+        # + false episodes) differ between the two arms of a pair follows the distractor, not the cause. The arms are
+        # not frame-aligned (SUMO's random streams shift), hence counts per arm; the perception noise is drawn per
+        # source video, the same in both arms. Only the pairs whose arms have the same number of onsets count.
+        def pair_signs(per, m_):
+            up, dn = np.zeros(m_, np.int64), np.zeros(m_, np.int64)
+            n_ = 0
+            for p_ in pairs_i:
+                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
+                if v1 not in per or v0 not in per or on_v[v1] != on_v[v0]:
+                    continue
+                n_ += 1
+                s_ = (per[v1][:, 2] + per[v1][:, 1]) - (per[v0][:, 2] + per[v0][:, 1])
+                up, dn = up + (s_ > 0), dn + (s_ < 0)
+            return up, dn, n_
+        up_r, dn_r, n_pairs_ok = pair_signs(per_r, len(Rk_))
+        up_h, dn_h, _n = pair_signs(per_h, len(hyps_i))
         ep_ = acc_r[:, 0] + acc_r[:, 1]
         prec_i = np.where(ep_ > 0, acc_r[:, 0] / np.maximum(ep_, 1), np.nan)
-        bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
+        if args.pr_int_mode == "pair":
+            bad_i = (np.abs(up_r - dn_r) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk_), bool)
+        else:
+            bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
         risk_min = max(int(acc_r[:, 4].max()) if len(acc_r) else 0, int(acc_h[:, 4].max()) if len(acc_h) else 0,
                        1) / FPS / 60
         int_rep = {"dataset": args.pr_int, "pairs": len(pairs_i), "videos": len(paths_i), "onsets": n_on_i,
                    "prec": args.pr_int_prec, "seed": args.pr_int_seed, "kept_before": len(kept),
+                   "mode": args.pr_int_mode, "min_pairs": args.pr_int_pairs, "pairs_same_onsets": n_pairs_ok,
                    "dropped": int(bad_i.sum()), "silent": int((ep_ == 0).sum()),
                    "dropped_rules": sorted(({"rule": text(rules[kept[j]]), "int_true": int(acc_r[j, 0]),
-                                             "int_false": int(acc_r[j, 1]), "val_precision": float(vprec[kept[j]])}
-                                            for j in np.nonzero(bad_i)[0]), key=lambda d: -d["int_false"]),
+                                             "int_false": int(acc_r[j, 1]), "val_precision": float(vprec[kept[j]]),
+                                             "more_with": int(up_r[j]), "more_without": int(dn_r[j])}
+                                            for j in np.nonzero(bad_i)[0]),
+                                           key=lambda d: (-abs(d["more_with"] - d["more_without"]), -d["int_false"])),
                    "hyp": [{"name": n_, "rule": t_, "event": (int(c[0]) / max(int(c[0] + c[1]), 1),
-                                                             int(c[2]) / max(int(c[3]), 1), int(c[1]) / risk_min)}
-                           for (n_, t_, _t), c in zip(hyps_i, acc_h)]}
+                                                             int(c[2]) / max(int(c[3]), 1), int(c[1]) / risk_min),
+                            "more_with": int(u_), "more_without": int(d_)}
+                           for (n_, t_, _t), c, u_, d_ in zip(hyps_i, acc_h, up_h, dn_h)]}
         kept = kept[~bad_i]
         print(f"[Prim] interventions (--pr_int {args.pr_int}): {len(pairs_i)} pairs, {len(paths_i)} videos, {n_on_i} "
-              f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted (event precision < "
-              f"{args.pr_int_prec}), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
+              f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted ("
+              + (f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode == "pair"
+                 else f"event precision < {args.pr_int_prec}")
+              + f"), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
     # test
     tb = bits["test"]
     Rk = R[kept]
@@ -4375,16 +4413,24 @@ def main():
         md += ["## Interventional selection (--pr_int)", "",
                f"{int_rep['pairs']} do(distractor) pairs of {int_rep['dataset']} ({int_rep['videos']} videos, "
                f"{int_rep['onsets']} onsets; seed {int_rep['seed']}): {int_rep['dropped']} of {int_rep['kept_before']} "
-               f"kept rules have event precision < {int_rep['prec']:g} on them and are dropped before the compression; "
-               f"{int_rep['silent']} never fire on them (kept).", ""]
+               + (f"kept rules fail the paired contrast (|pairs where the rule alarms more with the distractor - "
+                  f"pairs where it alarms more without| >= {int_rep['min_pairs']}, over the "
+                  f"{int_rep['pairs_same_onsets']} pairs whose arms have the same onsets)"
+                  if int_rep.get("mode") == "pair" else
+                  f"kept rules have event precision < {int_rep['prec']:g} on them")
+               + f" and are dropped before the compression; {int_rep['silent']} never fire on them (kept).", ""]
         if int_rep["hyp"]:
-            md += ["| hypothesis | rule | interventional event P / R / FA/min |", "|---|---|---|"] + [
-                f"| {h['name']} | `{h['rule']}` | {h['event'][0]:.2f} / {h['event'][1]:.2f} / {h['event'][2]:.2f} |"
+            md += ["| hypothesis | rule | interventional event P / R / FA/min | pairs: more alarms with / without "
+                   "the distractor |", "|---|---|---|---|"] + [
+                f"| {h['name']} | `{h['rule']}` | {h['event'][0]:.2f} / {h['event'][1]:.2f} / {h['event'][2]:.2f} | "
+                f"{h.get('more_with', '-')} / {h.get('more_without', '-')} |"
                 for h in int_rep["hyp"]] + [""]
         if int_rep["dropped_rules"]:
-            md += ["Dropped (most false episodes first, up to 25):", "",
-                   "| rule | true / false episodes on the interventions | val precision |", "|---|---|---|"] + [
-                f"| `{d['rule']}` | {d['int_true']} / {d['int_false']} | {d['val_precision']:.2f} |"
+            md += ["Dropped (up to 25):", "",
+                   "| rule | true / false episodes on the interventions | pairs: more with / without | val precision |",
+                   "|---|---|---|---|"] + [
+                f"| `{d['rule']}` | {d['int_true']} / {d['int_false']} | {d.get('more_with', '-')} / "
+                f"{d.get('more_without', '-')} | {d['val_precision']:.2f} |"
                 for d in int_rep["dropped_rules"][:25]] + [""]
     if hyp_rep:
         cz_ = [c for c, (n, _k) in sorted(by_cause.items(), key=lambda x: -x[1][0])][:7]
