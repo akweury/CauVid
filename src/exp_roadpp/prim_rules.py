@@ -2248,10 +2248,19 @@ def main():
     parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
     parser.add_argument("--pr_int_seed", type=int, default=-1, help=">= 0: the pairs shuffled with this seed first")
     parser.add_argument("--pr_int_prec", type=float, default=0.7)
-    parser.add_argument("--pr_int_mode", type=str, default="prec", choices=["prec", "pair"],
+    parser.add_argument("--pr_int_mode", type=str, default="prec", choices=["prec", "pair", "family"],
                         help="prec: drop rules with event precision < --pr_int_prec on the interventional videos; "
                              "pair (2026-12-09): the paired contrast, drop rules whose alarms follow do(distractor) "
                              "while the brakes do not (see --pr_int_pairs)")
+    parser.add_argument("--pr_int_atom_p", type=float, default=0.05,
+                        help="family mode: an atom follows the distractor if a two-sided sign test over the pairs "
+                             "(frames it holds with vs without the distractor; tied pairs left out) has p < this")
+    parser.add_argument("--pr_int_ban_scope", type=str, default="stem", choices=["stem", "atom", "group"],
+                        help="family mode: ban every atom of a flagged atom's family (stem: the name without cut and "
+                             "window, e.g. ped.any:hw<), only the flagged atoms, or every atom of its agent group "
+                             "(group: ped.* - the intervened entity's whole description; for scenes where it is the "
+                             "only agent of its group). Only agent atoms (veh. ped. cyc. tl.) are banned: a flagged "
+                             "ego / bk atom is a measurement the distractor disturbs, reported, not banned")
     parser.add_argument("--pr_int_pairs", type=int, default=2,
                         help="pair mode: drop a rule if |pairs where it alarms more with the distractor - pairs where "
                              "it alarms more without| >= this, over the pairs whose two arms have the same onsets")
@@ -2761,6 +2770,7 @@ def main():
     # observational data cannot tell "cause" from "cause OR confounder", the interventions can. Selection only:
     # the interventional videos are never training data.
     int_rep = None
+    int_ban = np.zeros(len(names), bool)        # atoms that follow the distractor (--pr_int_mode family)
     if args.pr_int:
         ds_i = Path(config.synthetic_dataset_path(args.machine, args.pr_int))
         if truth is not None and truth.get("world_dir") and not (ds_i / "meta" / "maps.json").exists():
@@ -2789,7 +2799,7 @@ def main():
                     hyps_i.append((h["name"], hyp_text(t_), t_))
         acc_r = np.zeros((len(Rk_), 5), np.int64)
         acc_h = np.zeros((len(hyps_i), 5), np.int64)
-        per_r, per_h, on_v = {}, {}, {}          # per video: counts per rule / hypothesis, its onsets (paired contrast)
+        per_r, per_h, on_v, per_a = {}, {}, {}, {}   # per video: counts per rule / hypothesis, its onsets, atom frames
         n_on_i = 0
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                                  initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
@@ -2805,6 +2815,7 @@ def main():
                 acc_r += cr_
                 acc_h += ch_
                 per_r[_v], per_h[_v], on_v[_v] = cr_, ch_, len(o_)
+                per_a[_v] = Xf.sum(0).astype(np.int64)      # frames each atom holds (the atom-level contrast)
 
         # paired contrast (2026-12-09): do(distractor) leaves the brakes alone, so a rule whose alarms (detected onsets
         # + false episodes) differ between the two arms of a pair follows the distractor, not the cause. The arms are
@@ -2825,13 +2836,59 @@ def main():
         up_h, dn_h, _n = pair_signs(per_h, len(hyps_i))
         ep_ = acc_r[:, 0] + acc_r[:, 1]
         prec_i = np.where(ep_ > 0, acc_r[:, 0] / np.maximum(ep_, 1), np.nan)
-        if args.pr_int_mode == "pair":
+        fam_rep = None
+        if args.pr_int_mode in ("pair", "family"):
             bad_i = (np.abs(up_r - dn_r) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk_), bool)
         else:
             bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
+        if args.pr_int_mode == "family":    # (2026-12-09) the atoms themselves: those that hold on more frames with
+            from scipy.stats import binomtest              # the distractor than without it (or fewer), consistently
+            ua = np.zeros(len(names), np.int64)            # over the pairs, describe the distractor; with their family
+            da = np.zeros(len(names), np.int64)            # they are banned: the rules that use them are dropped and
+            chg_o = np.zeros(len(names), np.int64)         # the compression, the residual rules and the timing
+            for p_ in pairs_i:                             # corrector never use them (a rule-level test alone let
+                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"      # them back in through the m-of-n options)
+                if v1 in per_a and v0 in per_a:
+                    d_ = per_a[v1][:len(names)] - per_a[v0][:len(names)]
+                    if on_v[v1] == on_v[v0]:               # the brakes did not change: the atom describes a non-cause
+                        ua += d_ > 0
+                        da += d_ < 0
+                    else:                                  # they did: the distractor is a cause here - an atom that
+                        chg_o += d_ != 0                   # changes in such pairs is not banned (below)
+            nt_ = ua + da
+            cand_a = np.nonzero(nt_ >= 3)[0]
+            pv_a = np.ones(len(names))
+            for j in cand_a:
+                pv_a[j] = binomtest(int(ua[j]), int(nt_[j]), 0.5).pvalue
+            base_of = lambda n_: n_.lstrip("!")
+            agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")
+                                   for n_ in names])
+            flag_all = (pv_a < args.pr_int_atom_p) & (chg_o <= np.maximum(1, 0.1 * nt_))   # the brakes (almost)
+            # never change when it does
+            flag_a = flag_all & agent_atom
+            if args.pr_int_ban_scope == "group":
+                grp_ = {base_of(names[j]).split(".", 1)[0] for j in np.nonzero(flag_a)[0]}
+                int_ban = np.array([agent_atom[i] and base_of(n_).split(".", 1)[0] in grp_ for i, n_ in enumerate(names)])
+            elif args.pr_int_ban_scope == "stem":
+                stems_ = {atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}
+                int_ban = np.array([atom_parts(base_of(n_))[0] in stems_ for n_ in names]) & agent_atom
+            else:
+                fl_ = {base_of(names[j]) for j in np.nonzero(flag_a)[0]}
+                int_ban = np.array([base_of(n_) in fl_ for n_ in names]) & agent_atom
+            uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
+            bad_i = bad_i | uses_ban
+            top_ = sorted(np.nonzero(flag_a)[0], key=lambda j: pv_a[j])[:30]
+            fam_rep = {"flagged_atoms": int(flag_a.sum()), "banned_atoms": int(int_ban.sum()),
+                       "flagged_not_agent": sorted({atom_parts(base_of(names[j]))[0]
+                                                    for j in np.nonzero(flag_all & ~agent_atom)[0]}),
+                       "scope": args.pr_int_ban_scope, "p": args.pr_int_atom_p,
+                       "stems": sorted({atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}),
+                       "top": [{"atom": names[j], "more_with": int(ua[j]), "more_without": int(da[j]),
+                                "p": float(pv_a[j])} for j in top_],
+                       "rules_with_banned": int(uses_ban.sum())}
         risk_min = max(int(acc_r[:, 4].max()) if len(acc_r) else 0, int(acc_h[:, 4].max()) if len(acc_h) else 0,
                        1) / FPS / 60
-        int_rep = {"dataset": args.pr_int, "pairs": len(pairs_i), "videos": len(paths_i), "onsets": n_on_i,
+        int_rep = {"family": fam_rep, "dataset": args.pr_int, "pairs": len(pairs_i), "videos": len(paths_i), "onsets": n_on_i,
                    "prec": args.pr_int_prec, "seed": args.pr_int_seed, "kept_before": len(kept),
                    "mode": args.pr_int_mode, "min_pairs": args.pr_int_pairs, "pairs_same_onsets": n_pairs_ok,
                    "dropped": int(bad_i.sum()), "silent": int((ep_ == 0).sum()),
@@ -2847,8 +2904,11 @@ def main():
         kept = kept[~bad_i]
         print(f"[Prim] interventions (--pr_int {args.pr_int}): {len(pairs_i)} pairs, {len(paths_i)} videos, {n_on_i} "
               f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted ("
-              + (f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode == "pair"
+              + (f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode in ("pair", "family")
                  else f"event precision < {args.pr_int_prec}")
+              + (f"; family: {fam_rep['flagged_atoms']} atoms follow the distractor, {fam_rep['banned_atoms']} banned "
+                 f"({len(fam_rep['stems'])} families), {fam_rep['rules_with_banned']} kept rules use them"
+                 if fam_rep else "")
               + f"), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
     # test
     tb = bits["test"]
@@ -3232,7 +3292,7 @@ def main():
                         break
                     pm_all = yv["train"] & np.isin(oix["train"], np.nonzero(residual)[0])
                     pshare = Xtr[pm_all].mean(0)
-                    score = np.where((pshare >= 0.15) & (pshare > nshare),
+                    score = np.where((pshare >= 0.15) & (pshare > nshare) & ~int_ban[:len(pshare)],
                                      pshare * np.log((pshare + 1e-3) / (nshare + 1e-3)), -np.inf)
                     # the pool: by enrichment, no near copy (Jaccard >= 0.8 of the flagged rows: positives of the residual
                     # onsets + a sample of negatives) of a picked atom ("a vehicle is there" has many names)
@@ -3682,7 +3742,9 @@ def main():
             yk_ = np.array([k is not None for k in data["train"]["keys"]])
             Xtr_ = data["train"]["X"]
             diff_ = np.abs(Xtr_[yk_].mean(0) - Xtr_[~yk_].mean(0))
-            tm_cols = np.array(sorted(litc | set(np.argsort(-diff_)[:args.pr_tm_top].tolist())), dtype=np.int64)
+            diff_ = np.where(int_ban[:len(diff_)], -1.0, diff_)       # (--pr_int family: banned atoms never features)
+            tm_cols = np.array(sorted({c for c in litc if not int_ban[c]}
+                                      | set(np.argsort(-diff_)[:args.pr_tm_top].tolist())), dtype=np.int64)
 
             def tm_feats(Xf, Bf, active, onsets):
                 """armed frames, their features, target (an onset in the next WINDOW frames), R's alarms."""
@@ -4416,7 +4478,7 @@ def main():
                + (f"kept rules fail the paired contrast (|pairs where the rule alarms more with the distractor - "
                   f"pairs where it alarms more without| >= {int_rep['min_pairs']}, over the "
                   f"{int_rep['pairs_same_onsets']} pairs whose arms have the same onsets)"
-                  if int_rep.get("mode") == "pair" else
+                  if int_rep.get("mode") in ("pair", "family") else
                   f"kept rules have event precision < {int_rep['prec']:g} on them")
                + f" and are dropped before the compression; {int_rep['silent']} never fire on them (kept).", ""]
         if int_rep["hyp"]:
@@ -4425,6 +4487,19 @@ def main():
                 f"| {h['name']} | `{h['rule']}` | {h['event'][0]:.2f} / {h['event'][1]:.2f} / {h['event'][2]:.2f} | "
                 f"{h.get('more_with', '-')} / {h.get('more_without', '-')} |"
                 for h in int_rep["hyp"]] + [""]
+        fr_ = int_rep.get("family")
+        if fr_:
+            md += [f"Atom families (--pr_int_mode family): {fr_['flagged_atoms']} atoms hold on more (or fewer) frames "
+                   f"with the distractor than without it, consistently over the pairs (two-sided sign test p < "
+                   f"{fr_['p']:g}); banned with their {fr_['scope']} family: {fr_['banned_atoms']} atoms, "
+                   f"{len(fr_['stems'])} families; {fr_['rules_with_banned']} kept rules use them (dropped). The "
+                   f"compression, the residual rules and the timing corrector never use a banned atom.", "",
+                   "Families: " + ", ".join(f"`{x}`" for x in fr_["stems"][:40])
+                   + (" ..." if len(fr_["stems"]) > 40 else ""), "",
+                   "Flagged but not banned (no agent atom: a measurement the distractor disturbs): "
+                   + (", ".join(f"`{x}`" for x in fr_.get("flagged_not_agent", [])) or "none"), "",
+                   "| atom | pairs: more frames with / without | p |", "|---|---|---|"] + [
+                f"| `{t['atom']}` | {t['more_with']} / {t['more_without']} | {t['p']:.3g} |" for t in fr_["top"][:15]] + [""]
         if int_rep["dropped_rules"]:
             md += ["Dropped (up to 25):", "",
                    "| rule | true / false episodes on the interventions | pairs: more with / without | val precision |",
