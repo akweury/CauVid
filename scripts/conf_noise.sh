@@ -36,7 +36,7 @@ for R in $RHOS; do
   {
     echo "# Confounding pair 1, rho $R/100: perception noise eps of the junction control (must stop vs a sidewalk pedestrian) $EXTRA"
     for N in $NOISES; do for E in $PREFIX$R $PREFIX${R}_flip; do
-      p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/cn${TAG}_${E}_n$N.log" | tail -1)
+      p=$(grep -aoE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/cn${TAG}_${E}_n$N.log" | tail -1)
       echo; echo "## eps $N, $E (test: $([ $E = $PREFIX$R ] && echo 'C, D independent' || echo 'swapped'))"; echo
       [ -n "$p" ] && [ -f "$p" ] || { echo "missing (logs/cn${TAG}_${E}_n$N.log)"; tail -n 10 "logs/cn${TAG}_${E}_n$N.log"; continue; }
       cp "$p" "$OUT/prim_rules_${E}_n$N.md"; cp "${p%.md}.json" "$OUT/prim_rules_${E}_n$N.json"

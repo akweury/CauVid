@@ -14,7 +14,7 @@ echo "[tr] start ($(date '+%F %T'))"
 ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $EXP --machine dgx-jing --pr_workers 12 --pr_head AV-Brake \
     --pr_timing False --pr_scorecard False --pr_trace configs/hyp/trace_pool_junction.json "$@" > logs/tr_lead.log 2>&1 \
     || { echo "[tr] FAILED (logs/tr_lead.log)"; tail -n 15 logs/tr_lead.log; exit 1; }
-p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" logs/tr_lead.log | tail -1)
+p=$(grep -aoE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" logs/tr_lead.log | tail -1)
 OUT=$OUT_ROOT/$EXP/sync/$(date '+%Y%m%d-%H%M%S')_trace_lead
 mkdir -p "$OUT"; cp "$p" "$OUT/prim_rules.md"; cp "${p%.md}.json" "$OUT/prim_rules.json"
 sed -n '/^## Trace of given rules/,/^## /p' "$p" | sed '$d' > "$OUT/trace.md"

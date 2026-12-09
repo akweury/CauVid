@@ -59,7 +59,7 @@ mkdir -p "$OUT"
   echo "# R + timing corrector vs GBM at fixed FA/min budgets (AV-Brake; thresholds on val)"
   for j in "${JOBS[@]}"; do
     IFS=: read -r E v ML <<< "$j"; t="${E}_${v}_ml$ML"
-    p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/mb_$t.log" | tail -1)
+    p=$(grep -aoE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/mb_$t.log" | tail -1)
     echo; echo "## $E, $v, min lead $ML"; echo
     [ -n "$p" ] && [ -f "$p" ] || { echo "missing (logs/mb_$t.log)"; tail -n 12 "logs/mb_$t.log"; continue; }
     cp "$p" "$OUT/prim_rules_$t.md"; cp "${p%.md}.json" "$OUT/prim_rules_$t.json"

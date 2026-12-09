@@ -54,9 +54,16 @@ def sync_dir(args, name):
     only what is read locally goes to sync/, which `sync_results.sh` pulls; models and data stay outside; the time first,
     so the folders sort by time)."""
     import time
-    out = args.output_dir / "sync" / f"{time.strftime('%Y%m%d-%H%M%S')}_{name}"
-    out.mkdir(parents=True, exist_ok=True)
-    return out
+    base = args.output_dir / "sync" / f"{time.strftime('%Y%m%d-%H%M%S')}_{name}"
+    base.parent.mkdir(parents=True, exist_ok=True)
+    for k in range(1000):       # a new folder per run (2026-12-09: two runs ending in the same second wrote one folder)
+        out = base if k == 0 else base.with_name(f"{base.name}_{k + 1}")
+        try:
+            out.mkdir()
+            return out
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"sync_dir: no free folder name for {base}")
 
 
 def machine_setup(args):
