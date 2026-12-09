@@ -3000,7 +3000,7 @@ def main():
             FA/min <= budget, then (the lowest val FA/min of a prefix, its val onsets) for the fallback when no
             target meets the budget; the val frames with this compression's bound atoms."""
             if not Rset:
-                return 0, 0, 0.0, float("inf"), 0
+                return 0, 0, 0.0, float("inf"), 0, 0, []
             order_ = sorted(range(len(Rset)), key=lambda i: -Rset[i].get("val_precision", 0.0))
             cum = []
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
@@ -3012,15 +3012,15 @@ def main():
                         u_ = u_ | fires(Rset[i], "val", Xf, Bf)
                         per.append(event_counts(u_, o_, a_, args.pr_episode_gap, args.pr_event_lead))
                     cum.append(per)
-            best_, low_ = (0, 0, 0.0), (float("inf"), 0)
+            best_, low_ = (0, 0, 0.0), (float("inf"), 0, 0)
             for k in range(len(order_)):
                 acc = [sum(c[k][j] for c in cum) for j in range(5)]
                 fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
                 if fa <= budget and acc[2] > best_[0]:
                     best_ = (int(acc[2]), k + 1, float(fa))
                 if (fa, -acc[2]) < (low_[0], -low_[1]):
-                    low_ = (float(fa), int(acc[2]))
-            return best_ + low_
+                    low_ = (float(fa), int(acc[2]), k + 1)
+            return best_ + low_ + (order_,)
 
         for tp_sel, rp_sel in tsel:
             args.pr_target_prec, args.pr_res_prec = tp_sel, rp_sel
@@ -3271,8 +3271,11 @@ def main():
                 # the most val onsets at the budget; if no target meets it (2026-12-09: the first target used to win
                 # silently on a tie at 0), the lowest val FA/min of a prefix, then its onsets
                 key_ = (1, sc_[0], 0.0) if sc_[0] > 0 else (0, -sc_[3], sc_[4])
+                # the prefix this score was measured on (2026-12-09: R used to keep every rule, so a rule the
+                # selection had left out, e.g. near-only after the cause, came back into the final model)
+                n_use_ = sc_[1] if sc_[0] > 0 else sc_[5]
                 if sel_best is None or key_ > sel_best[2]:
-                    sel_best = (sc_[0], dict(
+                    sel_best = (sc_[0], dict(n_use=n_use_, order=list(sc_[6]),
                         base=base, n_merged=n_merged, clusters=clusters, big=big, small=small, bound_req=bound_req,
                         initargs=initargs, Bd=Bd, bname=bname, n_tr=n_tr, invented=invented, sets=sets,
                         res_rules=res_rules, res_log=res_log, covR=covR, cov_b=cov_b, prec_b=prec_b,
@@ -3286,8 +3289,18 @@ def main():
             inv_rep.update(S_["inv"])
             args.pr_target_prec, args.pr_res_prec = S_["tp"], S_["rp"]
             met_ = sel_best[2][0] == 1
+            n_R0 = len(sets["R"])
+            if 0 < S_["n_use"] < n_R0:      # cut R to the scored prefix (by val precision)
+                keep_ = sorted(S_["order"][:S_["n_use"]])
+                sets["R"] = [sets["R"][i] for i in keep_]
+                covR = np.zeros(n_tr, bool)
+                for r in sets["R"]:
+                    covR |= stats(fires(r, "train"), "train")[1]
+                inv_rep["missed_train"] = [list(bits["train"].onsets[i]) for i in np.nonzero(~covR)[0]]
+                print(f"[Prim] compression: R cut to its scored prefix: {n_R0} -> {len(sets['R'])} rules", flush=True)
             inv_rep["compression_select"] = {"budget": args.pr_select_budget, "tried": sel_log,
-                                             "chosen": [S_["tp"], S_["rp"]], "budget_met": met_}
+                                             "chosen": [S_["tp"], S_["rp"]], "budget_met": met_,
+                                             "R_before_cut": n_R0, "R_after_cut": len(sets["R"])}
             print(f"[Prim] compression: chosen targets {S_['tp']} / {S_['rp']} (val onsets {sel_best[0]})"
                   + ("" if met_ else f"; NO target meets val FA/min <= {args.pr_select_budget}: chosen by the lowest "
                      f"val FA/min ({-sel_best[2][1]:.2f})"), flush=True)
@@ -4100,7 +4113,9 @@ def main():
                    f"{cs_['budget']:g}): chosen {cs_['chosen'][0]} / {cs_['chosen'][1]}."
                    + ("" if cs_.get("budget_met", True) else
                       f" **No target meets val FA/min <= {cs_['budget']:g}**: chosen by the lowest val FA/min of a "
-                      f"prefix of R (by val precision)."), "",
+                      f"prefix of R (by val precision).")
+                   + (f" R is cut to that prefix: {cs_['R_before_cut']} -> {cs_['R_after_cut']} rules (the rest are "
+                      f"not part of the model)." if cs_.get("R_after_cut", 0) < cs_.get("R_before_cut", 0) else ""), "",
                    "| m-of-n target / residual target | R rules (A) | val onsets | rules used | val FA/min | "
                    "lowest val FA/min (its onsets) |",
                    "|---|---|---|---|---|---|"] + [

@@ -122,3 +122,10 @@ Run: `sumo_conf2_100/sync/20261209-175614_conf_noise_int10` (after the maps.json
   over-weights the stop junctions. All default targets are <= 0.8, so the near-only rule always qualifies.
   Next: targets above 0.86 (`--pr_target_select 0.9:0.8,...`). Then H2 (train frame P 0.95, 1004 onsets) should
   beat H1 (0.95, 931 onsets).
+- Targets 0.9-0.95 (runs `20261209-1818{37_conf_noise_t90,46_conf_noise_t90int10}`; the two are identical):
+  0.95 / 0.8 is chosen. Its best val prefix is a single rule, `dist_junction>={13,28} & must_yield & near` (≈ H1;
+  158 val onsets at FA/min 0.11; test event P 0.94 / 0.97 flipped). **But the final R keeps both rules.** The other
+  one is `near & 1 of {ped.h>0.02, t_junction<4.5}`, which is near-only. So the test numbers are unchanged:
+  0.83 / 0.91 / 0.45 and 0.82 / 0.91 / 0.53. The selection scores a prefix of R, but R is not cut to that prefix
+  (a bug: `sel_score` vs the restore of `sel_best`). Again no H2-like m-of-n rule appears, and the interventions
+  change nothing.
