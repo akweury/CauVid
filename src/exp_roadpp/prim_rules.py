@@ -1352,6 +1352,25 @@ def spread_beam(order, cov, B, per_onset=BEAM_PER_ONSET):
     return out
 
 
+def dominated_children(bits, p, cand, clb, tau):
+    """(2026-12-09, --pr_child_dominate) bool per child cand[i] of a parent (positive rows p): dominated, i.e. another
+    child covers >= tau of its train onsets, covers at least as many onsets and has at least its Wilson bound (ties:
+    the earlier one by the bound keeps its place). Such a child adds nothing the other does not: the confounding
+    benchmark's ~1000 children 'near the stop line & <some pedestrian atom>' are all narrower copies of 'a pedestrian
+    in view' and filled the --pr_children ahead of must-yield."""
+    cov = bits.cover(bits.P[cand] & p[None, :])                # (C, onsets)
+    f = cov.astype(np.float32)
+    n = f.sum(1)
+    inter = f @ f.T                                            # inter[g, r]: onsets of r that g covers too
+    rank = np.empty(len(cand), np.int64)
+    rank[np.argsort(-clb, kind="stable")] = np.arange(len(cand))
+    lb_g, lb_r, n_g, n_r = clb[:, None], clb[None, :], n[:, None], n[None, :]
+    better = (lb_g >= lb_r) & (n_g >= n_r) & ((lb_g > lb_r) | (n_g > n_r) | (rank[:, None] < rank[None, :]))
+    d = better & (inter >= tau * n_r - 1e-6)
+    np.fill_diagonal(d, False)
+    return d.any(0)
+
+
 def search(bits, args, forbid=(), trace=None, fam=None):
     """Candidate rules (tuples of atom indices) with >= min_onsets train onsets. trace (--pr_trace): {target rule
     (sorted tuple): {}} filled with, per depth, whether its sub-rules were in the beam (rank of the parent by the
@@ -1388,7 +1407,7 @@ def search(bits, args, forbid=(), trace=None, fam=None):
                 subs = [tuple(x for x in tg if x != a) for a in tg]
                 rec["parents"] = [{"parent": list(sb), "candidate": sb in cands, "rank": rk_.get(sb),
                                    "of": len(level), "in_beam": sb in bset} for sb in subs]
-        new = set()
+        new, n_dom, n_child = set(), 0, 0
         for r in beam:
             p, n = bits.masks(pad([r], L, K))
             p, n = p[0], n[0]
@@ -1402,7 +1421,12 @@ def search(bits, args, forbid=(), trace=None, fam=None):
             keep = (cpc[cand] < par_pc) | (cnc < par_nc)               # adds something
             cand, cnc = cand[keep], cnc[keep]
             clb = wilson(cpc[cand], cpc[cand] + w * cnc)
+            dom = (dominated_children(bits, p, cand, clb, args.pr_child_dominate)
+                   if args.pr_child_dominate > 0 and len(cand) > 1 else np.zeros(len(cand), bool))
+            n_dom += int(dom.sum())
+            n_child += len(cand)
             corder = np.argsort(-clb, kind="stable")
+            corder = corder[~dom[corder]]
             if fam is not None and args.pr_child_family > 0:      # at most k children per atom family
                 cnt_, pick_ = Counter(), []
                 for j in corder:
@@ -1418,7 +1442,7 @@ def search(bits, args, forbid=(), trace=None, fam=None):
             if args.pr_child_cover > 0:     # (2026-12-09) the widest children that are precise enough: the most
                 k_ = min(args.pr_child_cover, args.pr_children)     # positive rows at a bound >= --pr_child_floor
                 keep_lb = chosen_[:max(args.pr_children - k_, 0)]
-                okf = np.nonzero(clb >= args.pr_child_floor)[0]
+                okf = np.nonzero((clb >= args.pr_child_floor) & ~dom)[0]
                 wide = cand[okf[np.argsort(-cpc[cand][okf], kind="stable")]]
                 wide = [a for a in wide if a not in set(keep_lb.tolist())][:k_]
                 chosen_ = np.concatenate([keep_lb, np.asarray(wide, dtype=np.int64)])
@@ -1431,8 +1455,11 @@ def search(bits, args, forbid=(), trace=None, fam=None):
                         rec.setdefault("children", []).append(
                             {"parent": list(r), "atom": int(a_), "child_rank": rk_c, "of": len(cand),
                              "chosen": bool(np.isin(a_, chosen_)),
-                             "why_not": None if len(pos_) else "not a child (< min onsets with the parent, "
-                                                                   "or adds nothing)"})
+                             "rank_undominated": (int((clb[~dom] > clb[pos_[0]]).sum()) if len(pos_) and not
+                                                  dom[pos_[0]] else None) if args.pr_child_dominate > 0 else None,
+                             "of_undominated": int((~dom).sum()) if args.pr_child_dominate > 0 else None,
+                             "why_not": "not a child (< min onsets with the parent, or adds nothing)" if not len(pos_) else
+                             "dominated by another child (--pr_child_dominate)" if dom[pos_[0]] else None})
             for a in chosen_:
                 new.add(tuple(sorted(r + (int(a),))))
         new = [r for r in new if r not in cands]
@@ -1444,7 +1471,9 @@ def search(bits, args, forbid=(), trace=None, fam=None):
         for i in np.nonzero(ok)[0]:
             cands[new[i]] = (pc[i], nc[i])
         level_lb, level_cov = wilson(pc, pc + w * nc)[ok], cov[ok]
-        print(f"[Prim] depth {_depth}: beam {len(beam)}, {len(level)} new candidates")
+        print(f"[Prim] depth {_depth}: beam {len(beam)}, {len(level)} new candidates"
+              + (f"; {n_dom} of {n_child} children dominated (--pr_child_dominate {args.pr_child_dominate})"
+                 if args.pr_child_dominate > 0 else ""))
     return list(cands)
 
 
@@ -2164,6 +2193,11 @@ def main():
                              "hundreds of narrow, perfectly precise children (2026-12-09: the confounding benchmark's "
                              "must-yield ranked 1621 of 2215 children of 'near the stop line')")
     parser.add_argument("--pr_child_floor", type=float, default=0.6)
+    parser.add_argument("--pr_child_dominate", type=float, default=0.0,
+                        help="> 0 (tau): a beam parent's child is dropped before the --pr_children are chosen if "
+                             "another child covers >= tau of its train onsets, at least as many onsets in all, at a "
+                             "Wilson bound at least its own (2026-12-09: ~1000 children 'near the stop line & <a "
+                             "pedestrian atom>', each a narrower copy of 'a pedestrian in view', crowded out must-yield)")
     parser.add_argument("--pr_child_family", type=int, default=0,
                         help="> 0: a beam parent's children hold at most this many atoms of one family (the name "
                              "without cut and window), so cut / window variants do not fill the --pr_children")
@@ -4246,8 +4280,10 @@ def main():
                                                               if v["candidate"] else "no candidate")))
             for v in sr.get("children") or []:
                 out.append(f"child of " + " & ".join(nm_(a) for a in v["parent"]) + ": "
-                           + (v["why_not"] or f"rank {v['child_rank']}/{v['of']} "
-                              f"({'chosen' if v['chosen'] else 'not chosen'})"))
+                           + (v["why_not"] or f"rank {v['child_rank']}/{v['of']}"
+                              + (f", {v['rank_undominated']}/{v['of_undominated']} undominated"
+                                 if v.get("of_undominated") is not None else "")
+                              + f" ({'chosen' if v['chosen'] else 'not chosen'})"))
             return "<br>".join(out) or "-"
         md += ["", f"## Trace of given rules (--pr_trace {Path(args.pr_trace).name}): where they drop out", "",
                f"Beam {args.pr_beam}, children {args.pr_children} per parent, min onsets {args.pr_min_onsets}; keep: "
