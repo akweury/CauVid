@@ -64,3 +64,32 @@ i.e. ≈ H2. GBM on the same noisy atoms: 0.80 / 0.92 / 0.58 and 0.79 / 0.92 / 0
   - *Real-world-feasible track* (also on ROAD++): no re-simulation. See the options in the conversation of
     2026-12-09; to be filled in once chosen.
 - Pending: the results of both tracks; k-vs-false-alarm curves; GBM given the same k.
+
+## 6. Route B (natural experiment, real-world feasible): negative on this benchmark (2026-12-09)
+
+Test: H6 = `near & ped.count>=1 & !must_yield`, the term H2 adds to H1. Observational data alone can reject it only
+if its train / val precision is low. Runs: `sumo_conf2_{100,90}/sync/2026120917332*_conf_noise_h6`.
+
+| | eps 0.1 | eps 0.2 | eps 0.3 |
+|---|---|---|---|
+| rho 1: train / val precision | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| rho 0.9: train / val precision | 0.77 / 1.00 | 0.90 / 1.00 | 0.94 / 1.00 |
+| test event precision (both rho) | 0.04-0.11 | 0.00-0.32 | 0.00-0.52 |
+
+- At rho 1 the term is perfectly precise on observational data at every eps: route B cannot reject it.
+- At rho 0.9 it is borderline only at eps 0.1 (train 0.77; val too small: 1.00). At eps >= 0.2 it looks precise again,
+  because the noise hides more stop junctions among the videos with "a pedestrian and no stop sign seen".
+  Rule of thumb: natural variation can identify the cause only when eps is clearly below 1 - rho.
+- Decision: route B is reported as a negative result; no selection code for it.
+- Caveat: the rho 0.9 flipped eps 0.3 cell of that run was overwritten by the eps 0.2 run (output folder clash, below).
+  The train / val columns above are from the independent-test runs, which are intact.
+
+## 7. Data integrity note (2026-12-09)
+
+Two prim_rules runs that ended in the same second wrote into one output folder (`config.sync_dir` used
+seconds-only names). Affected files (identical JSON):
+- `sumo_conf2_100/sync/20261209-145650_conf_noise_domS`: independent eps 0.1 = eps 0.2. The strict-pruning numbers for
+  those two cells in `notes_search_pruning.md` (e.g. "strict 0.83 / 0.92") may belong to the other eps. Rerun before
+  quoting them.
+- `sumo_conf2_90/sync/20261209-173323_conf_noise_h6`: flipped eps 0.2 = eps 0.3.
+Fixed in `config.sync_dir` (a new folder per run, suffix `_2`, `_3`, ...). No other sweep folder has duplicates.
