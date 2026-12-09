@@ -319,3 +319,51 @@ Expected:
 - At rho 1 the shortcut stays in the Rashomon set and is "indistinguishable".
 - At rho 0.9 with a small eps, screening off removes part of it.
 - With a larger eps, screening off is fooled (route B, section 6).
+
+## 16. Robustness sweep of section 12 (2026-12-09)
+
+Flags: strict dominance, `--pr_int sumo_conf2_100_do --pr_int_mode family --pr_int_ban_scope group --pr_r_mode
+precise --pr_hp_prec 0.9`.
+
+### Noise (rho 1, k = 10): `sumo_conf2_100/sync/20261209-222653_conf_noise_hpsweep`. Test @ FA budget 0.25: R / P / FA/min
+
+| eps | ceiling (val R, P) | R + T independent | GBM independent | R + T flipped | GBM flipped |
+|---|---|---|---|---|---|
+| 0.1 | 0.91, 0.95 | 0.908 / 0.944 / 0.13 | 0.916 / 0.795 / 0.58 | 0.917 / 0.951 / 0.13 | 0.917 / 0.791 / 0.66 |
+| 0.2 | 0.82, 0.91 | 0.779 / 0.919 / 0.17 | 0.840 / 0.786 / 0.56 | 0.815 / 0.926 / 0.18 | 0.815 / 0.770 / 0.66 |
+| 0.3 | 0.70, 0.90 | 0.557 / 0.859 / 0.22 | 0.649 / 0.727 / 0.61 | **0.643 / 0.923 / 0.14** | **0.387 / 0.607 / 0.67** |
+
+- Precision stays at 0.86-0.95 at every eps. Recall follows the ceiling, i.e. the share of stop signs that are seen.
+  The shortcut never returns (3276 pedestrian atoms banned in each run).
+- Flipped test: same recall as the GBM at eps 0.1 / 0.2 with 3.7-5x fewer false alarms. At eps 0.3 the rules are
+  better on recall too (0.64 vs 0.39): the GBM leans on the pedestrian, which is gone at the flipped stop junctions.
+- Independent test at eps 0.2 / 0.3: lower recall than the GBM (0.78 vs 0.84; 0.56 vs 0.65). The GBM recovers some
+  hidden-stop brakes through the pedestrian, which is present at half of them there; this does not transfer
+  (flipped). Report it as the price of refusing the confounder.
+- rho 0.9: the run finished on the server but is not synced yet. Note: it used the rho 1 do(distractor) dataset.
+
+### Intervention budget (rho 1, eps 0.1; k = 1, 2, 5; seeds 0-2): `..._conf_noise_hpk<k>s<seed>`. Flipped test @0.25
+
+| k | seed 0 | seed 1 | seed 2 | onsets in the sampled pairs (s0 / s1 / s2) |
+|---|---|---|---|---|
+| 1 | 0.917 / 0.824 / 0.53 | same | same | 0 / 2 / 2 |
+| 2 | 0.917 / 0.824 / 0.53 | 0.917 / 0.828 / 0.51 | 0.917 / 0.824 / 0.53 | 0 / 2 / 2 |
+| 5 | 0.917 / 0.870 / 0.37 | 0.911 / 0.836 / 0.48 | 0.917 / 0.870 / 0.37 | 2 / 8 / 6 |
+| 10 | 0.917 / 0.951 / 0.13 (sec. 12) | | | 18 |
+
+- **For k <= 5, no atom is flagged, so no family is banned.** The two-sided sign test cannot reach p < 0.05 with
+  fewer than 6 non-tied pairs (the smallest p is 2 · 0.5^n; for n = 5 it is 0.0625). Only the rule-level paired
+  contrast acts (k = 5: 17 of 336 rules dropped), and pedestrian rules enter R (e.g. `ped.largest:h>0.02 & near`,
+  val P 1.00). Hence the k <= 5 numbers are close to no interventions (0.82 / 0.53).
+- Many sampled pairs contain **no brake at all** (0 onsets for k = 1, 2 with seed 0). A pair without a brake says
+  nothing about whether the pedestrian causes braking.
+- Conclusion: the family test is the right idea but the wrong statistics for small budgets. The intervention is
+  (near-)deterministic: which atoms describe the removed pedestrian is not a statistical question.
+
+Proposed fix (to discuss):
+1. Identify the atoms that describe the removed entity **deterministically** within one pair: recompute the atoms of
+   the with-distractor arm with that agent's boxes deleted. The atoms that change are its description;
+   frame-aligned, no sign test.
+2. Treat the causal question separately: in pairs **with brakes**, did the brakes stay? Count the informative pairs
+   (with onsets) whose brakes are unchanged vs changed. Ban if >= m informative pairs and (almost) no change.
+3. Sample the intervention pairs at brake events, so that every pair is informative.
