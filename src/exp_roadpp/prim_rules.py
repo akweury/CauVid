@@ -2275,6 +2275,9 @@ def main():
                              "train precision is higher by more than this, unless it covers --pr_comp_cov_gain more "
                              "of the residual onsets (2026-12-09)")
     parser.add_argument("--pr_comp_cov_gain", type=float, default=0.1)
+    parser.add_argument("--pr_comp_marginal", type=str, default="False",
+                        help="True: in the compression an invented rule replaces a carried (kept) rule only if its "
+                             "rows beyond the carried rule's have train precision >= --pr_min_prec (2026-12-09)")
     parser.add_argument("--pr_child_cover", type=int, default=0,
                         help="> 0: this many of a beam parent's --pr_children children are the ones with the most "
                              "positive rows among those with a Wilson bound >= --pr_child_floor (the rest by the bound): "
@@ -3267,6 +3270,14 @@ def main():
                                         and p_r < best_p - args.pr_comp_prec_drop
                                         and on_r < best_on * (1.0 + args.pr_comp_cov_gain)):
                                     continue
+                                # (--pr_comp_marginal, 2026-12-09) the invented rule replaces a carried one only if
+                                # what it adds is itself precise: its train rows beyond the carried rule's reach
+                                # --pr_min_prec (a fixed coverage gain was no criterion: the onsets a noisy cause
+                                # hides are ~10%, and the generic option that "recovers" them adds mostly false rows)
+                                if args.pr_comp_marginal == "True" and best is not None and best.get("carried"):
+                                    inc_ = fires(r, "train") & ~fires(best, "train")
+                                    if inc_.any() and stats(inc_, "train")[0] < args.pr_min_prec:
+                                        continue
                                 best, best_on, best_p = r, on_r, float(p_r)
                         if best is None or best_on < args.pr_min_onsets:
                             break
