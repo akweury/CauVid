@@ -2275,6 +2275,19 @@ def main():
                              "train precision is higher by more than this, unless it covers --pr_comp_cov_gain more "
                              "of the residual onsets (2026-12-09)")
     parser.add_argument("--pr_comp_cov_gain", type=float, default=0.1)
+    parser.add_argument("--pr_r_mode", type=str, default="compress", choices=["compress", "precise"],
+                        help="how R is built: compress (m-of-n / weighted invention, the target chosen on val) or "
+                             "precise (2026-12-09, the user: precision first - the kept rules with val event precision "
+                             ">= --pr_hp_prec on >= --pr_hp_videos videos, a greedy cover by them whose union stays at "
+                             "that precision, <= --pr_hp_max rules, then a merge of rules that differ only in cuts / "
+                             "windows when the merged rule stays at that precision; the completion uses the same bar)")
+    parser.add_argument("--pr_hp_prec", type=float, default=0.9)
+    parser.add_argument("--pr_hp_videos", type=int, default=3, help="videos a precise rule detects an onset in")
+    parser.add_argument("--pr_hp_max", type=int, default=12, help="rules of the precision-first R at most")
+    parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
+                        help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
+                             "<= --pr_select_budget; rp (2026-12-09) = the highest recall x event precision of a prefix "
+                             "of R (within the budget if any prefix is), the chosen prefix becomes R")
     parser.add_argument("--pr_comp_marginal", type=str, default="False",
                         help="True: in the compression an invented rule replaces a carried (kept) rule only if its "
                              "rows beyond the carried rule's have train precision >= --pr_min_prec (2026-12-09)")
@@ -3106,7 +3119,7 @@ def main():
             FA/min <= budget, then (the lowest val FA/min of a prefix, its val onsets) for the fallback when no
             target meets the budget; the val frames with this compression's bound atoms."""
             if not Rset:
-                return 0, 0, 0.0, float("inf"), 0, 0, []
+                return 0, 0, 0.0, float("inf"), 0, 0, [], (0.0, 0, 0, 0.0, 0.0, 0.0)
             order_ = sorted(range(len(Rset)), key=lambda i: -Rset[i].get("val_precision", 0.0))
             cum = []
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
@@ -3119,6 +3132,7 @@ def main():
                         per.append(event_counts(u_, o_, a_, args.pr_episode_gap, args.pr_event_lead))
                     cum.append(per)
             best_, low_ = (0, 0, 0.0), (float("inf"), 0, 0)
+            rp_in, rp_all = None, None      # (recall x event precision, prefix, onsets, recall, precision, FA/min)
             for k in range(len(order_)):
                 acc = [sum(c[k][j] for c in cum) for j in range(5)]
                 fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
@@ -3126,7 +3140,14 @@ def main():
                     best_ = (int(acc[2]), k + 1, float(fa))
                 if (fa, -acc[2]) < (low_[0], -low_[1]):
                     low_ = (float(fa), int(acc[2]), k + 1)
-            return best_ + low_ + (order_,)
+                rec_ = acc[2] / max(acc[3], 1)
+                prc_ = acc[0] / max(acc[0] + acc[1], 1)
+                t_ = (rec_ * prc_, k + 1, int(acc[2]), rec_, prc_, float(fa))
+                if rp_all is None or t_[0] > rp_all[0]:
+                    rp_all = t_
+                if fa <= budget and (rp_in is None or t_[0] > rp_in[0]):
+                    rp_in = t_
+            return best_ + low_ + (order_,) + (rp_in or rp_all or (0.0, 0, 0, 0.0, 0.0, 0.0),)
 
         for tp_sel, rp_sel in tsel:
             args.pr_target_prec, args.pr_res_prec = tp_sel, rp_sel
@@ -3385,9 +3406,12 @@ def main():
             inv_rep["missed_train"] = [list(bits["train"].onsets[i]) for i in np.nonzero(~covR)[0]]
             if len(tsel) > 1:
                 sc_ = sel_score(sets["R"], args.pr_select_budget)
+                rp_ = sc_[7]
                 sel_log.append({"target": tp_sel, "res_target": rp_sel, "val_det": sc_[0], "rules_used": sc_[1],
                                 "val_fa": sc_[2], "R": len(sets["R"]), "A": len(sets["A"]),
-                                "min_val_fa": sc_[3], "det_at_min_fa": sc_[4]})
+                                "min_val_fa": sc_[3], "det_at_min_fa": sc_[4],
+                                "rp": rp_[0], "rp_rules": rp_[1], "rp_recall": rp_[3], "rp_precision": rp_[4],
+                                "rp_fa": rp_[5]})
                 print(f"[Prim] compression targets {tp_sel} / {rp_sel}: R {len(sets['R'])} rules (A {len(sets['A'])}); "
                       f"val onsets at FA/min <= {args.pr_select_budget}: {sc_[0]} ({sc_[1]} rules, {sc_[2]:.2f})",
                       flush=True)
@@ -3397,6 +3421,11 @@ def main():
                 # the prefix this score was measured on (2026-12-09: R used to keep every rule, so a rule the
                 # selection had left out, e.g. near-only after the cause, came back into the final model)
                 n_use_ = sc_[1] if sc_[0] > 0 else sc_[5]
+                if args.pr_select_metric == "rp":   # (2026-12-09, the user) val recall x event precision: a few
+                    key_ = (1, rp_[0], -rp_[5])     # more onsets bought with many false alarms do not win
+                    n_use_ = rp_[1]
+                print(f"[Prim]   recall x precision (val): {rp_[0]:.3f} = {rp_[3]:.3f} x {rp_[4]:.3f} with {rp_[1]} "
+                      f"rules, FA/min {rp_[5]:.2f}", flush=True)
                 if sel_best is None or key_ > sel_best[2]:
                     sel_best = (sc_[0], dict(n_use=n_use_, order=list(sc_[6]),
                         base=base, n_merged=n_merged, clusters=clusters, big=big, small=small, bound_req=bound_req,
@@ -3427,6 +3456,114 @@ def main():
             print(f"[Prim] compression: chosen targets {S_['tp']} / {S_['rp']} (val onsets {sel_best[0]})"
                   + ("" if met_ else f"; NO target meets val FA/min <= {args.pr_select_budget}: chosen by the lowest "
                      f"val FA/min ({-sel_best[2][1]:.2f})"), flush=True)
+        # 2c'. precision-first R (--pr_r_mode precise, 2026-12-09, the user: precision comes first - rules that hold on
+        # several videos at a high precision, their union's recall as the ceiling, then a greedy cover by them (each
+        # increment precise too) and a merge of rules that differ only in cuts / windows when the merge stays precise;
+        # a cap on the number of rules, but no precision traded for fewer rules)
+        hp_rep = None
+        if args.pr_r_mode == "precise" and sets.get("p1"):
+            t_hp = time.time()
+            hp = args.pr_hp_prec
+            L_ = args.pr_event_lead
+            cand_ = [r for r in sets["p1"] if all(l[0] == "x" for l in [r["core"]] + list(r["ev"]))]   # (their
+            # stored val precision is per frame: the event precision is measured below)
+            vfr = []
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                    a_ = np.asarray(a_, bool)
+                    F_ = np.stack([fires(r, "val", Xf, Bf) for r in cand_], 1) if cand_ else np.zeros((len(Xf), 0), bool)
+                    vfr.append((F_ & ~a_[:, None], list(o_), a_))
+            n_on_v = sum(len(o_) for _F, o_, _a in vfr)
+
+            def ev_of(get_f):            # val event counts of an alarm mask per video
+                acc = [0, 0, 0, 0, 0]
+                for k_, (F_, o_, a_) in enumerate(vfr):
+                    acc = [x + y for x, y in zip(acc, event_counts(get_f(k_), o_, a_, args.pr_episode_gap, L_))]
+                return acc
+            det_c, vids_c, evc = [], np.zeros(len(cand_), np.int64), np.zeros((len(cand_), 5), np.int64)
+            for ci in range(len(cand_)):
+                ds_ = set()
+                for k_, (F_, o_, a_) in enumerate(vfr):
+                    f_ = F_[:, ci]
+                    hit_ = [j for j, o in enumerate(o_) if f_[max(0, o - L_):max(0, o - MIN_LEAD)].any()]
+                    ds_.update((k_, j) for j in hit_)
+                    vids_c[ci] += bool(hit_)
+                det_c.append(ds_)
+                evc[ci] = ev_of(lambda k_: vfr[k_][0][:, ci])
+            eprec_c = evc[:, 0] / np.maximum(evc[:, 0] + evc[:, 1], 1)
+            elig = [ci for ci in range(len(cand_)) if eprec_c[ci] >= hp and vids_c[ci] >= args.pr_hp_videos]
+            if elig:
+                ceil_acc = ev_of(lambda k_: vfr[k_][0][:, elig].any(1))
+            else:
+                ceil_acc = [0, 0, 0, max(n_on_v, 1), 1]
+            sel_, covered = [], set()
+            cur = [np.zeros(len(F_), bool) for F_, _o, _a in vfr]
+            cur_acc = [0, 0, 0, n_on_v, 1]
+            tried_ = set()
+            while len(sel_) < args.pr_hp_max:
+                gains = sorted(((len(det_c[ci] - covered), eprec_c[ci], ci) for ci in elig if ci not in tried_),
+                               reverse=True)
+                gains = [g for g in gains if g[0] >= args.pr_min_val_onsets]
+                if not gains:
+                    break
+                took = False
+                for g_, _p, ci in gains[:20]:
+                    tried_.add(ci)
+                    acc = ev_of(lambda k_: cur[k_] | vfr[k_][0][:, ci])
+                    if acc[0] / max(acc[0] + acc[1], 1) >= hp:      # the union stays precise
+                        sel_.append(ci)
+                        covered |= det_c[ci]
+                        cur = [cur[k_] | vfr[k_][0][:, ci] for k_ in range(len(vfr))]
+                        cur_acc = acc
+                        took = True
+                        break
+                if not took:
+                    break
+            # merge: rules that differ only in cuts / windows -> one rule over OR literals, if it stays precise
+            R_hp = [dict(cand_[ci], val_precision=float(eprec_c[ci])) for ci in sel_]
+            merged_n = 0
+            grp_ = defaultdict(list)
+            for k_, ci in enumerate(sel_):
+                at_ = [cand_[ci]["core"][1]] + [l[1] for l in cand_[ci]["ev"]]
+                st_ = [atom_parts(names[a])[0] for a in at_]
+                key_ = tuple(sorted(st_)) if len(set(st_)) == len(st_) else ("#", k_)
+                grp_[key_].append((k_, at_))
+            out_R, done_ = [], set()
+            for key_, mem_ in grp_.items():
+                if len(mem_) < 2 or key_[0] == "#":
+                    continue
+                ss_ = defaultdict(set)
+                for _k, at_ in mem_:
+                    for a in at_:
+                        ss_[atom_parts(names[a])[0]].add(a)
+                lits_ = [("x", next(iter(v))) if len(v) == 1 else ("m", tuple(sorted(v))) for _st, v in sorted(ss_.items())]
+                mr_ = conj(lits_)
+                with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                    accm = [0, 0, 0, 0, 0]
+                    for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
+                        Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                        accm = [x + y for x, y in zip(accm, event_counts(fires(mr_, "val", Xf, Bf) & ~np.asarray(a_, bool),
+                                                                          o_, a_, args.pr_episode_gap, L_))]
+                pm_ = accm[0] / max(accm[0] + accm[1], 1)
+                if pm_ >= hp:
+                    out_R.append(dict(mr_, val_precision=float(pm_), merged=len(mem_)))
+                    done_.update(k for k, _a in mem_)
+                    merged_n += len(mem_) - 1
+            out_R += [r for k_, r in enumerate(R_hp) if k_ not in done_]
+            if out_R:
+                sets["R"] = out_R
+            ev_ = lambda a: (a[2] / max(a[3], 1), a[0] / max(a[0] + a[1], 1), a[1] / max(a[4] / FPS / 60, 1e-9))
+            hp_rep = {"prec": hp, "videos": args.pr_hp_videos, "max": args.pr_hp_max, "candidates": len(cand_),
+                      "eligible": len(elig), "ceiling": ev_(ceil_acc), "selected": len(sel_), "merged": merged_n,
+                      "R": len(out_R), "R_val": ev_(cur_acc),
+                      "rules": [{"rule": rule_text(cand_[ci]), "val_precision": float(eprec_c[ci]),
+                                 "val_onsets": len(det_c[ci]), "videos": int(vids_c[ci])} for ci in sel_]}
+            inv_rep["precise"] = hp_rep
+            print(f"[Prim] precision-first R (>= {hp}, >= {args.pr_hp_videos} videos): {len(elig)} of {len(cand_)} "
+                  f"rules eligible, their union recall {hp_rep['ceiling'][0]:.3f} / precision {hp_rep['ceiling'][1]:.3f}; "
+                  f"{len(sel_)} chosen ({merged_n} merged away) -> R {len(out_R)}: val recall {hp_rep['R_val'][0]:.3f}, "
+                  f"precision {hp_rep['R_val'][1]:.3f}; {time.time() - t_hp:.0f} s", flush=True)
         # 2d. coverage completion (2026-12-08, the user: the kept rules that hold before a missed onset but are not in R):
         # kept rules added to R greedily by the val onsets R misses that they detect, while the increment is precise
         # on val events (marginal event precision >= pr_min_prec, >= pr_min_val_onsets new onsets)
@@ -3476,7 +3613,8 @@ def main():
                     tried.add(i)
                     acc = ev_tot(lambda k_: vids_[k_][0] | vids_[k_][1][:, i])
                     d_tp, d_fp, d_det = acc[0] - base_acc[0], acc[1] - base_acc[1], acc[2] - base_acc[2]
-                    if d_det >= args.pr_min_val_onsets and d_tp / max(d_tp + d_fp, 1) >= args.pr_min_prec:
+                    if d_det >= args.pr_min_val_onsets and d_tp / max(d_tp + d_fp, 1) >= (
+                            max(args.pr_min_prec, args.pr_hp_prec) if args.pr_r_mode == "precise" else args.pr_min_prec):
                         pick = (i, acc, d_det, d_fp)
                         break
                 if pick is None:
@@ -4223,6 +4361,18 @@ def main():
                   f"Wilson lower bound over the val onsets >= {args.pr_min_lb}. ")
                + 
                f"Time {t_inv:.0f} s.", ""]
+        hq_ = inv_rep.get("precise")
+        if hq_:
+            md += [f"Precision-first R (--pr_r_mode precise): kept rules with val event precision >= {hq_['prec']:g} that "
+                   f"detect onsets in >= {hq_['videos']} val videos: {hq_['eligible']} of {hq_['candidates']}; their "
+                   f"union (the ceiling at this precision): val recall {hq_['ceiling'][0]:.3f}, precision "
+                   f"{hq_['ceiling'][1]:.3f}, FA/min {hq_['ceiling'][2]:.2f}. Greedy cover (each increment keeps the "
+                   f"union >= {hq_['prec']:g}, <= {hq_['max']} rules): {hq_['selected']} rules, {hq_['merged']} merged "
+                   f"away -> R {hq_['R']}: val recall {hq_['R_val'][0]:.3f}, precision {hq_['R_val'][1]:.3f}, FA/min "
+                   f"{hq_['R_val'][2]:.2f}.", "",
+                   "| chosen rule (in order) | val event precision | val onsets | videos |", "|---|---|---|---|"] + [
+                f"| {r_['rule']} | {r_['val_precision']:.2f} | {r_['val_onsets']} | {r_['videos']} |"
+                for r_ in hq_["rules"]] + [""]
         cp_ = inv_rep.get("complete")
         if cp_ is not None:
             md += [f"Coverage completion (--pr_complete): {len(cp_['added'])} of {cp_['candidates']} kept rules added to R "
