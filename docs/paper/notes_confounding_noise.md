@@ -93,3 +93,24 @@ seconds-only names). Affected files (identical JSON):
   quoting them.
 - `sumo_conf2_90/sync/20261209-173323_conf_noise_h6`: flipped eps 0.2 = eps 0.3.
 Fixed in `config.sync_dir` (a new folder per run, suffix `_2`, `_3`, ...). No other sweep folder has duplicates.
+
+## 8. Route A, first valid run (k = 10, rho 1, eps 0.1) and a correction to section 4 (2026-12-09)
+
+Run: `sumo_conf2_100/sync/20261209-175614_conf_noise_int10` (after the maps.json fix; the 17:41 run is invalid).
+
+- The interventional data separates the hypotheses (20 videos, 18 onsets), event P / R / FA/min:
+  H1 1.00 / 1.00 / 0.00; H2 0.95 / 1.00 / 0.18; H4 near only 0.90 / 1.00 / 0.35; H6 0.00 / 0.00 / 0.18.
+- 30 of 336 kept rules were dropped (all pedestrian rules), **but the final R is unchanged**:
+  independent 0.85 / 0.92 / 0.41, flipped 0.83 / 0.92 / 0.50, identical to the run without interventions.
+- Reason: R never contained a pedestrian rule. R is one m-of-n rule,
+  `t_junction<2.6@[0-20) & 2 of {must_yield, t_junction<2.6@[5-10), a_req_stop<4.2}`, val event P 0.71, test event
+  P 0.72, which is essentially H4 (near only). All four compression targets give this same rule: it meets the m-of-n
+  target on frame precision (0.86) and the val budget FA/min <= 1 (0.97), and it has the most val onsets (177 vs
+  159 for H1). The timing corrector then removes most of its false alarms. The H2-like rule exists only in Form B
+  (`near & [1.63 must_yield + 0.29 ped.hw + ...] >= 0.36`, test event 0.85), which was not chosen.
+- **Correction to claims 1-2 (section 4):** "the learner picks H2" was a coincidence of the final numbers.
+  With noise, the learner's selection moves to near-only (H4), not to the confounder. The pedestrian plays no role
+  in R. The hypothesis comparison (H1 vs H2 on val) is still right; the learner simply does not reach H2 because its
+  selection rule (most onsets at frame precision >= target, FA/min <= 1) prefers H4.
+- Consequence: filtering the kept pool cannot move R. Next: a tighter selection budget (`--pr_select_budget 0.25`),
+  with and without `--pr_int`, to see whether R then becomes H1 or H2.
