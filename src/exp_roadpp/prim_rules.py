@@ -2270,6 +2270,11 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_comp_prec_drop", type=float, default=0.0,
+                        help="> 0: in the compression an invented rule does not replace a carried (kept) rule whose "
+                             "train precision is higher by more than this, unless it covers --pr_comp_cov_gain more "
+                             "of the residual onsets (2026-12-09)")
+    parser.add_argument("--pr_comp_cov_gain", type=float, default=0.1)
     parser.add_argument("--pr_child_cover", type=int, default=0,
                         help="> 0: this many of a beam parent's --pr_children children are the ones with the most "
                              "positive rows among those with a Wilson bound >= --pr_child_floor (the rest by the bound): "
@@ -3253,6 +3258,15 @@ def main():
                             # confounding benchmark lost its precise true rule to a less precise m-of-n with the
                             # distractor as one of its options)
                             if r is not None and (on_r > best_on or (on_r == best_on and p_r >= best_p)):
+                                # (--pr_comp_prec_drop, 2026-12-09) a few more onsets do not buy a clearly lower
+                                # precision: a precise carried rule stays unless the invented one covers
+                                # --pr_comp_cov_gain more of the residual onsets (the confounding benchmark with a
+                                # noisy cause: "near & >= 1 of {must yield, >= 28 m away}" replaced the precise
+                                # must-yield rule to cover the onsets the noise hides)
+                                if (args.pr_comp_prec_drop > 0 and best is not None and best.get("carried")
+                                        and p_r < best_p - args.pr_comp_prec_drop
+                                        and on_r < best_on * (1.0 + args.pr_comp_cov_gain)):
+                                    continue
                                 best, best_on, best_p = r, on_r, float(p_r)
                         if best is None or best_on < args.pr_min_onsets:
                             break
