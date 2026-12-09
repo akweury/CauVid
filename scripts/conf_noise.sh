@@ -12,6 +12,8 @@ OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 PREFIX=${PREFIX:-sumo_conf2_}
 RHOS=${RHOS:-"100 90"}
 NOISES=${NOISES:-"0.1 0.2 0.3"}
+EXTRA=${EXTRA:-}                 # further prim_rules flags (e.g. "--pr_child_cover 50")
+TAG=${TAG:-}                     # a name for them (log / summary names)
 mkdir -p logs
 log() { echo "[cn] $* ($(date '+%F %T'))"; }
 JOBS=()
@@ -22,20 +24,21 @@ for j in "${JOBS[@]}"; do
   E=${j%%:*}; N=${j##*:}
   [ -d "$OUT_ROOT/$E/step_dataset_output/atoms" ] || { log "missing dataset of $E (scripts/conf_bench.sh first)"; continue; }
   ( ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $E --machine dgx-jing --pr_workers 8 --pr_head AV-Brake \
-      --pr_timing True --pr_scorecard False --pr_bk_noise $N > logs/cn_${E}_n$N.log 2>&1 || log "$E eps $N FAILED (logs/cn_${E}_n$N.log)"
+      --pr_timing True --pr_scorecard False --pr_bk_noise $N $EXTRA > logs/cn${TAG}_${E}_n$N.log 2>&1 \
+      || log "$E eps $N FAILED (logs/cn${TAG}_${E}_n$N.log)"
     log "$E eps $N done" ) & sleep 3
   k=$((k + 1)); [ $((k % 4)) -eq 0 ] && wait
 done
 wait
 for R in $RHOS; do
-  OUT=$OUT_ROOT/$PREFIX$R/sync/$(date '+%Y%m%d-%H%M%S')_conf_noise
+  OUT=$OUT_ROOT/$PREFIX$R/sync/$(date '+%Y%m%d-%H%M%S')_conf_noise$TAG
   mkdir -p "$OUT"
   {
-    echo "# Confounding pair 1, rho $R/100: perception noise eps of the junction control (must stop vs a sidewalk pedestrian)"
+    echo "# Confounding pair 1, rho $R/100: perception noise eps of the junction control (must stop vs a sidewalk pedestrian) $EXTRA"
     for N in $NOISES; do for E in $PREFIX$R $PREFIX${R}_flip; do
-      p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/cn_${E}_n$N.log" | tail -1)
+      p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/cn${TAG}_${E}_n$N.log" | tail -1)
       echo; echo "## eps $N, $E (test: $([ $E = $PREFIX$R ] && echo 'C, D independent' || echo 'swapped'))"; echo
-      [ -n "$p" ] && [ -f "$p" ] || { echo "missing (logs/cn_${E}_n$N.log)"; tail -n 10 "logs/cn_${E}_n$N.log"; continue; }
+      [ -n "$p" ] && [ -f "$p" ] || { echo "missing (logs/cn${TAG}_${E}_n$N.log)"; tail -n 10 "logs/cn${TAG}_${E}_n$N.log"; continue; }
       cp "$p" "$OUT/prim_rules_${E}_n$N.md"; cp "${p%.md}.json" "$OUT/prim_rules_${E}_n$N.json"
       grep -E "^\| R: A \+ residual rules" "$p" | awk -F'|' '{print "R: " $3 " rules"}'
       sed -n '/^### R + timing corrector vs GBM at fixed/,/^| cause/p' "$p" | grep -E "^\| (FA|[0-9])"

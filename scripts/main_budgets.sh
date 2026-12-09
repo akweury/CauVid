@@ -32,6 +32,7 @@ flags() {      # flags <variant> <min lead frames>
     ev) echo "--pr_children 150 --pr_keep_event True" ;;   # keep test on val EVENTS (episodes), as the evaluation
     ev2) echo "--pr_children 150 --pr_keep_event True --pr_target_prec 0.5 --pr_res_prec 0.45" ;;  # + invention
     ev3) echo "--pr_children 150 --pr_keep_event True --pr_res_prec 0.45" ;;   # ev2 with the m-of-n target kept
+    cc50) echo "--pr_child_cover 50" ;;   # 50 of the 150 children by coverage at a bound >= 0.6 (2026-12-09)
     evs) echo "--pr_children 150 --pr_keep_event True --pr_target_select 0.8:0.7,0.65:0.55,0.5:0.45" ;;
   esac
 }

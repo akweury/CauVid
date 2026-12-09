@@ -1415,6 +1415,13 @@ def search(bits, args, forbid=(), trace=None, fam=None):
                 chosen_ = cand[np.array(pick_, dtype=np.int64)]
             else:
                 chosen_ = cand[corder[:args.pr_children]]
+            if args.pr_child_cover > 0:     # (2026-12-09) the widest children that are precise enough: the most
+                k_ = min(args.pr_child_cover, args.pr_children)     # positive rows at a bound >= --pr_child_floor
+                keep_lb = chosen_[:max(args.pr_children - k_, 0)]
+                okf = np.nonzero(clb >= args.pr_child_floor)[0]
+                wide = cand[okf[np.argsort(-cpc[cand][okf], kind="stable")]]
+                wide = [a for a in wide if a not in set(keep_lb.tolist())][:k_]
+                chosen_ = np.concatenate([keep_lb, np.asarray(wide, dtype=np.int64)])
             if trace is not None:
                 for tg, rec in trace.items():
                     if len(tg) == len(r) + 1 and set(r) < set(tg):
@@ -2150,6 +2157,13 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_child_cover", type=int, default=0,
+                        help="> 0: this many of a beam parent's --pr_children children are the ones with the most "
+                             "positive rows among those with a Wilson bound >= --pr_child_floor (the rest by the bound): "
+                             "a cause that covers most onsets at a slightly lower precision is not crowded out by "
+                             "hundreds of narrow, perfectly precise children (2026-12-09: the confounding benchmark's "
+                             "must-yield ranked 1621 of 2215 children of 'near the stop line')")
+    parser.add_argument("--pr_child_floor", type=float, default=0.6)
     parser.add_argument("--pr_child_family", type=int, default=0,
                         help="> 0: a beam parent's children hold at most this many atoms of one family (the name "
                              "without cut and window), so cut / window variants do not fill the --pr_children")
