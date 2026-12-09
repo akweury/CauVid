@@ -1371,6 +1371,36 @@ def dominated_children(bits, p, cand, clb, tau):
     return d.any(0)
 
 
+def dominated_children_strict(bits, p, n, cand, pc, nc, chunk=64):
+    """(2026-12-09, --pr_child_dom_mode strict) bool per child cand[i] of a parent (positive rows p, packed negative
+    rows n; pc / nc: the children's positive / negative rows): strictly dominated, i.e. another child g with
+    TP(r) <= TP(g) and FP(g) <= FP(r) (row sets, train), one of them proper. The relevancy of subgroup discovery
+    (Lavrac & Gamberger 2005; Garriga, Kralj & Lavrac, JMLR 2008): g is at least as good under every measure that
+    rises with TP and falls with FP, and so is every extension g & x against r & x, so the beam loses nothing.
+    Children with equal TP and FP (observationally equivalent: a cause and a perfect confounder) are both kept.
+    The negatives are the subsample the search sees (--pr_neg_keep)."""
+    cov = bits.cover(bits.P[cand] & p[None, :])
+    f = cov.astype(np.float32)
+    sub = (f @ f.T) >= f.sum(1)[None, :] - 0.5                 # onsets of r within those of g: necessary
+    cols = np.nonzero(p)[0]
+    pk = np.packbits(bits.P[cand][:, cols], axis=1)            # positive rows within the parent's
+    nb = np.nonzero(n)[0]
+    nk = bits.Nb[cand][:, nb] & n[nb][None, :]                 # negative bytes within the parent's
+    out = np.zeros(len(cand), bool)
+    for r in range(len(cand)):
+        gs = np.nonzero(sub[:, r] & (pc >= pc[r]) & (nc <= nc[r]) & ((pc > pc[r]) | (nc < nc[r])))[0]
+        if not len(gs):
+            continue
+        gs = gs[np.argsort(-pc[gs], kind="stable")]           # the widest first: the likeliest dominators
+        for b in range(0, len(gs), chunk):
+            g = gs[b:b + chunk]
+            ok = ~(pk[r][None, :] & ~pk[g]).any(1) & ~(nk[g] & ~nk[r][None, :]).any(1)
+            if ok.any():
+                out[r] = True
+                break
+    return out
+
+
 def search(bits, args, forbid=(), trace=None, fam=None):
     """Candidate rules (tuples of atom indices) with >= min_onsets train onsets. trace (--pr_trace): {target rule
     (sorted tuple): {}} filled with, per depth, whether its sub-rules were in the beam (rank of the parent by the
@@ -1421,8 +1451,12 @@ def search(bits, args, forbid=(), trace=None, fam=None):
             keep = (cpc[cand] < par_pc) | (cnc < par_nc)               # adds something
             cand, cnc = cand[keep], cnc[keep]
             clb = wilson(cpc[cand], cpc[cand] + w * cnc)
-            dom = (dominated_children(bits, p, cand, clb, args.pr_child_dominate)
-                   if args.pr_child_dominate > 0 and len(cand) > 1 else np.zeros(len(cand), bool))
+            if args.pr_child_dominate > 0 and len(cand) > 1:
+                dom = (dominated_children_strict(bits, p, n, cand, cpc[cand], cnc)
+                       if args.pr_child_dom_mode == "strict" else
+                       dominated_children(bits, p, cand, clb, args.pr_child_dominate))
+            else:
+                dom = np.zeros(len(cand), bool)
             n_dom += int(dom.sum())
             n_child += len(cand)
             corder = np.argsort(-clb, kind="stable")
@@ -2198,6 +2232,11 @@ def main():
                              "another child covers >= tau of its train onsets, at least as many onsets in all, at a "
                              "Wilson bound at least its own (2026-12-09: ~1000 children 'near the stop line & <a "
                              "pedestrian atom>', each a narrower copy of 'a pedestrian in view', crowded out must-yield)")
+    parser.add_argument("--pr_child_dom_mode", type=str, default="relaxed", choices=("relaxed", "strict"),
+                        help="relaxed: the rule above (train onsets, tau, Wilson bound; a heuristic: it may drop a "
+                             "parent whose extensions would have been better, and of two equivalent children the later); "
+                             "strict: TP(r) <= TP(g) and FP(g) <= FP(r) over the train rows, one proper (subgroup "
+                             "relevancy: no extension is lost; equivalent children kept; tau unused)")
     parser.add_argument("--pr_child_family", type=int, default=0,
                         help="> 0: a beam parent's children hold at most this many atoms of one family (the name "
                              "without cut and window), so cut / window variants do not fill the --pr_children")
