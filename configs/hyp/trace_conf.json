@@ -1,4 +1,4 @@
-{"source": "2026-12-09 conf2 noise sweep: the true rule (must yield & near the stop line) is no longer kept once the junction control is noisy - where does it drop out?",
+{"source": "2026-12-09 conf2 noise sweep: the true rule (must yield & near the stop line) is no longer kept once the junction control is noisy - where does it drop out? Hypotheses H1-H4 (2026-12-09): the cause alone vs the cause OR the confounder (what the compression builds) - the observationally better one should lose on the flipped test.",
  "rules": [
   {"name": "P1 true rule", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-5)"]},
   {"name": "P2 true rule, window 0-20", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-20)"]},
@@ -7,8 +7,9 @@
   {"name": "P5 shortcut", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]}
  ],
  "hypotheses": [
-  {"name": "P1 true rule", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-5)"]},
-  {"name": "P4 near only", "rule": ["bk:t_junction<2.6@[0-5)"]},
-  {"name": "P5 shortcut", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]},
-  {"name": "P6 ped in view", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]}
+  {"name": "H1 cause", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-5)"]},
+  {"name": "H2 cause OR confounder", "any_of": [["bk:must_yield", "bk:t_junction<2.6@[0-5)"], ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]]},
+  {"name": "H3 confounder", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]},
+  {"name": "H4 near only", "rule": ["bk:t_junction<2.6@[0-5)"]},
+  {"name": "H5 shortcut (hw)", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]}
  ]}

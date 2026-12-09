@@ -1511,6 +1511,28 @@ def search(bits, args, forbid=(), trace=None, fam=None):
     return list(cands)
 
 
+def hyp_terms(h):
+    """The conjunctions of a hypothesis: "rule" [atoms] = one; "any_of" [[atoms], ...] = their OR (2026-12-09: the
+    cause OR the confounder, as the compression builds it, against the cause alone)."""
+    return [list(t) for t in h["any_of"]] if "any_of" in h else [list(h["rule"])]
+
+
+def hyp_text(terms):
+    return " & ".join(terms[0]) if len(terms) == 1 else " OR ".join(f"({' & '.join(t)})" for t in terms)
+
+
+def hyp_mask(X, terms, pos_of):
+    """Rows of X where the hypothesis (an OR of conjunctions of atoms, "!" negated) holds."""
+    m = np.zeros(len(X), bool)
+    for t in terms:
+        mt = np.ones(len(X), bool)
+        for a in t:
+            c_ = X[:, pos_of[a.lstrip("!")]]
+            mt &= ~c_ if a.startswith("!") else c_
+        m |= mt
+    return m
+
+
 def expand_hyps(hyps, names, max_each=12):
     """Hypothesis rules whose atoms may hold a glob ("!veh.lead:hw<*": the cuts differ per dataset): one hypothesis
     per matching atom (the first glob of a rule; at most max_each; a glob without "@" matches no event atom), named
@@ -1519,6 +1541,9 @@ def expand_hyps(hyps, names, max_each=12):
     pos = [n for n in names if not n.startswith("!")]
     out = []
     for h in hyps:
+        if "any_of" in h:           # an OR: no glob expansion
+            out.append(h)
+            continue
         g = next((k for k, a in enumerate(h["rule"]) if "*" in a), None)
         if g is None:
             out.append(h)
@@ -2472,7 +2497,7 @@ def main():
         if args.pr_hyp:     # the cuts the hypotheses name
             have = {c[0] for c in truth["cands"]}
             for h in json.loads(Path(args.pr_hyp).read_text())["hypotheses"]:
-                for a in h["rule"]:
+                for a in [a for t in hyp_terms(h) for a in t]:
                     m = re.match(r"^!?wq:([a-z_0-9]+)(<|>)(-?[0-9.]+)$", a)
                     if m and a.lstrip("!") not in have:
                         truth["cands"].append((a.lstrip("!"), concept_loop.QUANT.index(m.group(1)), m.group(2),
@@ -2788,17 +2813,15 @@ def main():
     hyp_rep = []
     if args.pr_hyp:
         for h in expand_hyps(json.loads(Path(args.pr_hyp).read_text())["hypotheses"], names):
-            miss_ = [a for a in h["rule"] if a.lstrip("!") not in pos_of]
+            terms_ = hyp_terms(h)
+            miss_ = [a for t in terms_ for a in t if a.lstrip("!") not in pos_of]
             if miss_:
-                hyp_rep.append({"name": h["name"], "rule": " & ".join(h["rule"]), "missing": miss_})
+                hyp_rep.append({"name": h["name"], "rule": hyp_text(terms_), "missing": miss_})
                 continue
-            res = {"name": h["name"], "rule": " & ".join(h["rule"])}
+            res = {"name": h["name"], "rule": hyp_text(terms_), "terms": terms_}
             for s_ in ("train", "val", "test"):
                 X_ = data[s_]["X"]
-                m = np.ones(len(X_), bool)
-                for a in h["rule"]:
-                    c_ = X_[:, pos_of[a.lstrip("!")]]
-                    m &= ~c_ if a.startswith("!") else c_
+                m = hyp_mask(X_, terms_, pos_of)
                 yk = np.array([k is not None for k in data[s_]["keys"]])
                 pc_, nc_ = int((m & yk).sum()), int((m & ~yk).sum())
                 ons = {data[s_]["keys"][i] for i in np.nonzero(m & yk)[0]}
@@ -2901,9 +2924,10 @@ def main():
 
         def sel_score(Rset, budget):
             """(val onsets detected, rules used, val FA/min) of the best prefix of Rset (by val precision) at val
-            FA/min <= budget; the val frames with this compression's bound atoms."""
+            FA/min <= budget, then (the lowest val FA/min of a prefix, its val onsets) for the fallback when no
+            target meets the budget; the val frames with this compression's bound atoms."""
             if not Rset:
-                return 0, 0, 0.0
+                return 0, 0, 0.0, float("inf"), 0
             order_ = sorted(range(len(Rset)), key=lambda i: -Rset[i].get("val_precision", 0.0))
             cum = []
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
@@ -2915,13 +2939,15 @@ def main():
                         u_ = u_ | fires(Rset[i], "val", Xf, Bf)
                         per.append(event_counts(u_, o_, a_, args.pr_episode_gap, args.pr_event_lead))
                     cum.append(per)
-            best_ = (0, 0, 0.0)
+            best_, low_ = (0, 0, 0.0), (float("inf"), 0)
             for k in range(len(order_)):
                 acc = [sum(c[k][j] for c in cum) for j in range(5)]
                 fa = acc[1] / max(acc[4] / FPS / 60, 1e-9)
                 if fa <= budget and acc[2] > best_[0]:
                     best_ = (int(acc[2]), k + 1, float(fa))
-            return best_
+                if (fa, -acc[2]) < (low_[0], -low_[1]):
+                    low_ = (float(fa), int(acc[2]))
+            return best_ + low_
 
         for tp_sel, rp_sel in tsel:
             args.pr_target_prec, args.pr_res_prec = tp_sel, rp_sel
@@ -3164,16 +3190,20 @@ def main():
             if len(tsel) > 1:
                 sc_ = sel_score(sets["R"], args.pr_select_budget)
                 sel_log.append({"target": tp_sel, "res_target": rp_sel, "val_det": sc_[0], "rules_used": sc_[1],
-                                "val_fa": sc_[2], "R": len(sets["R"]), "A": len(sets["A"])})
+                                "val_fa": sc_[2], "R": len(sets["R"]), "A": len(sets["A"]),
+                                "min_val_fa": sc_[3], "det_at_min_fa": sc_[4]})
                 print(f"[Prim] compression targets {tp_sel} / {rp_sel}: R {len(sets['R'])} rules (A {len(sets['A'])}); "
                       f"val onsets at FA/min <= {args.pr_select_budget}: {sc_[0]} ({sc_[1]} rules, {sc_[2]:.2f})",
                       flush=True)
-                if sel_best is None or sc_[0] > sel_best[0]:
+                # the most val onsets at the budget; if no target meets it (2026-12-09: the first target used to win
+                # silently on a tie at 0), the lowest val FA/min of a prefix, then its onsets
+                key_ = (1, sc_[0], 0.0) if sc_[0] > 0 else (0, -sc_[3], sc_[4])
+                if sel_best is None or key_ > sel_best[2]:
                     sel_best = (sc_[0], dict(
                         base=base, n_merged=n_merged, clusters=clusters, big=big, small=small, bound_req=bound_req,
                         initargs=initargs, Bd=Bd, bname=bname, n_tr=n_tr, invented=invented, sets=sets,
                         res_rules=res_rules, res_log=res_log, covR=covR, cov_b=cov_b, prec_b=prec_b,
-                        inv={k: inv_rep.get(k) for k in ("A", "B", "R", "missed_train")}, tp=tp_sel, rp=rp_sel))
+                        inv={k: inv_rep.get(k) for k in ("A", "B", "R", "missed_train")}, tp=tp_sel, rp=rp_sel), key_)
         if sel_best is not None:            # restore the chosen compression
             S_ = sel_best[1]
             base, n_merged, clusters, big, small = S_["base"], S_["n_merged"], S_["clusters"], S_["big"], S_["small"]
@@ -3182,9 +3212,12 @@ def main():
             cov_b, prec_b = S_["cov_b"], S_["prec_b"]
             inv_rep.update(S_["inv"])
             args.pr_target_prec, args.pr_res_prec = S_["tp"], S_["rp"]
+            met_ = sel_best[2][0] == 1
             inv_rep["compression_select"] = {"budget": args.pr_select_budget, "tried": sel_log,
-                                             "chosen": [S_["tp"], S_["rp"]]}
-            print(f"[Prim] compression: chosen targets {S_['tp']} / {S_['rp']} (val onsets {sel_best[0]})", flush=True)
+                                             "chosen": [S_["tp"], S_["rp"]], "budget_met": met_}
+            print(f"[Prim] compression: chosen targets {S_['tp']} / {S_['rp']} (val onsets {sel_best[0]})"
+                  + ("" if met_ else f"; NO target meets val FA/min <= {args.pr_select_budget}: chosen by the lowest "
+                     f"val FA/min ({-sel_best[2][1]:.2f})"), flush=True)
         # 2d. coverage completion (2026-12-08, the user: the kept rules that hold before a missed onset but are not in R):
         # kept rules added to R greedily by the val onsets R misses that they detect, while the increment is precise
         # on val events (marginal event precision >= pr_min_prec, >= pr_min_val_onsets new onsets)
@@ -3364,10 +3397,7 @@ def main():
                         fr = {t_ - lo_: sc_ for t_, sc_ in fr.items()}
                     ext_scores[m].append((vid, len(Xf), fr, onsets, active))
                 for h in hyp_ok:
-                    m = np.ones(len(Xf), bool)
-                    for a in h["rule"].split(" & "):
-                        c_ = Xf[:, pos_of[a.lstrip("!")]]
-                        m &= ~c_ if a.startswith("!") else c_
+                    m = hyp_mask(Xf, h["terms"], pos_of)
                     hyp_ev[h["name"]] = [x + y for x, y in zip(hyp_ev[h["name"]], event_counts(
                         m, onsets, active, args.pr_episode_gap, args.pr_event_lead))]
                     ma_ = m & ~active                   # the test onsets it detects (per-case lookups)
@@ -3994,11 +4024,16 @@ def main():
         cs_ = inv_rep.get("compression_select")
         if cs_:
             md += [f"Compression targets chosen on val (--pr_target_select; the most val onsets at val FA/min <= "
-                   f"{cs_['budget']:g}): chosen {cs_['chosen'][0]} / {cs_['chosen'][1]}.", "",
-                   "| m-of-n target / residual target | R rules (A) | val onsets | rules used | val FA/min |",
-                   "|---|---|---|---|---|"] + [
+                   f"{cs_['budget']:g}): chosen {cs_['chosen'][0]} / {cs_['chosen'][1]}."
+                   + ("" if cs_.get("budget_met", True) else
+                      f" **No target meets val FA/min <= {cs_['budget']:g}**: chosen by the lowest val FA/min of a "
+                      f"prefix of R (by val precision)."), "",
+                   "| m-of-n target / residual target | R rules (A) | val onsets | rules used | val FA/min | "
+                   "lowest val FA/min (its onsets) |",
+                   "|---|---|---|---|---|---|"] + [
                 f"| {t['target']} / {t['res_target']} | {t['R']} ({t['A']}) | {t['val_det']} | {t['rules_used']} | "
-                f"{t['val_fa']:.2f} |" for t in cs_["tried"]] + [""]
+                f"{t['val_fa']:.2f} | {t.get('min_val_fa', float('nan')):.2f} ({t.get('det_at_min_fa', 0)}) |"
+                for t in cs_["tried"]] + [""]
         md += [
                f"Events (every test frame): an alarm episode (alarms <= {args.pr_episode_gap} frames apart) is true if "
                f"an onset lies in it or <= {args.pr_event_lead} frames after it; an onset is detected by an alarm in the "

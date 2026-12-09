@@ -44,6 +44,10 @@ for R in $RHOS; do
       sed -n '/^### R + timing corrector vs GBM at fixed/,/^| cause/p' "$p" | grep -E "^\| (FA|[0-9])"
       echo; sed -n '/^### Form A rules/,/^### Form B/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -8
       sed -n '/^### Residual rules/,/^###/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -6
+      if grep -q "^## Hypothesis rules" "$p"; then      # with --pr_hyp in EXTRA (e.g. the cause vs cause OR confounder)
+        echo; echo "hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | test event P / R / FA/min"
+        sed -n '/^## Hypothesis rules/,/^## /p' "$p" | grep -E "^\| [A-Z]" | grep -v "^| hypothesis" | cut -d'|' -f2-7
+      fi
     done; done
   } > "$OUT/summary.md"
   log "rho $R: $OUT/summary.md (./sync_results.sh -e $PREFIX$R)"
