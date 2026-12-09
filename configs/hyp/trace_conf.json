@@ -1,0 +1,14 @@
+{"source": "2026-12-09 conf2 noise sweep: the true rule (must yield & near the stop line) is no longer kept once the junction control is noisy - where does it drop out?",
+ "rules": [
+  {"name": "P1 true rule", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-5)"]},
+  {"name": "P2 true rule, window 0-20", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-20)"]},
+  {"name": "P3 true rule, now", "rule": ["bk:must_yield", "bk:t_junction<2.6"]},
+  {"name": "P4 near only", "rule": ["bk:t_junction<2.6@[0-5)"]},
+  {"name": "P5 shortcut", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]}
+ ],
+ "hypotheses": [
+  {"name": "P1 true rule", "rule": ["bk:must_yield", "bk:t_junction<2.6@[0-5)"]},
+  {"name": "P4 near only", "rule": ["bk:t_junction<2.6@[0-5)"]},
+  {"name": "P5 shortcut", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]},
+  {"name": "P6 ped in view", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]}
+ ]}
