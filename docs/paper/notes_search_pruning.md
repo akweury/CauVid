@@ -29,7 +29,7 @@ Started 2026-12-09.
 | fix | flag | idea | outcome |
 |---|---|---|---|
 | coverage slots | `--pr_child_cover 50` | 50 of the 150 child slots go to the widest children with bound >= 0.6 | conf2: the true rule becomes a candidate. **Lead scene regresses**: ml5, budget 0.25, recall 0.81 -> 0.62. The slots are taken from the precision-ranked ones. Not used. |
-| relaxed dominance | `--pr_child_dominate 0.95` | drop child r if a sibling g covers >= 95% of r's train onsets, covers >= as many onsets, and has bound >= r's | conf2: the true rule ranks 2nd of **9** undominated children (of 2215) and is kept. The kept pool shrinks 466 -> 79. The generic "near only" rule is now removed as a near copy *of the true rule*. Lead scene: **pending** |
+| relaxed dominance | `--pr_child_dominate 0.95` | drop child r if a sibling g covers >= 95% of r's train onsets, covers >= as many onsets, and has bound >= r's | conf2: the true rule ranks 2nd of **9** undominated children (of 2215) and is kept. The kept pool shrinks 466 -> 79. The generic "near only" rule is now removed as a near copy *of the true rule*. Lead scene: **no regression**. R+T recall @0.25 is 0.93 (ml0) and 0.79 (ml5), vs evs 0.89 / 0.81, now at FA/min 0.27 instead of 0.44. Equal or better at 0.5 and 1 (`sumo_lead_l0/sync/20261209-143237_main_budgets`) |
 | strict dominance | `--pr_child_dominate 1 --pr_child_dom_mode strict` | drop child r if a sibling g has TP(r) ⊆ TP(g) and FP(g) ⊆ FP(r) over the train rows, one of them proper | conf2: the true rule ranks 16th of **40** undominated children (of 2215) and is chosen. The [0-20) version ranks 42nd of 87 (of 2349). The kept pool is 336. "near only" is still kept. Lead scene: **pending** |
 
 Code: `dominated_children` (relaxed) and `dominated_children_strict`, both in `src/exp_roadpp/prim_rules.py`.
@@ -97,5 +97,5 @@ is exactly the case where exact dominance is most effective.
 |---|---|---|---|---|---|
 | 2026-12-09 | none (c150) | 1621 / 2215, not chosen | 451 | 0.89 / 0.81 (evs) | baseline |
 | 2026-12-09 | cc50 | chosen | 466 | 0.94 / **0.62** | ml5 regression |
-| 2026-12-09 | relaxed 0.95 | 1 / 9, chosen | 79 | pending | trace `20261209-142223_trace_lead` |
+| 2026-12-09 | relaxed 0.95 | 1 / 9, chosen | 79 | 0.93 / 0.79 (FA 0.27 / 0.27) | trace `20261209-142223_trace_lead` |
 | 2026-12-09 | strict | 15 / 40, chosen ([0-20): 41 / 87) | 336 | pending | trace `20261209-143342_trace_lead` |
