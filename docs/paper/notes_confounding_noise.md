@@ -367,3 +367,108 @@ Proposed fix (to discuss):
 2. Treat the causal question separately: in pairs **with brakes**, did the brakes stay? Count the informative pairs
    (with onsets) whose brakes are unchanged vs changed. Ban if >= m informative pairs and (almost) no change.
 3. Sample the intervention pairs at brake events, so that every pair is informative.
+
+## 17. Entity mode for interventions (`--pr_int_mode entity`), code 2026-12-10
+
+Implements the fix proposed at the end of section 16. Code: `prim_rules.py`, the `--pr_int` block.
+
+- **Which atoms describe the distractor (deterministic).** For every sampled pair, the with-distractor arm
+  (`<vid>__ped1`) is read a second time with every box of the agent deleted (tube uid ending in
+  `-<--pr_int_agent>`, default `ped`). The drop files go to `<cache>/int_drop_<pr_int>/gt/`. An atom "describes"
+  the agent if it changes on any frame of any pair. No sign test, so this works for k = 1.
+- **Is it a cause (separate count).** Only pairs with an onset of the head in either arm are informative. A pair is
+  "changed" if its onsets differ between the arms. Verdict "no cause" if >= `--pr_int_min_inf` (2) informative
+  pairs and <= `--pr_int_max_changed` (0) changed pairs. Then the describing atoms of the agent's group are
+  banned with `--pr_int_ban_scope`, and the kept rules that use them are dropped.
+- **Pairs with brakes first.** `--pr_int_brakes_first True` orders the seed-shuffled pairs by "has an onset of the
+  head" before taking the first k. Section 16: with random pairs, k = 1, 2 often had 0 onsets.
+- Changed atoms outside the agent's group are only listed, never banned (they are measurements the distractor
+  disturbs, e.g. `ego:speed<` in the toy).
+- Note: with the default `--pr_int_min_inf 2`, k = 1 can never ban. Run k = 1 with `--pr_int_min_inf 1` too.
+
+### Smoke test (synthetic toy, scratchpad; not a result)
+
+The toy has a pedestrian cause (R1, crossing pedestrian `p1`) and a distractor pedestrian `pw` on every frame.
+`--pr_int_agent pw --pr_int_brakes_first True`:
+
+| k | scope | informative / changed pairs | agent atoms changed | banned | R1 recall (test) |
+|---|---|---|---|---|---|
+| 2 | group | 2 / 0 | 553 | 2416 (all `ped.*`) | **0 / 9** |
+| 2 | atom | 2 / 0 | 553 | 553 | 9 / 9 |
+| 12 | group | 8 / 0 | 602 | 2416 | 0 / 9 |
+
+- **Finding: the group scope is unsafe when the cause and the distractor are of the same class.** It bans every
+  pedestrian atom, including those of the true pedestrian cause. In `sumo_conf2` the cause is the junction control,
+  so the group scope did no harm there (section 12). But it would in a benchmark with a pedestrian cause. The
+  verdict "this pedestrian is not a cause" does not justify "no pedestrian is a cause".
+- The atom scope bans exactly what the deleted entity changes. Its risk is the other way round: with small k, cut
+  or window variants that are not realised in the k pairs can leak through. Hence the server sweep compares the
+  atom, stem and group scopes.
+
+### Server runs (pending)
+
+Flipped test @0.25 vs section 16 (family mode: k <= 5 = no ban). Tags `_ent<k><scope>s<seed>`, rho 1, eps 0.1.
+
+## 18. rho 0.9: the true rule is never generated when eps > 0 (results 2026-12-10)
+
+Runs: `sumo_conf2_90/sync/20261209-222653_conf_noise_hpsweep` (section 16 flags: strict dominance, k 10 family /
+group bans from `sumo_conf2_100_do`, precise R) and `sumo_conf2_90/sync/20261209-233052_conf_noise_audit` (no
+interventions, audit). The brakes are the same as at rho 1 (same seeds, the distractor causes no brake). The pedestrian
+co-occurs less: H3 "near & pedestrian" train P 0.97, 710 onsets (rho 1: 1.00, 787).
+
+Test @ FA budget 0.25, R + timing vs GBM (val thresholds), P / R / FA/min:
+
+| eps | independent: R+T | GBM | flipped: R+T | GBM | R |
+|---|---|---|---|---|---|
+| 0.1 | 0.839 / 0.916 / 0.43 | 0.786 / 0.924 / 0.61 | 0.838 / 0.923 / 0.48 | 0.787 / 0.923 / 0.67 | `near & >= 1 of {a_req_stop<2.9, dist_junction>=28, must_yield}` (≈ near only) |
+| 0.2 | 0.804 / 0.847 / 0.50 | 0.782 / 0.840 / 0.59 | 0.820 / 0.815 / 0.48 | 0.779 / 0.780 / 0.61 | same with `ego:speed>0.1` |
+| 0.3 | 0.726 / 0.603 / 0.59 | 0.729 / 0.634 / 0.59 | 0.707 / 0.417 / 0.54 | 0.615 / 0.339 / 0.59 | `a_req_stop>=1.8 & >= 2 of {...}` |
+
+For reference, rho 1, eps 0.1, flipped: R+T 0.917 / 0.951 / 0.13 (section 12). R+T still beats the GBM on the flipped
+test, because the GBM uses the pedestrian. But R is a degenerate "near the junction" rule (event P ~0.78, FA/min
+~0.5), not the true rule.
+
+**Why: the search never generates the true rule.**
+- Audit, rho 0.9: eps 0: H1 is a candidate, kept, rank 1. eps 0.1 and 0.2: H1 (all three windows) is **not a
+  candidate**. The pool (9423 candidates, 555 kept) contains `must_yield & near & <pedestrian atom>` instead. With
+  interventions, 549 of the 555 kept rules use a banned pedestrian atom, so only 5 "near only" rules remain. Precise R
+  finds 0 rules with val P >= 0.9, and the fallback R is near-only.
+- Audit, rho 1: H1 is a candidate at eps 0.1 / 0.2 (not kept in the audit run, which has no interventions).
+- Likely mechanism (section 1 of `notes_search_pruning.md`): strict dominance removed the crowding at rho 1 *because*
+  the pedestrian conjunctions had zero train false positives, so FP(g) ⊆ FP(r) held trivially and nested variants
+  were pruned. At rho 0.9 the pedestrian also appears without the cause (P(D | not C) = 0.1). The pedestrian children
+  have a few false positives, often different ones, so far fewer of them are dominated. The crowding of section 1
+  returns and pushes `near & must_yield` out of the 150 children. To be confirmed with `--pr_trace` (command below).
+- Consequence for the method: banning after the search comes too late. If the true rule is not generated, no
+  selection or intervention can recover it.
+
+**Proposed fix: use the interventions before the search.** The entity mode (section 17) decides "the distractor is
+not a cause" from the pairs alone (informative pairs, brakes unchanged). It does not need any rule. So the describing
+atoms can be removed from the atom set *before* the beam search. Then no child slot goes to the distractor, and the
+search has no crowding. This is general (no head-specific knowledge): the agent is named by the intervention, the
+atoms are found by re-reading.
+
+Pending: trace run on rho 0.9 eps 0.1 (where is P1 = `must_yield & near` lost?).
+
+### Audit, all settings (`sumo_conf2_{100,90}/sync/20261210-002735_conf_noise_audit`, a rerun identical to 20261209-2330xx)
+
+No interventions. The train / val pool is the same for the independent and the flipped run. Ranking by val recall x
+event precision, paired bootstrap over val videos.
+
+| rho / eps | candidates / kept | H1 (true) candidate / kept | H3 (near & ped) | Rashomon members | group best (R x P) |
+|---|---|---|---|---|---|
+| 1 / 0 | 5305 / 241 | yes / yes, rank 1 | not a candidate | 3 (all H1 windows) | H1 [0-5) 1.00 |
+| 1 / 0.1 | 6866 / 336 | yes / [0-20) kept | candidate, outside Rashomon | 2 | H1 [0-20) 0.86 = 0.90 x 0.95 |
+| 1 / 0.2 | 7289 / 353 | yes / [0-20) kept | candidate, outside | 12 | H1 [0-20) 0.73 = 0.80 x 0.91 |
+| 0.9 / 0 | 4458 / 235 | yes / yes, rank 1 | not a candidate | 3 (all H1) | H1 [0-5) 1.00 |
+| 0.9 / 0.1 | 9423 / 555 | **no** | not a candidate | 4 | near only 0.71 |
+| 0.9 / 0.2 | 9495 / 566 | **no** | not a candidate | 4 | near only 0.71 |
+
+- **Wherever the true rule is in the pool, the observational stage already does the job.** At rho 1, eps 0.1 / 0.2, the
+  Rashomon set's best rule is the true rule, and the single-atom shortcut H3 is outside it: recall 124/177 = 0.70
+  at precision 1.00 is significantly below the true rule's 0.86. So the simple shortcut is eliminable without
+  interventions. The interventions in section 12 were needed for the *later* stages (compression and m-of-n rules
+  mixing cause and pedestrian), not for this choice.
+- **At rho 0.9, eps > 0, stage 1 fails.** The true rule is missing, and so is H3. The pool holds 3-literal
+  `must_yield & near & <pedestrian atom>` rules instead. So the best observational answer is "near only", and
+  neither the audit nor interventions can recover the true rule. Next: the trace (section 18) and a search fix.
