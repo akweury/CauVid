@@ -114,3 +114,11 @@ Run: `sumo_conf2_100/sync/20261209-175614_conf_noise_int10` (after the maps.json
   selection rule (most onsets at frame precision >= target, FA/min <= 1) prefers H4.
 - Consequence: filtering the kept pool cannot move R. Next: a tighter selection budget (`--pr_select_budget 0.25`),
   with and without `--pr_int`, to see whether R then becomes H1 or H2.
+- Budget 0.25 (runs `20261209-1807{53_conf_noise_b25,48_conf_noise_b25int10}`): no target meets it, and all four
+  targets still give the same single m-of-n rule, with or without `--pr_int`; R and the test numbers are unchanged.
+  The budget cannot help, because the m-of-n step itself produces only that rule. Mechanism: the m-of-n target is a
+  *frame* precision. The near-only rule reaches 0.86 frame precision (event 0.72), because a car that stops spends
+  many frames near the line, while a car on the main road passes in a few frames. Frame precision therefore
+  over-weights the stop junctions. All default targets are <= 0.8, so the near-only rule always qualifies.
+  Next: targets above 0.86 (`--pr_target_select 0.9:0.8,...`). Then H2 (train frame P 0.95, 1004 onsets) should
+  beat H1 (0.95, 931 onsets).
