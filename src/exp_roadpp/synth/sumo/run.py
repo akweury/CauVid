@@ -561,6 +561,7 @@ def do_one(job):
             ego[arm] = [(fr["veh"].get("ego", {}).get("x"), fr["veh"].get("ego", {}).get("y")) for fr in frames[:n]]
             r_ = _write_video(out, f"{vid}__ped{arm}", frames, n, sim["firings"], labels_json,
                               {"seed": result["seed"], "map": result.get("map"), "clip": sim["clip"], "source": vid,
+                               "ego_route": info["ego_route"], "ego_turns": info.get("ego_turns"),
                                "confound": info.get("confound")})
             rec["onsets"][f"ped{arm}"] = r_.get("onsets", {})
         # SUMO draws per simulation: a person may shift the ego's random draws; record how far the arms' egos part
@@ -616,6 +617,11 @@ def do_dataset(args, src, out):
         recs = list(tqdm_iter(pool.imap_unordered(do_one, jobs), len(jobs)))
     order = {j[2]: i for i, j in enumerate(jobs)}
     ok = {r["vid"]: {**r, "order": order[r["vid"]]} for r in recs if r and r.get("status") == "ok"}
+    # the arms' map entries (prim_rules / concept_loop read the junction control and right of way from meta/maps.json;
+    # 2026-12-09: without it every arm had no control, so bk:must_yield never held)
+    (out / "meta" / "maps.json").write_text(json.dumps(
+        {**{k: v for k, v in maps.items() if k != "videos"},
+         "videos": {f"{v}__ped{a}": maps["videos"][v] for v in ok for a in (1, 0)}}))
     (out / "meta" / "do_pairs.json").write_text(json.dumps(
         {"source": src.name, "split": args.do_split, "pairs": ok,
          "failed": Counter(r["status"] for r in recs if r and r.get("status") != "ok")}, indent=1, default=str))

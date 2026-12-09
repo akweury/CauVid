@@ -2756,6 +2756,9 @@ def main():
     int_rep = None
     if args.pr_int:
         ds_i = Path(config.synthetic_dataset_path(args.machine, args.pr_int))
+        if truth is not None and truth.get("world_dir") and not (ds_i / "meta" / "maps.json").exists():
+            raise SystemExit(f"--pr_int {args.pr_int}: {ds_i}/meta/maps.json missing (the junction control of the "
+                             f"arms; regenerate with the current synth/sumo/run.py --do_from)")
         order_i = json.loads((ds_i / "meta" / "do_split.json").read_text())["splits"]["int"]
         pairs_i = list(dict.fromkeys(re.sub(r"__ped[01]$", "", v) for v in order_i))
         if args.pr_int_seed >= 0:
