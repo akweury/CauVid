@@ -6,7 +6,7 @@
 # visible: when does the final rule set switch to the pedestrian shortcut, and what does that cost on the swapped test?
 # prim_rules AV-Brake (R + timing vs GBM; the GBM gets the same noisy atoms) per eps on the independent and the swapped
 # test. Rules only: the datasets and their brake_causes must exist.
-#   RHOS="100 90" NOISES="0.1 0.2 0.3" bash scripts/conf_noise.sh          (CPU; 4 jobs at a time, 8 workers each)
+#   RHOS="100 90" NOISES="0.1 0.2 0.3" bash scripts/conf_noise.sh          (CPU; 4 jobs at a time, WORKERS each)
 # Summary: sumo_conf2_<rho>/sync/<time>_conf_noise/summary.md (./sync_results.sh -e sumo_conf2_<rho>)
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 PREFIX=${PREFIX:-sumo_conf2_}
@@ -14,6 +14,7 @@ RHOS=${RHOS:-"100 90"}
 NOISES=${NOISES:-"0.1 0.2 0.3"}
 EXTRA=${EXTRA:-}                 # further prim_rules flags (e.g. "--pr_child_cover 50")
 TAG=${TAG:-}                     # a name for them (log / summary names)
+WORKERS=${WORKERS:-32}           # --pr_workers per job (felis: 256 threads; 4 jobs x 32 = 128)
 mkdir -p logs
 log() { echo "[cn] $* ($(date '+%F %T'))"; }
 JOBS=()
@@ -23,7 +24,7 @@ k=0
 for j in "${JOBS[@]}"; do
   E=${j%%:*}; N=${j##*:}
   [ -d "$OUT_ROOT/$E/step_dataset_output/atoms" ] || { log "missing dataset of $E (scripts/conf_bench.sh first)"; continue; }
-  ( ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $E --machine dgx-jing --pr_workers 8 --pr_head AV-Brake \
+  ( ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $E --machine dgx-jing --pr_workers $WORKERS --pr_head AV-Brake \
       --pr_timing True --pr_scorecard False --pr_bk_noise $N $EXTRA > logs/cn${TAG}_${E}_n$N.log 2>&1 \
       || log "$E eps $N FAILED (logs/cn${TAG}_${E}_n$N.log)"
     log "$E eps $N done" ) & sleep 3
