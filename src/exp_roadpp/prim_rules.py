@@ -543,6 +543,7 @@ def truth_cols(vid, T):
         return np.stack([(Q[:, j] < c) if op == "<" else (Q[:, j] > c) for _n, j, op, c in tr["cands"]], axis=1)
 
 
+BK_NOISE = float(os.environ.get("PR_BK_NOISE", 0) or 0)   # --pr_bk_noise (the workers read the environment)
 BK_STATE = ["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right",
             "bk:in_junction"]
 # the continuous navigation / odometry quantities (concept_loop.QUANT names -> atom stems); their cut points are the
@@ -592,8 +593,18 @@ def bk_cols(vid, T):
         allway, prio, main = q("jc_allway") > 0.5, q("jc_priority") > 0.5, q("ego_main_road") > 0.5
         side = q("ego_main_road") < 0.5
         red, green = q("tl_red") > 0.5, q("tl_green") > 0.5
-        must = allway | (prio & side) | red
-        has = (prio & main) | green
+        stop_c = allway | (prio & side)             # the junction control says: stop (no light)
+        go_c = prio & main
+        eps = BK_NOISE
+        if eps > 0:     # --pr_bk_noise (2026-12-09): the perceived junction control, wrong for a whole video with
+            r_ = np.random.default_rng(zlib.crc32(f"bknoise:{vid}".encode())).random()     # prob. eps (the same
+            if r_ < eps:                                                            # video always the same way)
+                if stop_c.any():                    # a missed stop sign: the stop junction perceived as main road
+                    stop_c, go_c = np.zeros_like(stop_c), go_c | stop_c
+                elif go_c.any():                    # a false stop sign: the main road perceived as a stop junction
+                    stop_c, go_c = stop_c | go_c, np.zeros_like(go_c)
+        must = stop_c | red
+        has = go_c | green
         ped = q("pcross_d") < 30
         tn = q("ego_turn_next") > 0.5
         tl_, tr_ = q("ego_turn_deg") > 45, q("ego_turn_deg") < -45
@@ -1731,12 +1742,12 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
     def curve(S):
         return [(th, acc_at(S, th)) for th in grid(S)]
 
-    def pick(cv, B):
-        best = None
+    def pick(cv, B):            # the most val detections at FA/min <= B; on a tie the fewest false alarms (2026-12-09:
+        best = None             # a lower threshold with the same detections only added false alarms)
         for th, a in cv:
             fa = a[1] / max(a[4] / FPS / 60, 1e-9)
-            if fa <= B and (best is None or a[2] > best[1]):
-                best = (th, a[2])
+            if fa <= B and (best is None or (a[2], -fa) > (best[1], -best[2])):
+                best = (th, a[2], fa)
         return best
     out = []
     cv_t = curve(val_s)
@@ -2154,6 +2165,11 @@ def main():
                              "greedily by the val onsets R misses that they detect, each with marginal val event "
                              "precision >= --pr_min_prec and >= --pr_min_val_onsets new onsets")
     parser.add_argument("--pr_complete_max", type=int, default=20, help="rules the completion adds at most")
+    parser.add_argument("--pr_bk_noise", type=float, default=0.0,
+                        help="perception noise of the junction control (2026-12-09, the confounding benchmark): per "
+                             "video with this probability the control is perceived wrong for the whole video - a "
+                             "stop junction as main road (bk:must_yield off, has_priority on) or the main road as a "
+                             "stop junction; deterministic per video, the same for the rules, the GBM and every split")
     parser.add_argument("--pr_trace", type=str, default="",
                         help="json {rules: [{name, rule: [atoms]}]}: where each rule drops out (search beam / "
                              "children, keep test, near-copy pruning); a section of the report")
@@ -2269,8 +2285,10 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW, MIN_HISTORY
+    global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW, MIN_HISTORY, BK_NOISE
     ego_head = agent_head(args.pr_head) is None
+    BK_NOISE = args.pr_bk_noise
+    os.environ["PR_BK_NOISE"] = str(BK_NOISE)           # the workers (bk_cols)
     MIN_HISTORY = args.pr_event_lead if args.pr_min_history < 0 else args.pr_min_history
     os.environ["PR_MIN_HISTORY"] = str(MIN_HISTORY)      # the workers (process_full)
     if args.pr_complete == "auto":
