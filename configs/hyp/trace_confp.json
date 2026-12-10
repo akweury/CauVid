@@ -1,0 +1,16 @@
+{"source": "2026-12-10 B1 (sumo_confp_<rho>, --confound_kind pedped): the cause is a crossing pedestrian (pedc; the injected R1: the driver brakes 1-2 s after it sees a pedestrian start to cross), the distractor a sidewalk pedestrian (pedd, never crossing). Atoms that do not exist in the vocabulary are reported as missing.",
+ "rules": [
+  {"name": "P1 true: crossing, moving", "rule": ["ped.any:Xing*@[0-20)", "ego:AV-Mov"]},
+  {"name": "P2 true: crossing 1-2 s ago", "rule": ["ped.any:Xing*@[10-20)", "ego:AV-Mov"]},
+  {"name": "P3 true: crossing (label only)", "rule": ["ped.any:Xing*@[0-20)"]},
+  {"name": "P4 shortcut: pedestrian near the junction", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]},
+  {"name": "P5 shortcut: pedestrian in view, moving", "rule": ["ped.count>=1", "ego:AV-Mov"]}
+ ],
+ "hypotheses": [
+  {"name": "H1 cause", "rule": ["ped.any:Xing*@[0-20)", "ego:AV-Mov"]},
+  {"name": "H1b cause, 1-2 s before", "rule": ["ped.any:Xing*@[10-20)", "ego:AV-Mov"]},
+  {"name": "H2 cause OR confounder", "any_of": [["ped.any:Xing*@[0-20)", "ego:AV-Mov"], ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]]},
+  {"name": "H3 confounder: pedestrian near the junction", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]},
+  {"name": "H4 pedestrian in view", "rule": ["ped.count>=1", "ego:AV-Mov"]},
+  {"name": "H5 near only", "rule": ["bk:t_junction<2.6@[0-5)"]}
+ ]}

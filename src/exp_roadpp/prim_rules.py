@@ -1130,6 +1130,16 @@ def _video_rows(path):
         if te:
             _G["truth"].update(te)
     data = json.loads(Path(path).read_text())["data"]
+    drop_ = os.environ.get("PR_OBJ_DROP", "")
+    if drop_:                       # --pr_obj_drop (2026-12-10, B1): an agent missed by perception for a whole video
+        src_ = re.sub(r"__ped[01]$", "", vid)           # (do-pair arms: the source's draw, the same detector error)
+        for spec_ in drop_.split(","):
+            suf_, eps_ = spec_.rsplit(":", 1)
+            if np.random.default_rng(zlib.crc32(f"objdrop:{suf_}:{src_}".encode())).random() < float(eps_):
+                end_ = f"-{suf_}"
+                for fr_ in data["frames"].values():
+                    fr_["annos"] = {k: a for k, a in (fr_.get("annos") or {}).items()
+                                    if not str(a.get("tube_uid", "")).endswith(end_)}
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
     add_headway(vid, T, agents)
@@ -2518,6 +2528,10 @@ def main():
                              "greedily by the val onsets R misses that they detect, each with marginal val event "
                              "precision >= --pr_min_prec and >= --pr_min_val_onsets new onsets")
     parser.add_argument("--pr_complete_max", type=int, default=20, help="rules the completion adds at most")
+    parser.add_argument("--pr_obj_drop", type=str, default="",
+                        help="(2026-12-10, B1) perception noise on agents: 'suffix:eps[,suffix:eps]' - per video, with "
+                             "probability eps every box of the tubes ending in -suffix is deleted (a missed detection; "
+                             "the labels / brakes stay), e.g. pedc:0.1")
     parser.add_argument("--pr_bk_noise", type=float, default=0.0,
                         help="perception noise of the junction control (2026-12-09, the confounding benchmark): per "
                              "video with this probability the control is perceived wrong for the whole video - a "
@@ -2642,6 +2656,7 @@ def main():
     ego_head = agent_head(args.pr_head) is None
     BK_NOISE = args.pr_bk_noise
     os.environ["PR_BK_NOISE"] = str(BK_NOISE)           # the workers (bk_cols)
+    os.environ["PR_OBJ_DROP"] = args.pr_obj_drop        # the workers (_video_rows)
     MIN_HISTORY = args.pr_event_lead if args.pr_min_history < 0 else args.pr_min_history
     os.environ["PR_MIN_HISTORY"] = str(MIN_HISTORY)      # the workers (process_full)
     if args.pr_complete == "auto":

@@ -13,11 +13,12 @@
 RHOS=(${RHOS:-100 90 75})
 GPUS=(${GPUS:-5 6 7})
 BRAKES=${BRAKES:-1500}
+GEN_FLAGS=${GEN_FLAGS:-}         # further sumo_gen flags (2026-12-10, B1: GEN_FLAGS="--confound_kind pedped" PREFIX=sumo_confp_)
 PREFIX=${PREFIX:-sumo_conf2_}     # v2 (2026-12-09): the distractor 2-12 m from the junction, ahead of the ego (v1:
                                   # sumo_conf<rho>, mostly behind the ego at the brake)
 mkdir -p logs
-one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix>
-  local R=$1 G=$2 B=$3 NAME=$4$1              # (the screen's shell has none of this script's variables)
+one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix> [sumo_gen flags]
+  local R=$1 G=$2 B=$3 NAME=$4$1 GF=$5        # (the screen's shell has none of this script's variables)
   local DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$NAME ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
   local L=logs/cb_$NAME
   log() { echo "[cb $NAME] $* ($(date '+%F %T'))"; }
@@ -26,7 +27,7 @@ one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix>
   local RHO=$(awk "BEGIN{print $R/100}")
   if grep -qE '"stop": "(targets|--num)' "$DATA/meta/generation.json" 2>/dev/null; then log "gen: exists"; else
     run gen none --sumo_gen -- --name $NAME --maps 40 --confound $RHO --targets "av:AV-Brake=$B" --num 8000 \
-        --workers 8 || return 1; fi
+        --workers 8 $GF || return 1; fi
   grep "confound split" "${L}_gen.log" 2>/dev/null | tail -1
   for E in $NAME ${NAME}_flip; do
     [ -e "$ROOT/$E/step_dataset_output/atoms/split.json" ] && log "dataset $E: exists" || \
@@ -43,7 +44,7 @@ one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix>
   local OUT=$ROOT/$NAME/sync/$(date '+%Y%m%d-%H%M%S')_conf_bench
   mkdir -p "$OUT"
   {
-    echo "# Confounding pair 1, rho $RHO: must stop (cause) vs a sidewalk pedestrian (distractor)"
+    echo "# Confounding, rho $RHO ($NAME $GF): pair 1 must stop vs a sidewalk pedestrian; B1 (--confound_kind pedped) a crossing vs a sidewalk pedestrian"
     grep "confound split" "${L}_gen.log" | tail -1
     for E in $NAME ${NAME}_flip; do
       p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "${L}_prim_$E.log" | tail -1)
@@ -61,6 +62,6 @@ one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix>
 }
 for k in "${!RHOS[@]}"; do
   R=${RHOS[$k]}; G=${GPUS[$((k % ${#GPUS[@]}))]}
-  screen -dmS cb_$PREFIX$R bash -c "$(declare -f one); one $R $G $BRAKES $PREFIX 2>&1 | tee logs/conf_bench_$PREFIX$R.log; exec bash"
+  screen -dmS cb_$PREFIX$R bash -c "$(declare -f one); one $R $G $BRAKES $PREFIX \"$GEN_FLAGS\" 2>&1 | tee logs/conf_bench_$PREFIX$R.log; exec bash"
   echo "[conf_bench] $PREFIX$R on GPU $G (screen cb_$PREFIX$R, logs/conf_bench_$PREFIX$R.log)"
 done

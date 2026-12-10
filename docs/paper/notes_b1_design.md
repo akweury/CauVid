@@ -1,0 +1,104 @@
+# B1 design: same-class confounding (a crossing pedestrian causes, a sidewalk pedestrian distracts)
+
+Status: design draft, 2026-12-10, for the user's review. Terms follow `glossary.md`.
+
+The settings are frozen after `_hps2` (`notes_confounding_noise.md`, sec. 20e). B1 runs first with the frozen
+settings, to see what breaks. Only then are generic extensions made: no B1-specific tuning.
+
+## 1. Why B1
+
+B1 is the case where the method is most likely to fail. In conf2 the cause (junction control, `bk:`) and the
+distractor (a pedestrian) belong to different classes. In B1 both are pedestrians, which tests:
+
+1. **The ban scope.** A no-effect verdict on the distractor bans its atom families (`ped.any:hw<`, ...). The true
+   rule uses `ped.*` families too, so the atom-family scope will likely ban the true rule along with the shortcut
+   (the agent-class scope is known to fail: sec. 17 toy).
+2. **Class signatures in the disagreement analysis.** "pedestrian crossing in the lane" vs "a pedestrian near the
+   crossing" are the same agent class, so they may be merged as synonyms and never get an intervention.
+3. **Selectors.** `ped.any:crossing & ped.any:close` can be satisfied by two different pedestrians, and
+   `ped.largest` may pick the distractor. This tests the need for single-variable binding (paper B).
+4. Crowding and representative slots, with many pedestrian variants on both sides.
+
+## 2. Scene (SUMO)
+
+| element | design |
+|---|---|
+| map | 4-arm priority junction; the ego drives straight on the **main road**, so no stop brakes of its own |
+| cause C (p = 0.5 per video) | pedestrian `pedc` crossing the ego's approach or exit arm on the crossing, timed to meet the ego (as `ped_item(kind="cross")`). The brake comes from the injected R1 rule (the driver brakes 1-2 s after seeing a pedestrian start to cross), as in the pedx scenes |
+| distractor D | pedestrian `pedd` on the sidewalk next to the same crossing, 2-12 m from the junction, walking back and forth, **never crossing** (as `distractor_item`). The same class, a similar position and size: it should look like the cause until the crossing starts |
+| P(D \| C), P(D \| not C) | train (rho, 1 - rho), ind (0.5, 0.5), flip (1 - rho, rho), as in conf2 (`CONF_ROLES`) |
+| rho | 1.0 and 0.9 |
+| perception noise eps | per video, with probability eps **the cause's boxes are deleted** (a missed detection). The driver still brakes, so the label is correct. The analogue of the missed stop sign in conf2. Applied at reading time in prim_rules (new `--pr_obj_drop pedc:<eps>`, seeded per video like `--pr_bk_noise`) |
+| do-pairs | do(pedd): `__ped1` / `__ped0` arms with the distractor forced on / off, the same seed (existing `--do_from`). `--pr_int_agent pedd --pr_int_class ped` |
+
+Expected rules:
+- true: "a pedestrian starts crossing in front, and the ego is moving", e.g. `ped.any:Xing* & ego:AV-Mov`, with
+  the timing of R1;
+- shortcut: "a pedestrian near the crossing / in view", e.g. `ped.any:h>0.02 & near`. It fires in cause videos (the
+  crossing pedestrian itself is in view) and in distractor-only videos. At rho 1 there are no distractor-only
+  training videos, so the shortcut is as precise as the true rule. The flipped test has them: false alarms.
+
+## 3. Predicted problems and the generic fixes to try (only after the frozen run)
+
+| predicted problem | generic fix |
+|---|---|
+| The atom-family ban removes the true rule's `ped.*` atoms | **Rule-level scope**: no atom bans. After a no-effect verdict, drop the kept rules whose alarms change when the distractor's boxes are deleted (the perception counterfactual, already computed in entity mode) on the informative pairs. A rule that keeps firing without the distractor is kept. |
+| Class signatures merge "crossing pedestrian" and "pedestrian in view" into one explanation | Signatures at the level of **what the atoms describe**: within a class, keep the stems that distinguish roles (crossing / location / motion labels). Or attribute each rule's alarms to tracks: which pedestrian makes it fire. Intervention targets then become entities / roles, not classes. |
+| Rules that mix two pedestrians (`ped.any:Xing & ped.any:close`) | Single-variable binding atoms (paper B). B1 measures how often R contains such mixed rules. |
+
+## 4. Implementation steps
+
+1. `traffic.py`: `--confound_kind pedped`. The cause is `pedc` crossing, drawn with p 0.5. The distractor is `pedd`
+   (as `distractor_item`, id `pedd`). The ego on the main road of a priority junction. `confound_do` controls `pedd`
+   only.
+2. `run.py`: the args and the per-video confound record (cause, distractor); `do_one` unchanged apart from the ids.
+3. `prim_rules.py`: `--pr_obj_drop <tube suffix>:<eps>` (perception noise on an agent).
+4. Configs: `sumo_confp_{100,90}[_flip]`, a `conf_bench.sh` prefix (`PREFIX=sumo_confp_`), the do dataset
+   `sumo_confp_100_do`, reference rules `configs/hyp/audit_confp.json` (true / shortcut, as above).
+5. A host-side check (as `conf_check.py`): `pedc` triggers the brakes, and `pedd` is in view before them.
+6. The frozen run: the same flags as `_hps2` (entity, on request, k 2, hp select, F0.5).
+
+## 5. Questions for the user
+
+1. The cause's brake: the injected R1 rule (as in pedx), or SUMO's own yielding at crossings? R1 gives a clean,
+   known timing.
+2. The ego only on the main road (no stop brakes), or also on the side road (then stop brakes form a second cause:
+   that would be B4 already)?
+3. Noise: delete the cause's boxes for a whole video (eps per video), or per frame (flicker)?
+
+## 6. Decisions and implementation (2026-12-10)
+
+The user chose the recommended answers:
+- the cause's brake = the injected R1;
+- the ego only on the main road;
+- noise = the cause's boxes deleted for a whole video, with probability eps.
+
+Code:
+- `traffic.py`: `confound_kind` "pedped".
+  - All junctions are priority (`scenario.CONTROLS = {"priority": 1}`), and the ego drives straight on the main road.
+  - The cause is drawn with p 0.5, and `pedc` = `ped_item(kind="cross", pid="pedc")` is drawn either way, so the
+    arms of a do-pair share the draws.
+  - The distractor is `distractor_item(..., "pedd")`. `confound_do` controls only `pedd`.
+  - The confound record has `"kind"`.
+  - Local route-file smoke test (no SUMO): the cause and the ego route are identical across the do arms; the
+    distractor follows `confound_do`.
+- `run.py`: `--confound_kind {stop, pedped}`, passed to `set_scene` in gen / do / why / cut.
+- `prim_rules.py`: `--pr_obj_drop suffix:eps[,...]`. Per video (the do-pair source's draw), with probability eps
+  every box of the tubes `-suffix` is deleted at reading time (`_video_rows`). The labels and brakes are untouched.
+  The search cache key includes the bits, so it stays correct.
+- Configs: `exp_config/sumo_confp_{100,90}[_flip].json`; `configs/hyp/trace_confp.json` (trace + hypotheses);
+  `configs/hyp/audit_confp.json` (references).
+- Scripts:
+  - `conf_bench.sh`: `GEN_FLAGS` (passed to sumo_gen);
+  - `conf_noise.sh`: `NOISE_ARG` (default `--pr_bk_noise `; B1: `--pr_obj_drop pedc:`);
+  - `conf_check.py`: distractor / cause ids as args 3 / 4.
+
+Run order (server):
+1. Generate + datasets + baseline:
+   `GEN_FLAGS="--confound_kind pedped" PREFIX=sumo_confp_ RHOS="100 90" GPUS="5 6" bash scripts/conf_bench.sh`
+2. Check: `python3 scripts/conf_check.py /storage-01/ml-jsha/CauVid_Data/synthetic/sumo_confp_100 400 pedd pedc`.
+   Does `pedc` trigger the brakes, and is `pedd` in view before them?
+3. do-pairs: `--sumo_gen -- --name sumo_confp_100_do --do_from sumo_confp_100 --do_split_file
+   <output>/sumo_confp_100/step_dataset_output/atoms/split.json`
+4. The frozen run: `_hps2` flags + `--pr_int sumo_confp_100_do --pr_int_agent pedd --pr_int_class ped`,
+   `NOISE_ARG="--pr_obj_drop pedc:"`, `NOISES="0 0.1 0.3"`, `PREFIX=sumo_confp_`.

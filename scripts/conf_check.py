@@ -3,6 +3,7 @@
 pedestrian rules covered only 9 of 131 test brakes.) Standard library only, runs on the host:
 
     python3 scripts/conf_check.py /storage-01/ml-jsha/CauVid_Data/synthetic/sumo_conf100 [max videos]
+    python3 scripts/conf_check.py .../sumo_confp_100 400 pedd pedc     (B1: distractor id, cause id; 2026-12-10)
 
 Per (role, cause, distractor): videos; the pedestrian in the simulation (world frames with "ped"); its box in the
 labels (frames with a box of tube <vid>-ped); AV-Brake onsets and the share with the pedestrian's box in the 2 s
@@ -19,6 +20,8 @@ from pathlib import Path
 def main():
     ds = Path(sys.argv[1])
     cap = int(sys.argv[2]) if len(sys.argv) > 2 else 400
+    did = sys.argv[3] if len(sys.argv) > 3 else "ped"          # the distractor's SUMO id (tube <vid>-<id>)
+    cid = sys.argv[4] if len(sys.argv) > 4 else None           # B1: the cause's id (a crossing pedestrian)
     labels = json.loads((ds / "gt" / "label.json").read_text())
     brake = labels["av_action_labels"].index("AV-Brake")
     st = defaultdict(lambda: defaultdict(float))
@@ -36,14 +39,16 @@ def main():
         s["videos"] += 1
         frames = json.loads((ds / "gt" / f"{r['vid']}_gt.json").read_text())["data"]["frames"]
         T = len(frames)
-        box = [any(a.get("tube_uid", "").endswith("-ped") for a in frames[str(k + 1)]["annos"].values())
+        box = [any(a.get("tube_uid", "").endswith(f"-{did}") for a in frames[str(k + 1)]["annos"].values())
                for k in range(T)]
+        cbox = [cid is not None and any(a.get("tube_uid", "").endswith(f"-{cid}")
+                                        for a in frames[str(k + 1)]["annos"].values()) for k in range(T)]
         av = [brake in frames[str(k + 1)].get("av_action_ids", []) for k in range(T)]
         onsets = [k for k in range(T) if av[k] and (k == 0 or not av[k - 1])]
         with gzip.open(ds / "meta" / "world" / f"{r['vid']}.json.gz", "rt") as fh:
             world = json.load(fh)
         wf = world[:T]                      # the clip's frames (+ a margin after it), as the labels
-        in_sim = [("ped" in (fr.get("ped") or {})) for fr in wf]
+        in_sim = [(did in (fr.get("ped") or {})) for fr in wf]
         s["frames"] += T
         s["ped_in_sim"] += sum(in_sim)
         s["ped_box"] += sum(box)
@@ -55,9 +60,10 @@ def main():
             s["onsets"] += 1
             seen = any(box[max(0, o - 20):max(0, o - 5)])
             s["onsets_ped_seen"] += seen
+            s["onsets_cause_seen"] += any(cbox[max(0, o - 20):max(0, o - 5)])
             if c["distractor"] and not seen and o < len(wf):
                 fr = wf[o]
-                p, e = (fr.get("ped") or {}).get("ped"), (fr.get("veh") or {}).get("ego")
+                p, e = (fr.get("ped") or {}).get(did), (fr.get("veh") or {}).get("ego")
                 if p and e:
                     dx, dy = p["x"] - e["x"], p["y"] - e["y"]
                     ang = math.radians(e.get("angle", 0.0))
@@ -69,7 +75,7 @@ def main():
                     s["unseen_no_ped_in_sim"] += 1
     print(f"{ds.name}: {n - (n > cap)} videos checked")
     print("role  cause distr | videos  ped in sim (videos)  ped box (videos) | frames: in sim / box | brakes  ped box "
-          "in [o-2s, o-0.5s] | unseen: mean dist, ahead share, not in sim")
+          "in [o-2s, o-0.5s] | unseen: mean dist, ahead share, not in sim" + (" | cause box before brakes" if cid else ""))
     for key in sorted(st):
         s = st[key]
         v = max(s["videos"], 1)
@@ -78,7 +84,8 @@ def main():
               f"                {s['videos_ped_box'] / v:.2f}            | {s['ped_in_sim'] / max(s['frames'], 1):.2f} / "
               f"{s['ped_box'] / max(s['frames'], 1):.2f}          | {int(s['onsets']):5d}  "
               f"{s['onsets_ped_seen'] / max(s['onsets'], 1):.2f}                  | "
-              f"{s['unseen_dist'] / un:5.1f} m, {s['unseen_ahead'] / un:.2f}, {int(s['unseen_no_ped_in_sim'])}")
+              f"{s['unseen_dist'] / un:5.1f} m, {s['unseen_ahead'] / un:.2f}, {int(s['unseen_no_ped_in_sim'])}"
+              + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else ""))
 
 
 if __name__ == "__main__":

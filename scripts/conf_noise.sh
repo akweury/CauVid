@@ -12,6 +12,7 @@ OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 PREFIX=${PREFIX:-sumo_conf2_}
 RHOS=${RHOS:-"100 90"}
 NOISES=${NOISES:-"0.1 0.2 0.3"}
+NOISE_ARG=${NOISE_ARG:-"--pr_bk_noise "}   # how eps is applied (2026-12-10, B1: NOISE_ARG="--pr_obj_drop pedc:")
 EXTRA=${EXTRA:-}                 # further prim_rules flags (e.g. "--pr_child_cover 50")
 TAG=${TAG:-}                     # a name for them (log / summary names)
 WORKERS=${WORKERS:-24}           # --pr_workers per job (felis: 256 threads; 8 jobs x 24 = 192)
@@ -26,7 +27,7 @@ for j in "${JOBS[@]}"; do
   E=${j%%:*}; N=${j##*:}
   [ -d "$OUT_ROOT/$E/step_dataset_output/atoms" ] || { log "missing dataset of $E (scripts/conf_bench.sh first)"; continue; }
   ( ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $E --machine dgx-jing --pr_workers $WORKERS --pr_head AV-Brake \
-      --pr_timing True --pr_scorecard False --pr_bk_noise $N $EXTRA > logs/cn${TAG}_${E}_n$N.log 2>&1 \
+      --pr_timing True --pr_scorecard False ${NOISE_ARG}$N $EXTRA > logs/cn${TAG}_${E}_n$N.log 2>&1 \
       || log "$E eps $N FAILED (logs/cn${TAG}_${E}_n$N.log)"
     log "$E eps $N done" ) & sleep 3
   while [ "$(jobs -rp | wc -l)" -ge "$PAR" ]; do wait -n; done

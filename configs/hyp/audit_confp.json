@@ -1,0 +1,10 @@
+{"true": [
+  {"name": "H1 crossing & moving [0-20)", "rule": ["ped.any:Xing*@[0-20)", "ego:AV-Mov"]},
+  {"name": "H1 crossing & moving [10-20)", "rule": ["ped.any:Xing*@[10-20)", "ego:AV-Mov"]},
+  {"name": "H1 crossing [0-20)", "rule": ["ped.any:Xing*@[0-20)"]}],
+ "shortcut": [
+  {"name": "H3 near & pedestrian in view", "rule": ["bk:t_junction<2.6@[0-5)", "ped.count>=1"]},
+  {"name": "S pedestrian in view & moving", "rule": ["ped.count>=1", "ego:AV-Mov"]},
+  {"name": "S near & pedestrian headway", "rule": ["bk:t_junction<2.6@[0-20)", "ped.any:hw<6.3"]}],
+ "other": [
+  {"name": "H5 near only", "rule": ["bk:t_junction<2.6@[0-5)"]}]}
