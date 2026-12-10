@@ -527,3 +527,25 @@ Candidate fixes (observational; to compare with traces):
 
 **Defaults since 2026-12-10:** `--pr_int_mode entity`, `--pr_int_ban_scope stem`, `--pr_int_brakes_first True`
 (only active with `--pr_int <do dataset>`). Older runs passed `--pr_int_mode family` explicitly, so they reproduce.
+
+### How many clusters do the children form? (diagnosis code, 2026-12-10)
+
+Discussion: cluster the children by the onsets they cover and give every cluster slots, so that ~675 pedestrian
+variants cannot crowd out the true rule. Open questions from the user:
+- Is the true rule guaranteed to span clusters? No. In multi-cause heads each true rule covers its own cluster.
+- Is every spanning rule true? No. Proxies of the outcome span all causes.
+- Are the rules outside a cluster's quota worthless? No. They are competing explanations, maybe the true rule.
+  Hence the proposal: separate *evaluate* (every undominated child becomes a candidate) from *expand* (a few
+  parents per cluster).
+
+First step, agreed: **count the clusters** before designing the quota. `--pr_trace` now writes, for every beam
+parent of a traced rule, a table of its undominated children (and those with train P >= 0.9) clustered by train
+onsets. Three methods, from strict to loose:
+- contain: `cluster_rules` (seed = the widest, members have >= t of their onsets inside it);
+- jaccard: the same seeds, Jaccard >= t;
+- link: connected components of Jaccard >= t.
+
+Each at t = 0.95 / 0.9 / 0.8 / 0.6, with: the number of clusters, the singletons, the 3 largest (seed rule), and the
+traced rule's cluster (size, seed or member, rank in it). Code: `child_clusters` in `prim_rules.py`.
+
+Pending: run on sumo_conf2_90 eps 0.1 (P1 / P2 under "near") and on sumo_conf2_100 for comparison.

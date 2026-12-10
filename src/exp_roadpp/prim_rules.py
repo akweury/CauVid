@@ -1488,8 +1488,17 @@ def search(bits, args, forbid=(), trace=None, fam=None):
                         a_ = (set(tg) - set(r)).pop()
                         pos_ = np.nonzero(cand == a_)[0]
                         rk_c = int((clb > clb[pos_[0]]).sum()) if len(pos_) else None
+                        clu_ = None
+                        if len(pos_) and not dom[pos_[0]]:      # (2026-12-10) the clusters of the children
+                            und_ = np.nonzero(~dom)[0]
+                            cov_ = bits.cover(bits.P[cand[und_]] & p[None, :])
+                            prc_ = cpc[cand[und_]] / np.maximum(cpc[cand[und_]] + w * cnc[und_], 1e-9)
+                            clu_ = child_clusters(cov_, clb[und_], prc_, int(np.nonzero(und_ == pos_[0])[0][0]))
+                            for c_ in clu_:              # child positions -> atoms (for the names)
+                                for g_ in c_["largest"]:
+                                    g_["seed"] = int(cand[und_[g_["seed"]]])
                         rec.setdefault("children", []).append(
-                            {"parent": list(r), "atom": int(a_), "child_rank": rk_c, "of": len(cand),
+                            {"parent": list(r), "atom": int(a_), "child_rank": rk_c, "of": len(cand), "clusters": clu_,
                              "chosen": bool(np.isin(a_, chosen_)),
                              "rank_undominated": (int((clb[~dom] > clb[pos_[0]]).sum()) if len(pos_) and not
                                                   dom[pos_[0]] else None) if args.pr_child_dominate > 0 else None,
@@ -2067,6 +2076,69 @@ def cluster_rules(cov, min_overlap=0.6):
         mem = np.union1d(mem, [seed])
         out.append([int(i) for i in mem])
         left[mem] = False
+    return out
+
+
+def child_clusters(cov, clb, prec, tj, ths=(0.95, 0.9, 0.8, 0.6), floor=0.9):
+    """(2026-12-10, --pr_trace diagnosis) How many clusters do a parent's children form by their train onsets, from
+    strict (many) to loose (few)? cov (C, onsets) of the undominated children, clb their bound, prec their train
+    precision, tj the traced child's index (or None). Per population (all undominated / precise: train P >= floor),
+    method and threshold t: the number of clusters, singletons, the 3 largest, and the traced child's cluster.
+    Methods: contain = cluster_rules (seed = the widest unassigned child, members: >= t of their onsets inside the
+    seed's), jaccard = the same seeds, members: Jaccard >= t, link = connected components of Jaccard >= t (the
+    loosest: chains)."""
+    f_all = cov.astype(np.float32)
+    out = []
+    for pop, m in (("undominated", np.ones(len(cov), bool)), (f"train P >= {floor}", prec >= floor)):
+        ix = np.nonzero(m)[0]
+        if not len(ix) or (pop != "undominated" and m.all()):     # empty, or the same as all undominated
+            continue
+        f = f_all[ix]
+        n = f.sum(1)
+        inter = f @ f.T
+        jac = inter / np.maximum(n[:, None] + n[None, :] - inter, 1e-9)
+        cont = inter / np.maximum(n[None, :], 1e-9)            # cont[s, r]: share of r's onsets inside s's
+        for meth in ("contain", "jaccard", "link"):
+            for t in ths:
+                lab = -np.ones(len(ix), np.int64)
+                seeds = []
+                if meth == "link":
+                    adj = jac >= t
+                    for s0 in np.argsort(-n, kind="stable"):
+                        if lab[s0] >= 0:
+                            continue
+                        c_ = len(seeds)
+                        seeds.append(int(s0))
+                        stack = [int(s0)]
+                        lab[s0] = c_
+                        while stack:
+                            u = stack.pop()
+                            nb = np.nonzero(adj[u] & (lab < 0))[0]
+                            lab[nb] = c_
+                            stack.extend(nb.tolist())
+                else:
+                    sim = cont if meth == "contain" else jac
+                    for s0 in np.argsort(-n, kind="stable"):
+                        if lab[s0] >= 0:
+                            continue
+                        mem = (lab < 0) & (sim[s0] >= t - 1e-9)
+                        mem[s0] = True
+                        lab[mem] = len(seeds)
+                        seeds.append(int(s0))
+                sz = np.bincount(lab, minlength=len(seeds))
+                big = np.argsort(-sz, kind="stable")[:3]
+                rec = {"population": pop, "n": int(len(ix)), "method": meth, "t": t, "clusters": int(len(seeds)),
+                       "singletons": int((sz == 1).sum()),
+                       "largest": [{"size": int(sz[c]), "seed": int(ix[seeds[c]]), "onsets": int(n[seeds[c]]),
+                                    "prec": float(prec[ix[seeds[c]]])} for c in big]}
+                if tj is not None and m[tj]:
+                    k = int(np.nonzero(ix == tj)[0][0])
+                    c = lab[k]
+                    memb = np.nonzero(lab == c)[0]
+                    rec["target"] = {"size": int(sz[c]), "seed": bool(seeds[c] == k),
+                                     "rank_in": int((clb[ix[memb]] > clb[tj]).sum()),
+                                     "cluster_rank": int((sz > sz[c]).sum())}
+                out.append(rec)
     return out
 
 
@@ -5083,6 +5155,26 @@ def main():
             md.append(f"| {r['name']}: `{r['rule']}` | {r['train'][0]:.2f} ({r['train'][1]}) | {r['val'][0]:.2f} "
                       f"({r['val'][1]}) | {search_txt(r['search'])} | {'yes' if r['candidate'] else 'no'} | {kt} | "
                       f"{'yes' if r.get('kept') else 'no'} | {pbt} |")
+        for r in tr_rows:       # (2026-12-10) how many clusters the traced rule's siblings form
+            for v in (r.get("search") or {}).get("children") or []:
+                if not v.get("clusters"):
+                    continue
+                par_ = " & ".join(nm_(a) for a in v["parent"])
+                md += ["", f"### Clusters of the undominated children of `{par_}` (traced: {r['name']})", "",
+                       "By train onsets. contain: seed = the widest unassigned child, members have >= t of their "
+                       "onsets inside it; jaccard: the same seeds, Jaccard >= t; link: connected components of "
+                       "Jaccard >= t (loosest). Traced child: size of its cluster, seed?, children with a higher bound "
+                       "in it, larger clusters.", "",
+                       "| children | method | t | clusters | singletons | largest 3 (size: seed, onsets, train P) | "
+                       "traced child's cluster |", "|---|---|---|---|---|---|---|"]
+                for c_ in v["clusters"]:
+                    lg = "<br>".join(f"{g['size']}: `{' & '.join(nm_(a) for a in v['parent'])} & {nm_(g['seed'])}`"
+                                     f" ({g['onsets']}, {g['prec']:.2f})" for g in c_["largest"])
+                    tg_ = c_.get("target")
+                    tt = "-" if not tg_ else (f"size {tg_['size']}, {'seed' if tg_['seed'] else 'member'}, "
+                                              f"{tg_['rank_in']} better in it, {tg_['cluster_rank']} larger clusters")
+                    md.append(f"| {c_['population']} ({c_['n']}) | {c_['method']} | {c_['t']} | {c_['clusters']} | "
+                              f"{c_['singletons']} | {lg} | {tt} |")
     if env_rep is not None:     # rule-level invariance (--pr_envs)
         E_ = env_rep["envs"]
         md += ["", f"## Environments (--pr_envs; rule-level invariance)", "",
