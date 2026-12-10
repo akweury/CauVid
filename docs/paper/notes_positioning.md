@@ -103,3 +103,97 @@ The references must be checked before writing. They are from memory, not verifie
   feasibility demo.
 - Open question for the user: should predicate invention (from the SUMO world grammar) be a main contribution too?
   The paper would then be framed as "three problems of video NeSy: language (predicates), search, causality".
+
+## 6. Literature check, 2026-12-10 (web search: three standard queries, one extended; not exhaustive)
+
+The question: video NeSy + learning the rules ourselves + causal removal of shortcuts. Has anyone done this?
+
+| line | work found | what it lacks for our combination |
+|---|---|---|
+| video NeSy, reasoning with given rules / programs | CLEVRER + NS-DR; NSVS-TL (temporal logic on Waymo / nuScenes, hand-written specs); "Think before You Simulate" (WACV 2024, ASP for counterfactual video QA) | no rule learning |
+| rule learning from video | REMIND (Dubba, Cohn, Hogg: ILP event models from video); Neural TLP, *Learning Temporal Rules from Noisy Timeseries Data* (Samel et al., arXiv 2202.05403, **arXiv only, no venue found**); ILP for VideoQA (arXiv 2101.06644) | no confounders / shortcuts, no interventions, no early-warning budgets |
+| shortcuts in image NeSy | CLEVR-Hans + XIL (human feedback on symbolic explanations); αILP / NEUMANN / NSFR on CLEVR-Hans (background knowledge); reasoning shortcuts (arXiv 2510.14538) | images; fixed by a human or by prior knowledge, not by interventions |
+| causal de-confounding in driving / video | CausalVAD (CVPR 2026, backdoor adjustment in an end-to-end planner; its example is exactly "intersection -> decelerate"); causal debiasing of video MLLMs | neural, not rules; no interventions in a simulator |
+| interventions against spurious correlations in simulated environments | Resolving spurious correlations in causal models of environments via interventions (arXiv 2002.05217, RL) | not video, not rules |
+| interventions in NeSy logic | ProbLog-style intervention / counterfactual queries (arXiv 2606.20526) | queries on a given program, no rule learning |
+
+**Reading.** No found work combines learning rules from video with removing shortcuts by targeted interventions.
+CausalVAD is the closest in motivation and should be cited and discussed. Its shortcut "intersection ->
+decelerate" is the same kind of confounder as ours.
+
+To do before writing: a systematic search (Google Scholar / Semantic Scholar) on "causal ILP", "invariant rule
+learning", "active ILP / interventions", "temporal rule learning video", "shortcut NeSy video". Then check the
+publication status of every reference.
+
+## 7. Static images vs video, and αILP's scaling limit (discussion 2026-12-10)
+
+- **The user's observation about αILP.** Its clause generation is a beam search plus enumeration, and every
+  candidate clause is grounded and compared object by object. In practice it handles relations among few objects
+  (about 5 at most), and it is slow. Rules over more than about 5 objects can hardly be tested.
+- **Ours.** Quantification and object choice happen once, at feature extraction: selectors (any / largest /
+  centre), and later single-variable binding (exists x: A(x) and B(x)) and role-anchored relations. The search
+  runs on packed bit columns. Its cost does not depend on the number of objects per frame: about 50k frames and
+  13k atoms take about 100 s.
+
+| | αILP (enumeration + grounding) | ours (propositionalised + bitsets) |
+|---|---|---|
+| cost in the objects n | n^v substitutions per clause and scene (v variables) | feature extraction O(n), once; search independent of n |
+| expressiveness | first-order, variables, relations | selectors; planned: single-variable binding, role-anchored relations; general 2-variable relations only when needed (O(n^2)) |
+| gradient | end-to-end differentiable | reads atoms from given perception |
+
+- **Weakness to state honestly.** Selector atoms cannot bind several conditions to the same object.
+  `ped.any:crossing & ped.any:close` can be satisfied by two different pedestrians. Fix: single-variable binding
+  atoms; test them on B1 (same-class confounding) and under object-perception noise.
+- **Images.** A static image is a one-frame video, so the method applies; the time windows collapse. Claim images
+  only with experiments:
+  - F1: scalability on synthetic multi-object scenes (n = 5-50), time and correctness vs αILP;
+  - F2: CLEVR-Hans with re-rendered interventions vs XIL and αILP / NEUMANN.
+
+## 8. How many papers (agreed 2026-12-10)
+
+Two papers, plus an optional benchmark:
+
+| | paper A: shortcut removal (main line, first) | paper B: scalable rule learning |
+|---|---|---|
+| claim | learn rules from video; observation first, interventions on request remove shortcuts | propositionalised atoms + limited binding; search cost independent of the object count; many objects, long videos |
+| contributions | crowding-out + representative slots; disagreement analysis (co-occurrence dependence); entity interventions + budget | selectors, single-variable binding, role-anchored relations; bitset search; complexity analysis |
+| data | SUMO confounding families (video); CLEVR-Hans as image generality (F2) | synthetic multi-object images (F1); SUMO + ROAD++ video; object-perception noise |
+| baselines | XIL (human feedback), αILP / NEUMANN (BK), GBM / IRM with the same do-pairs | αILP and other enumeration / grounding ILP: time, objects handled, correctness |
+| venue | CVPR / ICCV / NeurIPS / ICLR | IJCAI / KR / NeSy / MLJ, or a main venue |
+| status | mostly done on conf2; needs more confounding families + baselines | learner exists; scalability experiments and binding atoms to do |
+
+- Optional paper C: the confounded driving-video benchmark (NeurIPS Datasets & Benchmarks), or folded into A.
+- A goes first and describes the learner briefly (appendix / "see companion"). B gives the full learner and cites
+  A as an application. Images are split between the two: A uses CLEVR-Hans for generality of the shortcut removal,
+  B uses multi-object images for scalability.
+- One merged paper ("three obstacles of video NeSy: scale, time, shortcuts") fits a journal or a thesis chapter,
+  not a conference.
+
+## 9. Relation to the user's earlier work: NeSy-π and GRM (discussion 2026-12-10)
+
+The user's own line of work:
+- αILP: rules from images.
+- **NeSy-π** (NeSy journal): predicate invention on top of αILP, so that predicates need not be hand-set.
+- **GRM** (UAI 2026): Gestalt grouping of images with many objects, then reasoning at the group level.
+
+Together with this work, they form one research arc:
+
+| problem of NeSy rule learning | images (earlier work) | video (this work) |
+|---|---|---|
+| where do the predicates come from? | NeSy-π: invented on top of αILP | primitives designed; atoms = primitive x cut x window; invented predicates in the compression (m-of-n, weighted cores); predicate invention from the SUMO world grammar (`pred_invent.py`); principle: predicates and rules are never hand-given |
+| many objects | GRM: group the objects (Gestalt), then reason over groups | selectors / binding at feature extraction, search independent of n (paper B) |
+| time | - | temporal atoms; R + timing corrector; event-level evaluation |
+| shortcuts | (CLEVR-Hans: human feedback) | observation first, interventions on request (paper A) |
+
+Connections to use:
+1. **NeSy-π -> paper A.** Invented predicates are a new source of shortcuts: an invented predicate may encode
+   the confounder, e.g. "a pedestrian near the stop line". Our disagreement analysis and entity interventions
+   treat invented predicates like any other explanation. This answers a question NeSy-π leaves open: is an
+   invented predicate a cause or a correlate?
+2. **GRM -> paper B.** GRM reduces n by grouping; we avoid enumerating over n by propositionalisation. They
+   compose: Gestalt groups as a further selector type, e.g. `ped.group:` (a crowd), `veh.group:` (a queue /
+   platoon). Group-level atoms could help where the video rules are weakest: normal traffic with many vehicles,
+   where recall drops (memory: vehicle-ped scenes, "normal traffic hard"). Paper B must state the difference to
+   GRM clearly. To confirm with the user: does GRM's group-level reasoning still enumerate over groups?
+3. **Continuity for the narrative.** Language (NeSy-π) -> scale (GRM) -> time and causality (this work): the
+   same NeSy rule-learning programme, extended step by step from static images to video.
