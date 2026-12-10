@@ -339,3 +339,49 @@ Test @0.25, P / R / FA/min:
   passed the distractor's crossing. The arm draw is kept, so the rng sequence is unchanged; B1 is unchanged.
   Local route test: `pedc` always on the ego's exit arm.
 - B1b must be regenerated (data + do-pairs), then conf_check and the do-pair brake check again.
+
+## 14. B1 frozen run (option a; `sumo_confp_{100,90}/sync/20261210-2047xx_conf_noise_frozen`)
+
+Frozen flags, regenerated do-pairs (`sumo_confp_100_do`, deterministic ego). Flipped @0.25, P / R / FA/min:
+
+| rho / eps | R + T frozen | GBM (val thr.) | baseline R + T (old defaults, sec. 7) | hp |
+|---|---|---|---|---|
+| 1 / 0 | **0.939 / 0.849 / 0.03** | 0.874 / 0.911 / 0.08 | 0.662 / 0.979 / 0.28 | 0.9 |
+| 1 / 0.1 | **0.973 / 0.719 / 0.01** | 0.713 / 0.795 / 0.19 | | 0.9 |
+| 1 / 0.3 | **0.957 / 0.610 / 0.02** | 0.630 / 0.692 / 0.23 | | 0.9 |
+| 0.9 / 0 | 0.776 / 0.848 / 0.14 | **0.940 / 0.914 / 0.03** | 0.587 / 0.974 / 0.40 | 0.9 |
+| 0.9 / 0.1 | 0.854 / 0.728 / 0.07 | 0.854 / 0.808 / 0.09 | | 0.9 |
+| 0.9 / 0.3 | **0.817 / 0.623 / 0.08** | 0.661 / 0.709 / 0.22 | | 0.85 |
+
+- **R is now short and readable and starts with the true rule**, e.g. `ped.any:xing@[0-20) & !ego:AV-Stop` (val P
+  1.00, 120 onsets) or `ped.any:xing@[0-5) & ego:AV-Mov`. The baseline had 13-20 messy rules.
+- The intervention was requested in every setting (do(ped), 2 pairs). The verdict was no cause, banning 2076 atoms
+  in the atom-family scope. **The true rule survived the ban**: deleting `pedd` never changes `ped.any:xing` (the
+  distractor never stands on the crossing), so the crossing atoms are not "described" by it. The feared
+  same-class failure of the family scope did not occur here, because the cause and the distractor differ in *which*
+  atoms describe them.
+- Precision is much higher than the GBM's in 5 of 6 settings (flipped FA/min 0.01-0.08 vs 0.08-0.23); recall is
+  lower (about 0.06-0.09). This is the precision-first trade-off; the R1 / yielding / approach causes are not all
+  covered.
+- Exception: rho 0.9, eps 0. R + T 0.776 / 0.848 / 0.14 vs GBM 0.940 / 0.914 / 0.03. R contains
+  `ped.any:Mov@[0-20) & a_req_stop<16` (val P 0.90, 126 onsets): "any pedestrian walking". To check: which
+  pedestrian it fires on in the flipped false alarms.
+- Note: B1 was predicted to be observationally separable, yet the analysis requested interventions in most pairs
+  (79 of 90). It is conservative here (cost: 2 pairs).
+
+## 15. B1b regenerated (cause on the exit arm), baseline (`sumo_confpw_{100,90}/sync/20261210-2037/2040_conf_bench`)
+
+Old defaults, no interventions. Test @0.25, P / R / FA/min:
+
+| exp | R + T | GBM (val thr.) |
+|---|---|---|
+| confpw_100 ind | 0.781 / 0.946 / 0.16 | 0.970 / 0.961 / 0.02 |
+| confpw_100 flip | 0.819 / 0.906 / 0.14 | 0.993 / 0.912 / 0.00 |
+| confpw_90 ind | 0.977 / 0.961 / 0.01 | 0.686 / 0.992 / 0.27 |
+| confpw_90 flip | 0.987 / 0.944 / 0.01 | 0.766 / 0.994 / 0.22 |
+
+- Brake causes (flipped test): R1 108-109, pedestrian ahead 34-37, approach 15.
+- R has 4 rules, built on `ped.any:xing` / `XingFmRht`. At rho 1 the first one is a weighted rule with flipped frame P
+  0.62.
+- The pattern is inconsistent: rules weak / GBM strong at rho 1, the reverse at rho 0.9. No clear shortcut signal in
+  the baseline alone. Wait for conf_check, the do-pair brake check and the frozen run before reading more into it.
