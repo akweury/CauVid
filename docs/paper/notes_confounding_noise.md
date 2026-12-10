@@ -791,3 +791,16 @@ Three problems:
    0 / 4 on val (refuted), but only 12 negative train rows, so train says "no evidence" and the case becomes
    "unstable". Fix: count train evidence per onset / episode as well, or let "no train evidence" not overrule a
    clear val verdict.
+
+**Fixes for the three problems (code 2026-12-10):**
+1. Comparison per event (`pair_events`):
+   - onsets detected by A only / B only / both (detection as in `event_counts`);
+   - false episodes of A with no B alarm within the 2 s lead (A only), and vice versa; shared false episodes go to
+     "both".
+2. New case **5 co-occurrence**: both hold alone, but one has < `--pr_audit_indep` (0.3) of its detected onsets on
+   its own. It rests on co-occurrence with the other, so intervene. Expected: rho 1, eps 0.1 (pedestrian 12 alone
+   vs 112 shared) -> 5.
+3. A train verdict only vetoes the val verdict when it is itself decided (case 2 / 3). "Too little train evidence"
+   no longer makes a pair unstable. Expected: rho 0.9, eps 0 -> 2 (pedestrian refuted, no intervention).
+
+Smoke test passed. Rerun pending (same command, tag `_dis2`).

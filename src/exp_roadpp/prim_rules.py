@@ -1751,6 +1751,51 @@ def event_counts(f, onsets, active, gap, lead):
     return tp, fp, det, len(onsets), int((~active).sum())
 
 
+def pair_events(fa, fb, onsets, active, gap, lead):
+    """(2026-12-10) Two rules' alarms on one video compared per EVENT, not per frame (rules with shifted windows alarm
+    on different frames for the same event): rows A only / B only / both, columns (detected onsets, false episodes).
+    An onset is detected as in event_counts. A false episode of one rule is shared if the other alarms within lead
+    frames of it ("both" holds A's shared false episodes)."""
+    def prep(f):
+        f = f & ~active
+        if MIN_LEAD:
+            f = f.copy()
+            for o in onsets:
+                f[max(0, o - MIN_LEAD):o] = False
+        return f
+    fa, fb = prep(fa), prep(fb)
+    on = np.asarray(onsets, dtype=np.int64)
+
+    def det(f):
+        eps = episodes(f, gap)
+        if MAX_EARLY:
+            d = [any(a < o and b >= o - lead and o - a <= MAX_EARLY and f[max(a, o - lead):min(b, o - 1) + 1].any()
+                     for a, b in eps) for o in onsets]
+        else:
+            d = [bool(f[max(0, o - lead):max(0, o - MIN_LEAD)].any()) for o in onsets]
+        return np.array(d, dtype=bool), eps
+
+    def false_eps(eps, other):
+        ex = sh = 0
+        for a, b in eps:
+            m = (on >= a) & (on <= b + lead)
+            if MAX_EARLY:
+                m &= on - a <= MAX_EARLY
+            if m.any():
+                continue
+            if other[max(0, a - lead):b + lead + 1].any():
+                sh += 1
+            else:
+                ex += 1
+        return ex, sh
+    da, ea = det(fa)
+    db, eb = det(fb)
+    fa_ex, fa_sh = false_eps(ea, fb)
+    fb_ex, _fb_sh = false_eps(eb, fa)
+    return np.array([[int((da & ~db).sum()), fa_ex], [int((db & ~da).sum()), fb_ex],
+                     [int((da & db).sum()), fa_sh]], dtype=np.int64)
+
+
 def rule_events(Xf, R, onsets, active, gap, lead, batch=4000):
     """Event counts of many rules on one video's frames: Xf (T, K + 1) bool with a last all-true column (the pad of
     R), R (C, L) atom indices; returns (true episodes, false episodes, detected onsets) per rule (C,) - as
@@ -2393,6 +2438,9 @@ def main():
     parser.add_argument("--pr_audit_reps", type=int, default=10,
                         help="(2026-12-10) disagreement diagnosis: per competing group, the best rule of each of this many "
                              "semantic signatures (sets of atom stems) is compared with the group's best")
+    parser.add_argument("--pr_audit_indep", type=float, default=0.3,
+                        help="disagreement diagnosis: 'complementary' needs, per rule, >= this share of its detected "
+                             "onsets detected by it alone; else it rests on co-occurrence with the other (intervene)")
     parser.add_argument("--pr_audit_train_support", type=int, default=20,
                         help="disagreement diagnosis: train rows an exclusive region needs for the train verdict")
     parser.add_argument("--pr_audit_support", type=int, default=3,
@@ -3320,8 +3368,14 @@ def main():
                     return None
                 return "holds" if c[0] / sup >= args.pr_min_prec else "fails"
 
-            def verdict(ca, cb, sup_min):
+            def verdict(ca, cb, sup_min, both_tp=0):
                 sa, sb = side(ca, sup_min), side(cb, sup_min)
+                if sa == "holds" and sb == "holds":     # (2026-12-10) each needs evidence of its own
+                    dep_a = ca[0] < args.pr_audit_indep * (ca[0] + both_tp)
+                    dep_b = cb[0] < args.pr_audit_indep * (cb[0] + both_tp)
+                    if dep_a or dep_b:
+                        return "5 co-occurrence: " + ("A and B rest" if dep_a and dep_b else
+                                                      "B rests" if dep_b else "A rests") + " on the other"
                 if sa is None and sb is None:
                     return "1 indistinguishable"
                 if sa is None or sb is None:
@@ -3338,13 +3392,15 @@ def main():
             def pair_diag(ta, tb_, na, nb):
                 ma = [Xv[:, list(ta)].all(1) for Xv, _o, _a in vfr]
                 mb = [Xv[:, list(tb_)].all(1) for Xv, _o, _a in vfr]
-                pv = np.zeros((len(vfr), 3, 4), np.int64)    # per video: A only, B only, both (tp, fp, det, on)
+                pv = np.zeros((len(vfr), 3, 2), np.int64)    # per video: A only, B only, both (onsets, false episodes)
                 for vi, (_X, o_, a_) in enumerate(vfr):
-                    for j_, m_ in enumerate((ma[vi] & ~mb[vi], mb[vi] & ~ma[vi], ma[vi] & mb[vi])):
-                        pv[vi, j_] = event_counts(m_, o_, a_, args.pr_episode_gap, args.pr_event_lead)[:4]
+                    pv[vi] = pair_events(ma[vi], mb[vi], o_, a_, args.pr_episode_gap, args.pr_event_lead)
                 tot = pv.sum(0)
-                v_val = verdict(tot[0], tot[1], args.pr_audit_support)
-                bv = [verdict(pv[b_, 0].sum(0), pv[b_, 1].sum(0), args.pr_audit_support) for b_ in boot]
+                v_val = verdict(tot[0], tot[1], args.pr_audit_support, tot[2][0])
+                bv = []
+                for b_ in boot:
+                    t_ = pv[b_].sum(0)
+                    bv.append(verdict(t_[0], t_[1], args.pr_audit_support, t_[2][0]))
                 agree = float(np.mean([x == v_val for x in bv])) if bv else float("nan")
                 fa_, fb_ = Xtr_[:, list(ta)].all(1), Xtr_[:, list(tb_)].all(1)
                 trc = []
@@ -3357,8 +3413,9 @@ def main():
                 v_tr = verdict((1, 0) if sa_t == "holds" else (0, 1) if sa_t == "fails" else (0, 0),
                                (1, 0) if sb_t == "holds" else (0, 1) if sb_t == "fails" else (0, 0), 1)
                 case = v_val
-                if v_val[0] in "23" and (v_tr != v_val or (agree == agree and agree < 1 - args.pr_audit_alpha)):
-                    case = "4 unstable (" + ("train: " + v_tr if v_tr != v_val else f"bootstrap {agree:.2f}") + ")"
+                tr_conflict = v_tr != v_val and v_tr[0] in "23"   # (2026-12-10) too little train evidence: no veto
+                if v_val[0] in "23" and (tr_conflict or (agree == agree and agree < 1 - args.pr_audit_alpha)):
+                    case = "4 unstable (" + ("train: " + v_tr if tr_conflict else f"bootstrap {agree:.2f}") + ")"
                 sa_, sb_ = {stem_(a) for a in ta}, {stem_(a) for a in tb_}
                 da, db = sorted(sa_ - sb_), sorted(sb_ - sa_)
                 ga, gb = {grp_(x) for x in da}, {grp_(x) for x in db}
@@ -3368,9 +3425,9 @@ def main():
                     case = "R refinement (" + ("B adds " + ", ".join(db) if not da else "A adds " + ", ".join(da)) \
                         + "; " + v_val + ")"
                 targets = sorted(g_ for g_ in ga | gb if is_agent(g_))
-                need = case[0] in "14" and not synonyms
+                need = case[0] in "145" and not synonyms
                 action = ("same explanation at another specificity: no intervention" if refine else
-                          "synonyms (one group: merge, no intervention)" if synonyms and case[0] in "14" else
+                          "synonyms (one group: merge, no intervention)" if synonyms and case[0] in "145" else
                           ("intervene: do(" + ", ".join(targets) + ")" if targets else
                            "intervene: no agent differs (needs another kind of intervention)") if need else
                           "keep both (OR)" if case[0] == "3" else
@@ -5165,8 +5222,11 @@ def main():
                       + ("; ".join(f"{x['name']} ({x['kind']}): {x['where']}" for x in gr["refs"]) or "-") + " |")
         if audit_rep.get("disagree"):    # (2026-12-10) the disagreement diagnosis
             md += ["", "### Disagreement diagnosis: competing explanations, where they alarm alone (diagnosis only)", "",
-                   f"Per pair A / B: val episodes where only A alarms / only B alarms (true / false episodes, event "
-                   f"precision), and both; train rows (positive / negative, weighted precision). An exclusive region "
+                   f"Per pair A / B, per EVENT (2026-12-10): val onsets detected by A only / B only / both, and false "
+                   f"episodes of A with no B alarm within 2 s (and vice versa; 'both': A's shared ones) -> tp/fp "
+                   f"(precision); train rows (positive / negative, weighted precision; a train verdict only vetoes when it "
+                   f"is decided). Case 5 co-occurrence: both hold alone, but one has < {args.pr_audit_indep:g} of its "
+                   f"detections alone (it rests on the other: intervene). An exclusive region "
                    f"'holds' at precision >= {args.pr_min_prec} with >= {args.pr_audit_support} episodes (train: >= "
                    f"{args.pr_audit_train_support} rows). Cases: 1 indistinguishable, 1b nested (one never alarms alone: "
                    f"not refuted), 2 one refuted, 3 complementary, 0 neither alone, 4 unstable (train or the val-video "
@@ -5174,7 +5234,7 @@ def main():
                    f"agents in which A and B differ; one group on both sides = synonyms; R = refinement (one only adds "
                    f"conditions to the other: not competing).", "",
                    "| pair | A | B | A only / B only (stems) | val A only: tp/fp (P) | val B only: tp/fp (P) | val both "
-                   "tp/fp | train A only / B only P (rows) | boot | case | action |",
+                   "onsets/shared fp | train A only / B only P (rows) | boot | case | action |",
                    "|---|---|---|---|---|---|---|---|---|---|---|"]
             for d_ in audit_rep["disagree"][:40]:
                 v_, t_ = d_["val"], d_["train"]
