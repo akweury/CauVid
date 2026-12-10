@@ -472,3 +472,37 @@ event precision, paired bootstrap over val videos.
 - **At rho 0.9, eps > 0, stage 1 fails.** The true rule is missing, and so is H3. The pool holds 3-literal
   `must_yield & near & <pedestrian atom>` rules instead. So the best observational answer is "near only", and
   neither the audit nor interventions can recover the true rule. Next: the trace (section 18) and a search fix.
+
+### Results of the entity sweep (2026-12-10): `sumo_conf2_100/sync/20261210-*_conf_noise_ent<k><scope>s<seed>`
+
+Setup: rho 1, eps 0.1, strict dominance, `--pr_int sumo_conf2_100_do --pr_int_mode entity --pr_int_brakes_first True
+--pr_r_mode precise --pr_hp_prec 0.9`. k = 1 runs use `--pr_int_min_inf 1`. Flipped test, FA budget 0.25,
+R + timing **P / R / FA/min** (note: section 16 lists R / P / FA). GBM (val threshold): 0.791 / 0.917 / 0.66.
+
+| k | atom (s0 / s1 / s2) | stem (s0 / s1 / s2) | group (s0 / s1 / s2) |
+|---|---|---|---|
+| 1 | 0.828/0.917/0.51 · 0.875/0.917/0.35 · 0.885/0.917/0.32 | 0.895/0.917/0.29 · **0.951/0.917/0.13** · **same** | **0.951 / 0.917 / 0.13** (all seeds) |
+| 2 | 0.870/0.917/0.37 · 0.880/0.917/0.34 · 0.865/0.917/0.38 | **0.951/0.917/0.13** (all seeds) | **0.951 / 0.917 / 0.13** (all seeds) |
+| 5 | 0.911/0.917/0.24 · 0.861/0.917/0.40 · 0.870/0.917/0.37 | **0.951/0.917/0.13** (all seeds) | **0.951 / 0.917 / 0.13** (all seeds) |
+
+Independent test, same pattern: stem k >= 2 and group = 0.944 / 0.908 / 0.13 (GBM 0.795 / 0.916 / 0.58).
+
+- **Group scope: 1 pair with a brake suffices**, on all seeds, for the same result as k = 10 with the family
+  mode (section 12). **Stem scope: 2 pairs** (k = 1 fails on 1 seed of 3). Family mode at k <= 5: 0.824 / 0.917 /
+  0.53 (no ban at all).
+- Every verdict is "no cause"; no informative pair changed its brakes. Banned atoms: atom 967-2138, stem
+  1867-3036, group 3276.
+- In every run, R's first rule is the true rule `must_yield & near [0-20)`. The scopes differ only in the
+  **pedestrian rules that leak into R** next to it:
+  - Atom scope: cut or window variants that the k pairs never realised. For example
+    `ped.largest:closing>8.8@[40-80) & a_req_stop>=1.1` and `ped.largest:latm<7.6 & near` (val P 1.00, 14-51
+    onsets each) give 3-4 extra rules.
+  - Stem k = 1, s0: `ped.any:latm<11 & near` and `ped.any:lateral_steady & ...`. One pair did not move these
+    families.
+  - Stem k >= 2 and group: R = the true rule + `AV-Mov & a_req_stop>=2.9 & near` (no pedestrian).
+- Read: the deterministic description of the entity is right, but one re-read only covers the atoms the entity
+  *actually changed in those pairs*. Generalising from atom to family (stem) closes the gap with 2 pairs. Group
+  closes it with 1, but it is unsafe when the cause has the same class as the distractor (toy, above).
+- **Default for the paper: stem scope, k = 2 pairs with brakes.** Group only as an ablation, with the same-class
+  caveat. Still open: rho 0.9 (the true rule is not in the pool, section 18). Interventions after the search
+  cannot fix that.
