@@ -218,3 +218,14 @@ Small-run acceptance criteria (scene only, not the method):
 - Change (scene parameter only): `pedwait_t` = 4.5-7.5 s before the ego reaches the stop line. Re-check all three
   criteria, especially criterion 1: arriving earlier risks the distractor crossing in front of a still-distant ego
   and triggering R1 itself.
+
+### 10b. B1b small run 2 (`pedwait_t` 4.5-7.5 s)
+
+- Distractor-only videos: 0 brakes (ok).
+- Wait2X before the brakes 0.12 (target >= 0.6). First Wait2X median +0.5 s after the brake, range -5.8..+5.3 s;
+  in 30 of 48 brakes it never waits.
+- A schedule cannot hit the window: the ego's arrival varies (speed; it brakes for the cause).
+
+Change: the distractor comes earlier (`pedwait_t` 6-10 s) with a wary person type, `ped_wary` (`jmTimegapMinor 20`,
+`impatience 0`), so that it waits at the corner until the ego has passed. Not sure SUMO applies `jmTimegapMinor` to
+persons. If not, it crosses in front of the distant ego and triggers R1, which criterion 1 shows.

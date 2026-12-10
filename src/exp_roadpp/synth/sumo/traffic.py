@@ -52,9 +52,10 @@ DEFAULTS = {
     "confound_do": None,        # per video (params): True / False forces the distractor (an intervention), None: drawn
     "confound_kind": "stop",    # stop: pair 1 (must stop vs a sidewalk pedestrian); pedped: B1; pedwait: B1b (2026-12-10)
     "pedped_t": (-6.0, -3.0),   # B1: s before the ego reaches the stop line that pedc steps onto the crossing
-    "pedwait_t": (4.5, 7.5),    # B1b: s before the ego reaches the stop line that pedd should reach the corner
-                                # (planned; 2026-12-10 small run with (1, 4): it actually waited ~3 s later than
-                                # planned - median first Wait2X 3.2 s after the brake - so the plan is 3.5 s earlier)
+    "pedwait_t": (6.0, 10.0),   # B1b: s before the ego reaches the stop line that pedd should reach the corner
+                                # (planned). Small runs 2026-12-10: (1, 4) -> Wait2X before 0.02 of the brakes, it came
+                                # ~3 s late; (4.5, 7.5) -> 0.12, the ego's arrival varies too much for a schedule. Now
+                                # it comes early and waits (ped_wary: jmTimegapMinor 20 s) until the ego has passed.
 }
 # controlled confounding, pair 1: the cause C = the ego must stop at the junction (all-way stop, or the side road of a
 # priority junction; the ego drives straight, no other traffic); the distractor D = one pedestrian walking along a
@@ -110,9 +111,9 @@ def pedc_item(rng, p, spec, ego_route):
 
 def waiter_item(rng, p, spec, ego_route, pid="pedd"):
     """B1b's distractor (2026-12-10, confound_kind "pedwait"): a polite pedestrian on the sidewalk of the ego's
-    approach edge walks to the crossing of that arm and reaches the corner 1-4 s before the ego reaches the stop
-    line. A normal person type: on the main road the crossing has no priority, so it waits (Wait2X) while the ego
-    approaches and crosses behind it, out of the front camera: it never triggers R1. Its salient cue (a pedestrian
+    approach edge walks to the crossing of that arm and reaches the corner (pedwait_t) before the ego reaches the stop
+    line. A wary person type (jmTimegapMinor 20 s): on the main road the crossing has no priority, so it waits
+    (Wait2X) while the ego approaches and crosses behind it, out of the front camera: it never triggers R1. Its salient cue (a pedestrian
     waiting at the crossing) falls in the same window as the cause's crossing start. (depart time, xml)."""
     arms = (spec or scenario.DEFAULT_SPEC)["arms"]
     a_in = ego_route[0][:-2]
@@ -121,7 +122,7 @@ def waiter_item(rng, p, spec, ego_route, pid="pedd"):
     L = max(30.0, arms[a_in]["length"] - 20.0)
     walk = rng.uniform(5.0, 10.0)                                      # m to the corner (~1.3 m/s)
     t0 = t_arr - rng.uniform(*p["pedwait_t"]) - walk / 1.3
-    return t0, (f'<person id="{pid}" depart="{t0:.1f}" departPos="{L - walk:.1f}"><walk from="{a_in}2C" '
+    return t0, (f'<person id="{pid}" type="ped_wary" depart="{t0:.1f}" departPos="{L - walk:.1f}"><walk from="{a_in}2C" '
                 f'to="C2{a_in}" arrivalPos="{rng.uniform(3, 15):.1f}"/></person>')
 
 
@@ -381,6 +382,8 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
                                                              and ego_route[0][:-2] not in sp_["main"])
         did_ = "pedd" if pedped else "ped"
         d_item = waiter_item if p.get("confound_kind") == "pedwait" else distractor_item
+        if p.get("confound_kind") == "pedwait":     # a pedestrian that crosses only with a 20 s gap: it waits
+            types.append('<vType id="ped_wary" vClass="pedestrian" jmTimegapMinor="20" impatience="0"/>')
         role = p.get("confound_role") or "train"
         pc, pn = confound_probs(float(p["confound"]), role)
         dist = rng.random() < (pc if cause else pn)
