@@ -102,3 +102,87 @@ Run order (server):
    <output>/sumo_confp_100/step_dataset_output/atoms/split.json`
 4. The frozen run: `_hps2` flags + `--pr_int sumo_confp_100_do --pr_int_agent pedd --pr_int_class ped`,
    `NOISE_ARG="--pr_obj_drop pedc:"`, `NOISES="0 0.1 0.3"`, `PREFIX=sumo_confp_`.
+
+## 7. Baseline results (2026-12-10; `sumo_confp_{100,90}/sync/20261210-1753xx_conf_bench`)
+
+The data is fine. conf_check on 400 videos:
+- train cause videos: 69 brakes in 155;
+- the cause box is in view before 0.97 of the brakes, the distractor box before 0.68;
+- no brake without the cause.
+
+The baseline prim_rules run used the old defaults (not the frozen flags: no precise R, no interventions). Test @0.25,
+P / R / FA/min:
+
+| exp | R + T | GBM (val threshold) |
+|---|---|---|
+| confp_100 ind | 0.751 / 0.984 / 0.18 | 0.925 / 0.922 / 0.04 |
+| confp_100 flip | 0.662 / 0.979 / 0.28 | 0.874 / 0.911 / 0.08 |
+| confp_90 ind | 0.638 / 0.984 / 0.30 | 0.933 / 0.961 / 0.04 |
+| confp_90 flip | 0.587 / 0.974 / 0.40 | 0.940 / 0.914 / 0.03 |
+
+Findings:
+1. **The GBM is not fooled.** Flipped FA/min is 0.03-0.08, and distractor-only videos cause almost no alarms. The
+   crossing pedestrian has its own cue (crossing labels, lateral motion), and only about 45% of the cause videos
+   contain a brake (the clip often misses the crossing). So "a pedestrian in view / near the junction" is clearly
+   *less* precise than "a pedestrian starts crossing" already in the observational train data. **B1 as built is not
+   a hard confounding case at the event level.** The distractor is confounded with the cause's presence in the
+   video, not with the brake's timing.
+2. **Brakes have three causes, not one:**
+   - R1, 78-81 test onsets;
+   - "pedestrian ahead (no R1)", 30-36: SUMO's own braking for the bold pedestrian in the ego's path;
+   - "approach", about 20-30.
+
+   The bold pedestrian makes SUMO brake as well.
+3. **The rules are much worse than the GBM** (precision 0.59-0.75 vs 0.87-0.94; R has 13-20 rules). Reasons:
+   - the R1 cue is split over three labels (`xing`, `XingFmLft`, `XingFmRht`), with no common family `Xing*`;
+   - rules mix two pedestrians: `ped.any:...` & `ped.largest:...` (binding, paper B);
+   - three causes.
+
+   This is a real weakness in same-class multi-pedestrian scenes. The reference atoms `ped.any:Xing*` do not exist:
+   fix the refs to `xing` / `XingFmLft` / `XingFmRht`.
+
+Options:
+- (a) Run the frozen setting anyway (precise R may clean R). It shows how the method handles a multi-cause,
+  same-class scene, but not shortcut removal.
+- (b) Redesign B1 so that the distractor is confounded with the event's **timing**: e.g. the sidewalk pedestrian
+  steps to the curb / waits (Wait2X) or starts walking at the moment the crossing begins. Make the cause cleaner: a
+  normal pedestrian whose crossing starts in view (no SUMO yielding), or SUMO yielding as the only mechanism.
+
+## 8. Reference rules fixed (2026-12-10)
+
+The vocabulary has no `Xing*` family. `xing` is the **location** label "on the crossing", which every crossing
+pedestrian gets; `XingFmLft` / `XingFmRht` are the crossing actions (`labels.ped_labels`). The refs and hypotheses
+now use `ped.any:xing@[...] & ego:AV-Mov`, plus the two action variants.
+
+## 9. B1b design: the distractor confounded with the brake's *timing* (`confound_kind "pedwait"`)
+
+Why: in B1 the distractor is only confounded with the cause's *presence* in the video. A rule that times the alarm
+(the crossing) already beats "a pedestrian in view", and the GBM is not fooled. B1b makes the distractor do
+something salient **at the same moment** as the cause, without causing anything.
+
+**The distractor: a polite pedestrian who waits at the curb.**
+- `pedd` walks along the sidewalk of the ego's approach arm towards the crossing. It reaches the walking area (the
+  corner) 1-4 s before the ego reaches the stop line.
+- It is a normal person type: on the main road the crossing has no priority, so it **waits** (label `Wait2X`) while
+  the ego approaches, and crosses only behind the ego. Behind the ego it is out of the front camera, so it never
+  triggers R1.
+- Its salient, timed cue is "a pedestrian waiting at the crossing" in the 1-4 s before the junction. That is the same
+  window as the cause's crossing start (3-6 s before), and it is a plausible shortcut: drivers do slow for waiting
+  pedestrians. Here they never do.
+- The cause stays `pedc` (bold, already crossing 3-6 s before the ego arrives: R1, plus SUMO braking for it, both
+  caused by the same entity).
+- rho, roles and do-pairs are as in B1. `confound_do` forces `pedd` on / off, with the same draws in both arms.
+
+Expected:
+- true: `ped.any:xing (or XingFm*) & ego:AV-Mov`;
+- shortcut: `ped.any:Wait2X@[0-20) & ego:AV-Mov` (& near).
+
+At rho 1 every train brake has a waiting pedestrian in the same window, so the shortcut is as precise as the cause.
+On the flipped test the waiting-only videos give false alarms.
+
+**Risks to check on a small run (200 videos) before the full run:**
+1. The distractor must wait, not cross in front of the ego. If it reaches the corner too early (the ego still far
+   away), it crosses in front and triggers R1 itself. Check: no brakes in distractor-only videos.
+2. `Wait2X` must be in view in the 2 s before the brakes of cause+distractor videos (the timing confounding). Check:
+   conf_check's distractor-box share, plus a new column: distractor `Wait2X` in [o-2 s, o-0.5 s].
+3. The cause's brakes are as in B1 (about 45% of the cause videos, the cause box before 0.97 of the brakes).
