@@ -2440,9 +2440,9 @@ def main():
     parser.add_argument("--pr_audit_alpha", type=float, default=0.05,
                         help="a member is outside the Rashomon set if it scores below the group's best in >= 1 - "
                              "alpha of the bootstrap samples")
-    parser.add_argument("--pr_audit_reps", type=int, default=10,
-                        help="(2026-12-10) disagreement diagnosis: per competing group, the best rule of each of this many "
-                             "semantic signatures (sets of atom stems) is compared with the group's best")
+    parser.add_argument("--pr_audit_reps", type=int, default=12,
+                        help="(2026-12-10) disagreement diagnosis: per competing group, the best rule of each of the this "
+                             "many best class signatures (stems, agent stems replaced by their class), all pairs")
     parser.add_argument("--pr_audit_indep", type=float, default=0.3,
                         help="disagreement diagnosis: 'complementary' needs, per rule, >= this share of its detected "
                              "onsets detected by it alone; else it rests on co-occurrence with the other (intervene)")
@@ -3224,17 +3224,30 @@ def main():
                         "targets": targets, "action": action}
             dis_rep = []
             sc_all = score(E_.sum(1))[0] if nk else np.zeros(0)
+            # (2026-12-10, the user: the true rule is unknown in practice) every competing explanation against every
+            # other, not only against the group's best (which may be the shortcut). Explanation = class signature:
+            # the rule's stems with every agent stem replaced by its agent class (all pedestrian variants are one
+            # explanation "pedestrian"; interventions act on classes). Per signature its best rule by val score;
+            # the --pr_audit_reps best signatures of the group, all pairs (A = the higher score).
+            def csig(r):
+                out = set()
+                for a in r:
+                    st = stem_(a)
+                    g_ = grp_(st)
+                    out.add(("!" if st.startswith("!") else "") + "class:" + g_ if is_agent(g_) else st)
+                return frozenset(out)
             for gi, g in enumerate(groups):
-                best = g[int(np.argmax(sc_all[g]))]
                 by_sig = {}
                 for k in sorted(g, key=lambda k: -sc_all[k]):
-                    by_sig.setdefault(frozenset(stem_(a) for a in rules[kept[k]]), k)
-                reps = [k for k in by_sig.values() if k != best][:args.pr_audit_reps]
-                for k in reps:
-                    d_ = pair_diag(rules[kept[best]], rules[kept[k]], text(rules[kept[best]]), text(rules[kept[k]]))
-                    d_.update(group=gi, kind="group best vs signature", score_B=float(sc_all[k]),
-                              score_A=float(sc_all[best]))
-                    dis_rep.append(d_)
+                    by_sig.setdefault(csig(rules[kept[k]]), k)
+                reps = list(by_sig.values())[:args.pr_audit_reps]
+                for x_ in range(len(reps)):
+                    for y_ in range(x_ + 1, len(reps)):
+                        ka, kb = reps[x_], reps[y_]
+                        d_ = pair_diag(rules[kept[ka]], rules[kept[kb]], text(rules[kept[ka]]), text(rules[kept[kb]]))
+                        d_.update(group=gi, kind="explanations", score_A=float(sc_all[ka]), score_B=float(sc_all[kb]),
+                                  signatures=len(by_sig))
+                        dis_rep.append(d_)
             rt_ = [r_ for r_ in refs if r_.get("t") is not None]
             for ra in [r_ for r_ in rt_ if r_["kind"] == "true"][:3]:
                 for rb in [r_ for r_ in rt_ if r_["kind"] != "true"]:
@@ -5259,7 +5272,7 @@ def main():
                    "| pair | A | B | A only / B only (stems) | val A only: tp/fp (P) | val B only: tp/fp (P) | val both "
                    "onsets/shared fp | train A only / B only P (rows) | boot | case | action |",
                    "|---|---|---|---|---|---|---|---|---|---|---|"]
-            for d_ in audit_rep["disagree"][:40]:
+            for d_ in audit_rep["disagree"][:90]:
                 v_, t_ = d_["val"], d_["train"]
                 md.append(f"| {d_['kind']}" + (f" (g{d_['group']})" if d_["group"] is not None else "") + " | "
                           f"`{d_['A']}` | `{d_['B']}` | {', '.join(d_['A_only_stems']) or '-'} / "

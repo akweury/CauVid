@@ -881,3 +881,21 @@ H1 (true) vs pedestrian shortcut, per event on val (the same for every window va
 
 Expected on conf2: rho 0.9, eps 0 -> skipped (pedestrian refuted observationally), the same R as with interventions;
 every other setting -> do(ped) with 2 pairs. Pending runs: tags `_req` (on request) and `_always`.
+
+### 20a. Every explanation against every other (code 2026-12-10)
+
+The user's point: in practice the true rule is unknown. The reference pairs (true vs shortcut) only *check* the
+verdict logic on the benchmark. The method has to rely on the within-group pairs. Before, those were the group's
+best vs other signatures. But the best (by val score) may itself be the shortcut, so the true rule might never be
+compared.
+
+Now:
+- **Explanation = class signature.** The stems of a rule, with every agent stem replaced by its agent class. All
+  `near & <pedestrian atom>` variants are one explanation, "near & pedestrian". Interventions act on agent classes
+  too.
+- Per group: the best rule per class signature, for the `--pr_audit_reps` (12) best signatures. **All pairs** among
+  them, A = the higher val score.
+- Toy smoke test: 5 explanation pairs instead of 15 best-vs-stem pairs; the verdicts are as before.
+
+Scope (user, 2026-12-10): only settings that can be re-simulated. Real data without re-simulation is set aside.
+Results that hold across several simulator environments are a good outcome.
