@@ -174,7 +174,7 @@ def generate_one(job):
     rng = random.Random(seed)
     route_file = out / "sumo" / f"{vid}.rou.xml"
     try:
-        info = traffic.write_routes(route_file, rng, spec=spec, clip_s=clip_frames * simulate.DT,
+        info = traffic.write_routes(route_file, rng, spec=traffic.with_edge_lengths(spec, net_file), clip_s=clip_frames * simulate.DT,
                                     params={"confound_role": role} if role else None)
     except RuntimeError as e:                               # grids: no ego route inside the grid
         return {"vid": vid, "status": "no_route", "error": str(e)}
@@ -459,7 +459,7 @@ def cf_one(job):
         for suffix, iv in (("_fx", None), ("_cf", {**CF_INTERVENTION, "vehicle": lead, "t_sim": fact[t0]["t"]})):
             rng = random.Random(result["seed"])
             route_file = out / "sumo" / f"{vid}{suffix}.rou.xml"
-            info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT,
+            info = traffic.write_routes(route_file, rng, spec=traffic.with_edge_lengths(spec, net_file), clip_s=simulate.CLIP_FRAMES * simulate.DT,
                                         params=_conf_params(result))
             sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
                                     result["clip"]["mode"], simulate.CLIP_FRAMES, (), intervention=iv,
@@ -551,7 +551,7 @@ def do_one(job):
         for arm in (1, 0):
             rng = random.Random(result["seed"])
             route_file = out / "sumo" / f"{vid}__ped{arm}.rou.xml"
-            info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT,
+            info = traffic.write_routes(route_file, rng, spec=traffic.with_edge_lengths(spec, net_file), clip_s=simulate.CLIP_FRAMES * simulate.DT,
                                         params={**(_conf_params(result) or {}), "confound_do": bool(arm)})
             sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
                                     result["clip"]["mode"], simulate.CLIP_FRAMES, (), force_window=window)
@@ -701,7 +701,7 @@ def why_one(job):
             rng = random.Random(result["seed"])
             route_file = Path("/tmp") / f"why_{vid}_{random.random():.9f}.rou.xml"
             try:
-                info = traffic.write_routes(route_file, rng, spec=spec, clip_s=simulate.CLIP_FRAMES * simulate.DT,
+                info = traffic.write_routes(route_file, rng, spec=traffic.with_edge_lengths(spec, net_file), clip_s=simulate.CLIP_FRAMES * simulate.DT,
                                         params=_conf_params(result))
                 sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
                                         result["clip"]["mode"], simulate.CLIP_FRAMES, (), intervention=iv,

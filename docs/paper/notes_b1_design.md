@@ -238,3 +238,13 @@ persons. If not, it crosses in front of the distant ego and triggers R1, which c
 - Change (run 4): it starts 0.5-1.5 m from the corner, arriving 5-8 s before the ego reaches the stop line but
   not earlier than 1 s after the ego departs (with no vehicle on the road it would cross at once). Then it waits
   until the ego has passed, so Wait2X should cover the whole brake window.
+
+### 10d. B1b small run 4 (start "0.5-1.5 m from the corner"): still 0.20
+
+- In the window the distractor is still walking (`MovAway` 0.58); first Wait2X median -1.3 s; 25 of 46 brakes have
+  no Wait2X.
+- Diagnosis: its start was computed from the spec's arm length minus 20 m (as `ped_item` does). The built edge is
+  longer, so it really started about 10 m before the corner.
+- Fix: `traffic.with_edge_lengths(spec, net_file)` reads the real edge lengths from the net file (cached). It is
+  passed at all four `write_routes` call sites (gen / cf / do / why). Only the B1b distractor uses it; `pedc` is
+  unchanged, so B1 and its do-pairs stay as generated. Local test with a fake net is OK.

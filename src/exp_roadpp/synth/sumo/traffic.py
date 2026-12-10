@@ -110,6 +110,29 @@ def pedc_item(rng, p, spec, ego_route):
                 f'to="{to}" arrivalPos="{apos:.1f}"/></person>')
 
 
+_EDGE_LEN = {}
+
+
+def with_edge_lengths(spec, net_file):
+    """(2026-12-10) The spec plus {"edge_len": {edge id: length}} of the built network (cached per net file): the
+    spec's arm length is not the edge length (netconvert cuts the junction); B1b's distractor must start at the
+    true end of its edge (run 4: starting "1 m before the corner" by the arm length, it was still ~10 m away)."""
+    if spec is None or net_file is None:
+        return spec
+    key = str(net_file)
+    if key not in _EDGE_LEN:
+        import xml.etree.ElementTree as ET
+        lens = {}
+        for e in ET.parse(key).getroot().iter("edge"):
+            if e.get("function") == "internal":
+                continue
+            ln = e.find("lane")
+            if ln is not None and ln.get("length"):
+                lens[e.get("id")] = float(ln.get("length"))
+        _EDGE_LEN[key] = lens
+    return {**spec, "edge_len": _EDGE_LEN[key]}
+
+
 def waiter_item(rng, p, spec, ego_route, pid="pedd"):
     """B1b's distractor (2026-12-10, confound_kind "pedwait"): a polite pedestrian on the sidewalk of the ego's
     approach edge walks to the crossing of that arm and reaches the corner (pedwait_t) before the ego reaches the stop
@@ -120,7 +143,7 @@ def waiter_item(rng, p, spec, ego_route, pid="pedd"):
     a_in = ego_route[0][:-2]
     sp = (spec or scenario.DEFAULT_SPEC).get("speed", scenario.SPEED)
     t_arr = p["warmup"] + arms[a_in]["length"] / max(sp, 1.0)          # the ego near the stop line
-    L = max(30.0, arms[a_in]["length"] - 20.0)
+    L = ((spec or {}).get("edge_len") or {}).get(f"{a_in}2C") or max(30.0, arms[a_in]["length"] - 20.0)
     walk = rng.uniform(0.5, 1.5)                    # m to the corner: (run 3) a 5-10 m walk made the arrival vary
     t0 = max(p["warmup"] + 1.0, t_arr - rng.uniform(*p["pedwait_t"])) - walk / 1.3   # after the ego departs: with
     # no vehicle approaching it would cross at once instead of waiting
