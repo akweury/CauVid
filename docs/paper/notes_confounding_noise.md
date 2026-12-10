@@ -804,3 +804,28 @@ Three problems:
    no longer makes a pair unstable. Expected: rho 0.9, eps 0 -> 2 (pedestrian refuted, no intervention).
 
 Smoke test passed. Rerun pending (same command, tag `_dis2`).
+
+### 19b. Rerun with the fixes (`sumo_conf2_{100,90}/sync/20261210-131613_conf_noise_dis2`)
+
+Per event, so every window variant of H1 vs every pedestrian rule gives the same counts (problem 1 solved).
+Val counts are detected onsets / false episodes:
+
+| rho / eps | H1 alone | ped alone | both | case | expected | ok? |
+|---|---|---|---|---|---|---|
+| 1 / 0 | 53/0 | 0/0 | 124/0 | 1b nested -> do(ped) | intervene | yes |
+| 1 / 0.1 | 47/8 | 12/0 | 112/0 | **5 co-occurrence** -> do(ped) | intervene | **yes (blind spot fixed)** |
+| 1 / 0.3 | 39/18 | 32/0 | 92/0 | 4 unstable (bootstrap 0.59) -> do(ped) | intervene | yes |
+| 0.9 / 0 | 67/0 | **0/4** | 110/0 | 4 unstable (bootstrap 0.78; train "3 complementary") | ped refuted, no intervention | **no** |
+| 0.9 / 0.1 | 59/8 | 10/4 (0.71) | 100/0 | 5 co-occurrence (B rests) -> do(ped) | refuted or intervene | acceptable |
+| 0.9 / 0.3 | 50/17 | 29/3 | 81/1 | 5 co-occurrence -> do(ped) | intervene | yes |
+
+Still open at rho 0.9, eps 0. The pedestrian alone is 0 / 4 on val: if its precision were >= 0.7, P(0 of 4) =
+0.3^4 = 0.008, which is significant. But:
+- (a) the bootstrap often draws fewer than 3 of the 4 episodes and calls it "nested";
+- (b) the train check is still per frame: window shifts make it say "complementary".
+
+Next fix:
+- binomial tests for the sides: "fails" = significantly below `--pr_min_prec`; "holds" = point >= `--pr_min_prec` and
+  not significantly below; otherwise "unclear";
+- the bootstrap is used only for "holds" verdicts;
+- drop the frame-level train veto, or make it per event.
