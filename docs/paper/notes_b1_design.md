@@ -248,3 +248,18 @@ persons. If not, it crosses in front of the distant ego and triggers R1, which c
 - Fix: `traffic.with_edge_lengths(spec, net_file)` reads the real edge lengths from the net file (cached). It is
   passed at all four `write_routes` call sites (gen / cf / do / why). Only the B1b distractor uses it; `pedc` is
   unchanged, so B1 and its do-pairs stay as generated. Local test with a fake net is OK.
+
+### 10e. B1b small run 5 (real edge lengths): all criteria pass (2026-12-10)
+
+| criterion | result |
+|---|---|
+| 1. distractor-only videos without brakes | 0 brakes (train 11, ind 10, flip 8 videos) |
+| 2. distractor Wait2X in [o-2 s, o-0.5 s] | **0.80** (train cause + distractor); window labels Wait2X 0.68, no box 0.13, MovAway 0.10; first Wait2X median **-2.7 s** before the brake; only 1 of 46 brakes without it |
+| 3. cause brakes | 46 brakes in 111 videos, cause box before 0.96; R1 lift 38.5, p 0.90, lag median 1.6 s |
+
+B1b is now a timing-confounded, same-class benchmark. At rho 1 a waiting pedestrian is in view, in the same window,
+before 80% of the brakes. Next:
+1. full generation (`conf_bench.sh`, `GEN_FLAGS="--confound_kind pedwait"`, `PREFIX=sumo_confpw_`);
+2. conf_check;
+3. do-pairs `sumo_confpw_100_do`;
+4. the frozen run (`--pr_int_agent pedd --pr_int_class ped`, refs `audit_confpw.json`, hyps `trace_confpw.json`).
