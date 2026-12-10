@@ -899,3 +899,30 @@ Now:
 
 Scope (user, 2026-12-10): only settings that can be re-simulated. Real data without re-simulation is set aside.
 Results that hold across several simulator environments are a good outcome.
+
+### 20b. First on-request run, still with the old pairs (best vs stem signatures): the gap shows (`..._conf_noise_req`, 20261210-143701)
+
+Flipped test @0.25, R + T P / R / FA (GBM), with the requested budget:
+
+| rho / eps | requests | budget | flipped R + T | GBM | R contains a pedestrian rule? |
+|---|---|---|---|---|---|
+| 1 / 0 | 4 of 10 -> do(ped) | 2 pairs | 1.000 / 0.994 / 0.00 | 1.000 / 1.000 / 0.00 | no |
+| 1 / 0.1 | 2 of 10 -> do(ped) | 2 pairs | 0.951 / 0.917 / 0.13 | 0.791 / 0.917 / 0.66 | no |
+| 1 / 0.3 | **0 -> skipped** | 0 | 0.740 / 0.661 / 0.62 | 0.607 / 0.387 / 0.67 | **yes** (`ped.largest:h>0.02 & near`) |
+| 0.9 / 0 | 6 of 10 -> do(ped) | 2 pairs | 0.884 / 1.000 / 0.35 | 0.960 / 1.000 / 0.11 | no |
+| 0.9 / 0.1 | **0 -> skipped** | 0 | 0.890 / 0.917 / 0.30 | 0.787 / 0.923 / 0.67 | **yes** (2 narrow ones) |
+| 0.9 / 0.3 | **0 -> skipped** | 0 | 0.412 / 0.125 / 0.48 | 0.615 / 0.339 / 0.59 | **yes** |
+
+Why the requests were missed:
+- The old pairs compared only the group's best with other *stem* signatures (top 10). At rho 1, eps 0.3 the best is
+  "near only". Every other rule refines it, so all pairs are "R refinement", and "must_yield & near" is never set
+  against "near & pedestrian".
+- At rho 0.9, eps 0.1 the best is the true rule, but the 10 signature slots go to its own refinements
+  (`must_yield & near & ...`). No "near & pedestrian" rule is compared.
+
+This is exactly the gap of 20a, and it shows that the reference pairs were hiding it. The class-signature all-pairs
+code (20a) is meant to fix it. Rerun `_req` with it.
+
+Also seen: at rho 0.9, eps 0 the analysis requested do(ped) (6 of 10). The old pairs held narrow nested pedestrian
+refinements of the true rule, not the "near & pedestrian" explanation, which the reference pair had refuted. There R = the true rule
+[5-10), yet flipped FA/min is 0.35 vs the GBM's 0.11. Not explained yet; check the timing corrector / threshold.
