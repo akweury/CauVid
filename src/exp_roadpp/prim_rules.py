@@ -2461,6 +2461,9 @@ def main():
                              "windows when the merged rule stays at that precision; the completion uses the same bar)")
     parser.add_argument("--pr_hp_prec", type=float, default=0.9)
     parser.add_argument("--pr_hp_videos", type=int, default=3, help="videos a precise rule detects an onset in")
+    parser.add_argument("--pr_hp_select", type=str, default="",
+                        help="(2026-12-10) e.g. 0.9,0.85,0.8,0.75: build the precise R per hp and keep the one with the "
+                             "highest val recall x event precision (ties: the higher hp); empty: the fixed --pr_hp_prec")
     parser.add_argument("--pr_hp_max", type=int, default=12, help="rules of the precision-first R at most")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
@@ -4076,76 +4079,96 @@ def main():
                 det_c.append(ds_)
                 evc[ci] = ev_of(lambda k_: vfr[k_][0][:, ci])
             eprec_c = evc[:, 0] / np.maximum(evc[:, 0] + evc[:, 1], 1)
-            elig = [ci for ci in range(len(cand_)) if eprec_c[ci] >= hp and vids_c[ci] >= args.pr_hp_videos]
-            if elig:
-                ceil_acc = ev_of(lambda k_: vfr[k_][0][:, elig].any(1))
-            else:
-                ceil_acc = [0, 0, 0, max(n_on_v, 1), 1]
-            sel_, covered = [], set()
-            cur = [np.zeros(len(F_), bool) for F_, _o, _a in vfr]
-            cur_acc = [0, 0, 0, n_on_v, 1]
-            tried_ = set()
-            while len(sel_) < args.pr_hp_max:
-                gains = sorted(((len(det_c[ci] - covered), eprec_c[ci], ci) for ci in elig if ci not in tried_),
-                               reverse=True)
-                gains = [g for g in gains if g[0] >= args.pr_min_val_onsets]
-                if not gains:
-                    break
-                took = False
-                for g_, _p, ci in gains[:20]:
-                    tried_.add(ci)
-                    acc = ev_of(lambda k_: cur[k_] | vfr[k_][0][:, ci])
-                    if acc[0] / max(acc[0] + acc[1], 1) >= hp:      # the union stays precise
-                        sel_.append(ci)
-                        covered |= det_c[ci]
-                        cur = [cur[k_] | vfr[k_][0][:, ci] for k_ in range(len(vfr))]
-                        cur_acc = acc
-                        took = True
+            def _build(hp):              # (2026-12-10) one hp: greedy cover + merge
+                elig = [ci for ci in range(len(cand_)) if eprec_c[ci] >= hp and vids_c[ci] >= args.pr_hp_videos]
+                if elig:
+                    ceil_acc = ev_of(lambda k_: vfr[k_][0][:, elig].any(1))
+                else:
+                    ceil_acc = [0, 0, 0, max(n_on_v, 1), 1]
+                sel_, covered = [], set()
+                cur = [np.zeros(len(F_), bool) for F_, _o, _a in vfr]
+                cur_acc = [0, 0, 0, n_on_v, 1]
+                tried_ = set()
+                while len(sel_) < args.pr_hp_max:
+                    gains = sorted(((len(det_c[ci] - covered), eprec_c[ci], ci) for ci in elig if ci not in tried_),
+                                   reverse=True)
+                    gains = [g for g in gains if g[0] >= args.pr_min_val_onsets]
+                    if not gains:
                         break
-                if not took:
-                    break
-            # merge: rules that differ only in cuts / windows -> one rule over OR literals, if it stays precise
-            R_hp = [dict(cand_[ci], val_precision=float(eprec_c[ci])) for ci in sel_]
-            merged_n = 0
-            grp_ = defaultdict(list)
-            for k_, ci in enumerate(sel_):
-                at_ = [cand_[ci]["core"][1]] + [l[1] for l in cand_[ci]["ev"]]
-                st_ = [atom_parts(names[a])[0] for a in at_]
-                key_ = tuple(sorted(st_)) if len(set(st_)) == len(st_) else ("#", k_)
-                grp_[key_].append((k_, at_))
-            out_R, done_ = [], set()
-            for key_, mem_ in grp_.items():
-                if len(mem_) < 2 or key_[0] == "#":
-                    continue
-                ss_ = defaultdict(set)
-                for _k, at_ in mem_:
-                    for a in at_:
-                        ss_[atom_parts(names[a])[0]].add(a)
-                lits_ = [("x", next(iter(v))) if len(v) == 1 else ("m", tuple(sorted(v))) for _st, v in sorted(ss_.items())]
-                mr_ = conj(lits_)
-                with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
-                    accm = [0, 0, 0, 0, 0]
-                    for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
-                        Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
-                        accm = [x + y for x, y in zip(accm, event_counts(fires(mr_, "val", Xf, Bf) & ~np.asarray(a_, bool),
-                                                                          o_, a_, args.pr_episode_gap, L_))]
-                pm_ = accm[0] / max(accm[0] + accm[1], 1)
-                if pm_ >= hp:
-                    out_R.append(dict(mr_, val_precision=float(pm_), merged=len(mem_)))
-                    done_.update(k for k, _a in mem_)
-                    merged_n += len(mem_) - 1
-            out_R += [r for k_, r in enumerate(R_hp) if k_ not in done_]
-            ev_ = lambda a: (a[2] / max(a[3], 1), a[0] / max(a[0] + a[1], 1), a[1] / max(a[4] / FPS / 60, 1e-9))
-            hp_rep = {"prec": hp, "videos": args.pr_hp_videos, "max": args.pr_hp_max, "candidates": len(cand_),
-                      "eligible": len(elig), "ceiling": ev_(ceil_acc), "selected": len(sel_), "merged": merged_n,
-                      "R": len(out_R), "R_val": ev_(cur_acc),
-                      "rules": [{"rule": rule_text(cand_[ci]), "val_precision": float(eprec_c[ci]),
-                                 "val_onsets": len(det_c[ci]), "videos": int(vids_c[ci])} for ci in sel_]}
-            print(f"[Prim] precision-first R (>= {hp}, >= {args.pr_hp_videos} videos): {len(elig)} of {len(cand_)} "
-                  f"rules eligible, their union recall {hp_rep['ceiling'][0]:.3f} / precision {hp_rep['ceiling'][1]:.3f}; "
-                  f"{len(sel_)} chosen ({merged_n} merged away) -> R {len(out_R)}: val recall {hp_rep['R_val'][0]:.3f}, "
-                  f"precision {hp_rep['R_val'][1]:.3f}; {time.time() - t_hp:.0f} s", flush=True)
-            return out_R, hp_rep
+                    took = False
+                    for g_, _p, ci in gains[:20]:
+                        tried_.add(ci)
+                        acc = ev_of(lambda k_: cur[k_] | vfr[k_][0][:, ci])
+                        if acc[0] / max(acc[0] + acc[1], 1) >= hp:      # the union stays precise
+                            sel_.append(ci)
+                            covered |= det_c[ci]
+                            cur = [cur[k_] | vfr[k_][0][:, ci] for k_ in range(len(vfr))]
+                            cur_acc = acc
+                            took = True
+                            break
+                    if not took:
+                        break
+                # merge: rules that differ only in cuts / windows -> one rule over OR literals, if it stays precise
+                R_hp = [dict(cand_[ci], val_precision=float(eprec_c[ci])) for ci in sel_]
+                merged_n = 0
+                grp_ = defaultdict(list)
+                for k_, ci in enumerate(sel_):
+                    at_ = [cand_[ci]["core"][1]] + [l[1] for l in cand_[ci]["ev"]]
+                    st_ = [atom_parts(names[a])[0] for a in at_]
+                    key_ = tuple(sorted(st_)) if len(set(st_)) == len(st_) else ("#", k_)
+                    grp_[key_].append((k_, at_))
+                out_R, done_ = [], set()
+                for key_, mem_ in grp_.items():
+                    if len(mem_) < 2 or key_[0] == "#":
+                        continue
+                    ss_ = defaultdict(set)
+                    for _k, at_ in mem_:
+                        for a in at_:
+                            ss_[atom_parts(names[a])[0]].add(a)
+                    lits_ = [("x", next(iter(v))) if len(v) == 1 else ("m", tuple(sorted(v))) for _st, v in sorted(ss_.items())]
+                    mr_ = conj(lits_)
+                    with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                        accm = [0, 0, 0, 0, 0]
+                        for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
+                            Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                            accm = [x + y for x, y in zip(accm, event_counts(fires(mr_, "val", Xf, Bf) & ~np.asarray(a_, bool),
+                                                                              o_, a_, args.pr_episode_gap, L_))]
+                    pm_ = accm[0] / max(accm[0] + accm[1], 1)
+                    if pm_ >= hp:
+                        out_R.append(dict(mr_, val_precision=float(pm_), merged=len(mem_)))
+                        done_.update(k for k, _a in mem_)
+                        merged_n += len(mem_) - 1
+                out_R += [r for k_, r in enumerate(R_hp) if k_ not in done_]
+                ev_ = lambda a: (a[2] / max(a[3], 1), a[0] / max(a[0] + a[1], 1), a[1] / max(a[4] / FPS / 60, 1e-9))
+                hp_rep = {"prec": hp, "videos": args.pr_hp_videos, "max": args.pr_hp_max, "candidates": len(cand_),
+                          "eligible": len(elig), "ceiling": ev_(ceil_acc), "selected": len(sel_), "merged": merged_n,
+                          "R": len(out_R), "R_val": ev_(cur_acc),
+                          "rules": [{"rule": rule_text(cand_[ci]), "val_precision": float(eprec_c[ci]),
+                                     "val_onsets": len(det_c[ci]), "videos": int(vids_c[ci])} for ci in sel_]}
+                print(f"[Prim] precision-first R (>= {hp}, >= {args.pr_hp_videos} videos): {len(elig)} of {len(cand_)} "
+                      f"rules eligible, their union recall {hp_rep['ceiling'][0]:.3f} / precision {hp_rep['ceiling'][1]:.3f}; "
+                      f"{len(sel_)} chosen ({merged_n} merged away) -> R {len(out_R)}: val recall {hp_rep['R_val'][0]:.3f}, "
+                      f"precision {hp_rep['R_val'][1]:.3f}; {time.time() - t_hp:.0f} s", flush=True)
+                return out_R, hp_rep
+
+            if not args.pr_hp_select:
+                return _build(args.pr_hp_prec)
+            # (2026-12-10, A2) hp chosen on val: at eps 0.3 the true rule's val event precision is 0.89 < 0.9, and the
+            # fixed hp left only narrow variants (rho 0.9: test recall 0.08). Per hp of the grid the precise R is
+            # built; the one with the highest val recall x event precision wins (ties: the higher hp).
+            tried_hp = []
+            for hp_ in sorted({float(x) for x in args.pr_hp_select.split(",") if x.strip()}, reverse=True):
+                oR_, rep_ = _build(hp_)
+                sc_ = rep_["R_val"][0] * rep_["R_val"][1] if oR_ else -1.0
+                tried_hp.append((sc_, hp_, oR_, rep_))
+            best_ = max(tried_hp, key=lambda x: (x[0], x[1]))
+            best_[3]["hp_select"] = [{"hp": h_, "val_recall": r_["R_val"][0], "val_precision": r_["R_val"][1],
+                                      "val_fa_min": r_["R_val"][2], "R": r_["R"], "score": sc_}
+                                     for sc_, h_, _o, r_ in tried_hp]
+            best_[3]["hp_chosen"] = best_[1]
+            print(f"[Prim] precision-first R, hp chosen on val (--pr_hp_select {args.pr_hp_select}): {best_[1]} ("
+                  + "; ".join(f"{h_}: recall x precision {sc_:.3f}" for sc_, h_, _o, _r in tried_hp) + ")", flush=True)
+            return best_[2], best_[3]
 
         hp_rep = None
         if args.pr_r_mode == "precise" and sets.get("p1"):
@@ -4958,7 +4981,11 @@ def main():
                    f"{hq_['ceiling'][1]:.3f}, FA/min {hq_['ceiling'][2]:.2f}. Greedy cover (each increment keeps the "
                    f"union >= {hq_['prec']:g}, <= {hq_['max']} rules): {hq_['selected']} rules, {hq_['merged']} merged "
                    f"away -> R {hq_['R']}: val recall {hq_['R_val'][0]:.3f}, precision {hq_['R_val'][1]:.3f}, FA/min "
-                   f"{hq_['R_val'][2]:.2f}.", "",
+                   f"{hq_['R_val'][2]:.2f}."
+                   + (" hp chosen on val (--pr_hp_select): " + "; ".join(
+                       f"{x['hp']:g}: R {x['R']}, val recall {x['val_recall']:.3f} x precision {x['val_precision']:.3f} "
+                       f"(FA/min {x['val_fa_min']:.2f})" for x in hq_["hp_select"]) + f" -> {hq_['hp_chosen']:g}."
+                      if hq_.get("hp_select") else ""), "",
                    "| chosen rule (in order) | val event precision | val onsets | videos |", "|---|---|---|---|"] + [
                 f"| {r_['rule']} | {r_['val_precision']:.2f} | {r_['val_onsets']} | {r_['videos']} |"
                 for r_ in hq_["rules"]] + [""]

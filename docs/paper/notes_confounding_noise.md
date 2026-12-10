@@ -953,3 +953,30 @@ Class-signature all pairs, entity interventions with k = 2, precise R (hp 0.9). 
   explanation. Expected: rho 0.9, eps 0 -> no request (the pedestrian explanation, 110 / 177, is refuted; the narrow
   ones drop out); rho 1, eps 0 -> request (pedestrian 124 / 177 nested). Rerun `_req3`.
 - rho 0.9, eps 0: flipped FA/min 0.35 vs the GBM's 0.11 with R = the true rule (A4) is still unexplained.
+
+### 20d. Competitors only (`..._conf_noise_req3`, 20261210-161518): interventions skipped where the data decide
+
+Flipped @0.25, P / R / FA/min:
+
+| rho / eps | requests | budget | on request (req3) | always | GBM |
+|---|---|---|---|---|---|
+| 1 / 0 | 23 of 67 -> do(ped) | 2 pairs | 1.000 / 0.994 / 0.00 | same | 1.000 / 1.000 / 0.00 |
+| 1 / 0.1 | 19 of 78 -> do(ped) | 2 | 0.951 / 0.917 / 0.13 | same | 0.791 / 0.917 / 0.66 |
+| 1 / 0.3 | 25 of 78 -> do(ped) | 2 | 0.923 / 0.643 / 0.14 | same | 0.607 / 0.387 / 0.67 |
+| **0.9 / 0** | **0 of 12 -> none** | **0** | **1.000 / 0.994 / 0.00** | 0.884 / 1.000 / 0.35 | 0.960 / 1.000 / 0.11 |
+| 0.9 / 0.1 | 23 of 64 -> do(ped) | 2 | 0.969 / 0.917 / 0.08 | same | 0.787 / 0.923 / 0.67 |
+| 0.9 / 0.3 | 7 of 15 -> do(ped) | 2 | 0.778 / 0.083 / 0.06 | same | 0.615 / 0.339 / 0.59 |
+
+- **The full step 2 -> 3 loop works without the true rule.**
+  - Where the observational data decide (rho 0.9, eps 0: the pedestrian explanation is refuted), no intervention
+    is spent: budget 0. R is the same true rule.
+  - Everywhere else one do(ped) with 2 pairs; the result is identical to "always".
+  - Total budget over the 6 settings: 10 pairs instead of 12.
+- **A4 explained.** At rho 0.9, eps 0 R alone is perfect on the flipped test (1.000 / 1.000 / 0.00) in both runs. The
+  0.35 FA/min of "always" comes from the timing corrector's val threshold at budget 0.25: with the pedestrian atoms
+  banned, the corrector's score differs, and the val-chosen threshold (most val detections) over-alarms on test.
+  Without the ban (req3) it stays at 0.00.
+  - Side note: banning confounder atoms also from the corrector's features costs nothing on rho 1 but cost FA here.
+    The ban is needed only for atoms that would otherwise re-introduce the shortcut. Keep it as is (safe), but
+    report it.
+- Still open: eps 0.3 recall at rho 0.9 (hp 0.9 too strict, A2).
