@@ -2413,7 +2413,7 @@ def main():
     parser.add_argument("--pr_comp_marginal", type=str, default="False",
                         help="True: in the compression an invented rule replaces a carried (kept) rule only if its "
                              "rows beyond the carried rule's have train precision >= --pr_min_prec (2026-12-09)")
-    parser.add_argument("--pr_child_seeds", type=int, default=0,
+    parser.add_argument("--pr_child_seeds", type=int, default=10,   # default since 2026-12-10
                         help="(2026-12-10, the user) > 0: per beam parent, reserve a slot for each cluster seed (at "
                              "most this many, the largest clusters first): the undominated children with a Wilson bound "
                              ">= the parent's precision + --pr_child_seed_gain are clustered by containment (seed = the "
@@ -2429,12 +2429,12 @@ def main():
                              "hundreds of narrow, perfectly precise children (2026-12-09: the confounding benchmark's "
                              "must-yield ranked 1621 of 2215 children of 'near the stop line')")
     parser.add_argument("--pr_child_floor", type=float, default=0.6)
-    parser.add_argument("--pr_child_dominate", type=float, default=0.0,
+    parser.add_argument("--pr_child_dominate", type=float, default=1.0,   # strict + seeds: default since 2026-12-10
                         help="> 0 (tau): a beam parent's child is dropped before the --pr_children are chosen if "
                              "another child covers >= tau of its train onsets, at least as many onsets in all, at a "
                              "Wilson bound at least its own (2026-12-09: ~1000 children 'near the stop line & <a "
                              "pedestrian atom>', each a narrower copy of 'a pedestrian in view', crowded out must-yield)")
-    parser.add_argument("--pr_child_dom_mode", type=str, default="relaxed", choices=("relaxed", "strict"),
+    parser.add_argument("--pr_child_dom_mode", type=str, default="strict", choices=("relaxed", "strict"),
                         help="relaxed: the rule above (train onsets, tau, Wilson bound; a heuristic: it may drop a "
                              "parent whose extensions would have been better, and of two equivalent children the later); "
                              "strict: TP(r) <= TP(g) and FP(g) <= FP(r) over the train rows, one proper (subgroup "

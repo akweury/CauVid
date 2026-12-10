@@ -673,3 +673,71 @@ The intervention targets are the agent groups among the stems in which A and B d
 
 Smoke test (toy): 18 pairs, 5 intervention requests. Refinement pairs (`veh.any:Brake` vs `veh.any:Brake & ped...`)
 are labelled R. Known rough edge: selector variants (`veh.any:` vs `veh.centre:`) count as different stems.
+
+### 18b. End-to-end with the search fixes (rho 0.9; entity interventions k 2, precise R hp 0.9), 2026-12-10
+
+Runs: `sumo_conf2_90/sync/20261210-{120604_conf_noise_fixdom, 121536_..._fixdomSf1, 122552_..._fixdomS700,
+121236_conf_noise_seed}`. Flipped test @ FA budget 0.25, R + timing P / R / FA/min (GBM val threshold in the last
+column).
+
+| eps | strict only (sec. 18) | relaxed 0.95 | strict + family 1 | strict + 700 | strict + seeds 10 | GBM |
+|---|---|---|---|---|---|---|
+| 0.1 | 0.838 / 0.923 / 0.48 | **0.969 / 0.917 / 0.08** | 0.876 / 0.923 / 0.35 | **0.969 / 0.917 / 0.08** | **0.969 / 0.917 / 0.08** | 0.787 / 0.923 / 0.67 |
+| 0.2 | 0.820 / 0.815 / 0.48 | **0.944 / 0.810 / 0.13** | 0.846 / 0.815 / 0.40 | 0.944 / 0.798 / 0.13 | **0.944 / 0.810 / 0.13** | 0.779 / 0.780 / 0.61 |
+| 0.3 | 0.707 / 0.417 / 0.54 | 0.922 / 0.423 / 0.10 | 0.711 / 0.411 / 0.45 | 0.887 / 0.423 / 0.14 | 0.778 / **0.083** / 0.06 | 0.615 / 0.339 / 0.59 |
+
+Precise R per run:
+- eps 0.1 / 0.2: relaxed, 700 and seeds give R = the true rule (`must_yield & near`, a window variant, or one
+  harmless extra bk literal). Family 1 adds non-pedestrian rules (`ego:speed>0.2 & a_req_stop<3.9 & near`, 61
+  onsets), which give more false alarms.
+- **No pedestrian rule in any R.** The entity interventions (2 pairs) banned 2218 pedestrian atoms in every run.
+- eps 0.3: the true rule's val precision is 0.89 < `--pr_hp_prec` 0.9, so precise R cannot take it. It falls back to
+  narrower variants: relaxed / 700 `must_yield & dist_junction<49 & near` (75 onsets); seeds only a 10-onset
+  variant, hence recall 0.08. This is a limit of the fixed hp threshold, not of the search. The true rule's own
+  ceiling at eps 0.3 is low anyway: flipped 0.89 / 0.70 / 0.22 (H1).
+
+Reading:
+- With the true rule in the pool, rho 0.9 now works like rho 1: at eps 0.1 the flipped false-alarm rate is 0.08
+  vs 0.67 for the GBM, at the same recall.
+- Relaxed, 700 and seeds are equivalent at eps <= 0.2. Family 1 is worse.
+- Open: at eps 0.3 hp 0.9 is too strict. Candidates: a val-chosen hp, or hp relative to the best rule's precision.
+- Still pending: the lead-scene regression for domSf1 / domS700 / domSs (needs the machine with the full
+  sumo_lead_l0 split).
+
+rho 1 with seeds (`sumo_conf2_100/sync/20261210-121236_conf_noise_seed`), flipped @0.25, P / R / FA/min (GBM):
+- eps 0.1: 0.951 / 0.917 / 0.13 (0.791 / 0.917 / 0.66);
+- eps 0.2: 0.926 / 0.815 / 0.18 (0.770 / 0.815 / 0.66);
+- eps 0.3: 0.923 / 0.643 / 0.14 (0.607 / 0.387 / 0.67).
+
+At eps 0.1 this is identical to entity k 2 without seeds (sec. 17), so the seeds cost nothing at rho 1. In every run
+R = the true rule (or a variant) + at most one small non-pedestrian rule.
+
+### 18c. Lead-scene regression check for the seeds (`sumo_lead_l0/sync/20261210-121937_main_budgets`, run on gallus)
+
+R + timing P / R / FA/min at val thresholds. dom = relaxed 0.95, domS = strict (both 2026-12-09), domSs = strict +
+seeds 10.
+
+| min lead / budget | dom | domS | **domSs** | GBM (val thr.) |
+|---|---|---|---|---|
+| ml0 / 0.25 | 0.940 / 0.926 / 0.27 | 0.921 / 0.935 / 0.36 | 0.925 / **0.948** / 0.34 | 0.958 / 0.765 / 0.15 |
+| ml0 / 0.5 | 0.914 / 0.952 / 0.40 | 0.900 / 0.965 / 0.48 | 0.895 / 0.957 / 0.50 | 0.870 / 0.957 / 0.67 |
+| ml0 / 1 | 0.873 / 0.978 / 0.63 | 0.845 / 0.970 / 0.78 | 0.886 / 0.970 / **0.55** | 0.793 / 0.996 / 1.15 |
+| ml5 / 0.25 | 0.929 / 0.787 / 0.27 | 0.927 / 0.778 / 0.27 | 0.906 / 0.791 / 0.36 | 0.949 / 0.713 / 0.17 |
+| ml5 / 0.5 | 0.861 / 0.926 / 0.67 | 0.859 / 0.891 / 0.65 | 0.877 / 0.861 / 0.54 | 0.861 / 0.926 / 0.67 |
+| ml5 / 1 | 0.817 / 0.965 / 0.96 | 0.820 / 0.913 / 0.88 | 0.846 / 0.887 / 0.71 | 0.773 / 0.991 / 1.28 |
+
+- **No regression against strict.** At 0.25 the seeds match or beat it (ml0 recall 0.948). At ml5 0.5 / 1 the
+  seeds have lower recall (0.861 / 0.887 vs 0.891 / 0.913), but also lower FA (0.54 / 0.71 vs 0.65 / 0.88). The
+  test FA often exceeds the budget for every variant (val -> test shift of the threshold).
+- Relaxed has the best ml5 recall at 0.5 / 1, at a higher FA.
+- domSf1 / domS700 on the lead scene were not run (the felis runs failed: no full split there). They are not needed:
+  on conf2 they are no better than the seeds (family 1 is worse).
+- Proposal: strict + seeds as the search default (comes with a statement: every containment cluster of precise
+  children gets a representative). Relaxed stays as an ablation.
+
+**Defaults since 2026-12-10 (agreed with the user):**
+- `--pr_child_dominate 1 --pr_child_dom_mode strict --pr_child_seeds 10`: strict dominance + cluster seeds.
+- To reproduce older runs, pass `--pr_child_dominate 0 --pr_child_seeds 0`. This is the new `main_budgets.sh`
+  variant `nodom`.
+- `main_budgets.sh` variants `dom` / `domS` / `domSf1` / `domS700` now pass `--pr_child_seeds 0` (and `dom` passes
+  `--pr_child_dom_mode relaxed`), so they keep their meaning.

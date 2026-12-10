@@ -2,6 +2,7 @@
 # The main method (rules + timing corrector) vs the GBM at fixed FA/min budgets (2026-12-07; the user: R + timing is
 # the main method, compare it, not the rules alone). Per budget (0.25 / 0.5 / 1 / 1.5 FA/min) the thresholds of
 # R + timing and of the GBM are chosen on val (the GBM also with a test-chosen threshold, an upper bound).
+#   Since 2026-12-10 the default search is strict dominance + 10 cluster seeds (domSs); nodom = the old search.
 #   c40   the default search (40 children per beam parent)      c150   --pr_children 150 (fixes the junction
 #         shortcut on the lead scene alone)
 #   Since 2026-12-07 the training target is the whole detection window [o - 2 s, o - min lead) by default.
@@ -32,11 +33,12 @@ flags() {      # flags <variant> <min lead frames>
     ev) echo "--pr_children 150 --pr_keep_event True" ;;   # keep test on val EVENTS (episodes), as the evaluation
     ev2) echo "--pr_children 150 --pr_keep_event True --pr_target_prec 0.5 --pr_res_prec 0.45" ;;  # + invention
     ev3) echo "--pr_children 150 --pr_keep_event True --pr_res_prec 0.45" ;;   # ev2 with the m-of-n target kept
-    dom) echo "--pr_child_dominate 0.95" ;;   # relaxed: dominated by onsets / bound, before the 150 are chosen (2026-12-09)
-    domS) echo "--pr_child_dominate 1 --pr_child_dom_mode strict" ;;   # strictly dominated children only (TP / FP row sets)
-    domSf1) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_child_family 1" ;;   # + <= 1 child per atom family (2026-12-10)
+    nodom) echo "--pr_child_dominate 0 --pr_child_seeds 0" ;;   # the search before 2026-12-10 (no pruning, no seeds)
+    dom) echo "--pr_child_dominate 0.95 --pr_child_dom_mode relaxed --pr_child_seeds 0" ;;   # relaxed: dominated by onsets / bound, before the 150 are chosen (2026-12-09)
+    domS) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_child_seeds 0" ;;   # strictly dominated children only (TP / FP row sets)
+    domSf1) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_child_family 1 --pr_child_seeds 0" ;;   # + <= 1 child per atom family (2026-12-10)
     domSs) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_child_seeds 10" ;;   # + a slot per containment cluster seed (2026-12-10)
-    domS700) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_children 700" ;;   # + 700 children (2026-12-10)
+    domS700) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_children 700 --pr_child_seeds 0" ;;   # + 700 children (2026-12-10)
     cc50) echo "--pr_child_cover 50" ;;
     hp90) echo "--pr_r_mode precise --pr_hp_prec 0.9" ;;    # precision-first R (2026-12-09, the user)   # 50 of the 150 children by coverage at a bound >= 0.6 (2026-12-09)
     evs) echo "--pr_children 150 --pr_keep_event True --pr_target_select 0.8:0.7,0.65:0.55,0.5:0.45" ;;
