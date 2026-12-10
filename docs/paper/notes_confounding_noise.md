@@ -566,3 +566,53 @@ Pending: run on sumo_conf2_90 eps 0.1 (P1 / P2 under "near") and on sumo_conf2_1
   bound). The near-copy pruning prefers the conjunction with the cause.
 - Pending: the end-to-end runs (entity interventions k 2, precise R) per fix on rho 0.9, eps 0.1-0.3, and the lead
   scene regression check (`main_budgets.sh` variants `domSf1`, `domS700`; relaxed `dom` passed on 2026-12-09).
+
+### Cluster counts of the children (results 2026-12-10)
+
+Runs: `sumo_conf2_90/sync/20261210-102905_trace_lead`, `sumo_conf2_100/sync/20261210-103157_trace_lead` (eps 0.1,
+strict dominance). Parent "near [0-5)". Numbers are clusters (the true rule's cluster).
+
+| children | method | t 0.95 | 0.9 | 0.8 | 0.6 |
+|---|---|---|---|---|---|
+| rho 0.9, all undominated (675) | contain | 1 | 1 | 1 | 1 (seed: `near & dist_junction>=13`, P 0.72) |
+| | jaccard | 276 | 253 | 215 | 131 |
+| | link | 275 | 253 | 198 | 79 (one of size 409) |
+| rho 0.9, train P >= 0.9 (634) | contain | **2** | 12 | **2** | **1** |
+| | jaccard | 246 | 227 | 191 (true rule a singleton) | 116 |
+| | link | 245 | 227 | 175 | 66 |
+| rho 1, all undominated (40) | jaccard | 23 | 19 | 18 | 10 |
+| rho 1, train P >= 0.9 (16) | contain / jaccard | 2 | 1-2 | 1-2 | 1 (seed: true rule) |
+
+The precise children of rho 0.9 under containment:
+- t 0.95: **2 clusters = the two competing explanations**. 609 children seeded by `near & ped.any:h>0.01` (a
+  pedestrian in view, 710 onsets, P 0.97: the shortcut H3), and 25 children seeded by the true rule
+  `near & must_yield` (931, P 0.96).
+- t 0.8 / 0.6: the true rule is the seed of one cluster with 632 / 634 of the 634 children. Almost every
+  pedestrian child has >= 80% of its onsets inside the true rule's.
+
+Reading:
+- **Jaccard and linkage give no compression** (634 -> 116-246 clusters). The pedestrian children are nested sets
+  of very different sizes (65-400 onsets), and nested sets of different size have a low Jaccard. A quota per
+  Jaccard cluster would cost hundreds of slots.
+- **Containment among precise children gives 1-2 clusters** (12 at 0.9: the greedy seeding is not monotone in
+  t). The seeds are exactly the candidate explanations: the true rule and the widest pedestrian rule. In the user's
+  terms, the true rule "spans" the pedestrian clusters: it contains their onsets.
+- So a cheap search fix: per parent, reserve one slot for each containment seed among the precise children (here
+  1-2 slots), and keep the bound ranking for the rest. It cannot crowd: the number of seeds is small. It differs
+  from the coverage slots (cc50) that regressed on the lead scene: cc50 took 50 slots for the widest children at
+  bound >= 0.6.
+- Caveat: the precision floor. At eps 0.3 the true rule's train P is 0.86 < 0.9. A floor relative to the parent
+  (e.g. the parent's precision + a margin, or a significance test against the parent) would be more robust.
+
+### Cluster-seed slots (`--pr_child_seeds k`), code 2026-12-10
+
+Per beam parent, after strict dominance:
+1. Take the precise children: Wilson bound >= the parent's train precision + `--pr_child_seed_gain` (0.1). This is
+   relative to the parent, so eps 0.3 (true rule P 0.86, parent 0.72) still qualifies.
+2. Cluster them by containment (`cluster_rules`, `--pr_child_seed_t` 0.95).
+3. Each cluster's seed (the widest, then the bound) gets a reserved slot, for at most k clusters, the largest first.
+4. The remaining slots go by the bound as before. Total slots stay `--pr_children`.
+
+The log line per depth reports the seeds and how many of them would not have made the top by the bound. Off by
+default (0). Smoke test (toy, 5 children): depth 2 reserved 23 seeds, 11 of them new; depth 3: 0 (parents already
+precise). The lead-scene variant is `domSs` in `main_budgets.sh` (strict + 10 seeds). Results pending.

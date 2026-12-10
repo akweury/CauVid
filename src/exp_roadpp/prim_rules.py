@@ -1439,7 +1439,7 @@ def search(bits, args, forbid=(), trace=None, fam=None):
                 subs = [tuple(x for x in tg if x != a) for a in tg]
                 rec["parents"] = [{"parent": list(sb), "candidate": sb in cands, "rank": rk_.get(sb),
                                    "of": len(level), "in_beam": sb in bset} for sb in subs]
-        new, n_dom, n_child = set(), 0, 0
+        new, n_dom, n_child, n_seed, n_seed_new = set(), 0, 0, 0, 0
         for r in beam:
             p, n = bits.masks(pad([r], L, K))
             p, n = p[0], n[0]
@@ -1482,6 +1482,25 @@ def search(bits, args, forbid=(), trace=None, fam=None):
                 wide = cand[okf[np.argsort(-cpc[cand][okf], kind="stable")]]
                 wide = [a for a in wide if a not in set(keep_lb.tolist())][:k_]
                 chosen_ = np.concatenate([keep_lb, np.asarray(wide, dtype=np.int64)])
+            seed_ = []
+            if args.pr_child_seeds > 0:     # (2026-12-10) one slot per containment cluster of the precise children
+                par_p = par_pc / max(par_pc + w * par_nc, 1e-9)
+                pre_ = np.nonzero(~dom & (clb >= par_p + args.pr_child_seed_gain))[0]
+                if len(pre_):
+                    scov_ = bits.cover(bits.P[cand[pre_]] & p[None, :])
+                    cl_ = cluster_rules(scov_, args.pr_child_seed_t)
+                    cl_ = sorted(cl_, key=len, reverse=True)[:args.pr_child_seeds]
+                    nsc_ = scov_.sum(1)
+                    for mem_ in cl_:
+                        mem_ = np.asarray(mem_)
+                        best_ = mem_[np.lexsort((-clb[pre_[mem_]], -nsc_[mem_]))[0]]  # widest, then the bound
+                        seed_.append(int(cand[pre_[best_]]))
+                if seed_:
+                    was_ = set(chosen_.tolist())
+                    n_seed += len(seed_)
+                    n_seed_new += sum(a not in was_ for a in seed_)
+                    rest_ = [a for a in chosen_.tolist() if a not in set(seed_)]
+                    chosen_ = np.asarray((seed_ + rest_)[:max(args.pr_children, len(seed_))], dtype=np.int64)
             if trace is not None:
                 for tg, rec in trace.items():
                     if len(tg) == len(r) + 1 and set(r) < set(tg):
@@ -1500,6 +1519,7 @@ def search(bits, args, forbid=(), trace=None, fam=None):
                         rec.setdefault("children", []).append(
                             {"parent": list(r), "atom": int(a_), "child_rank": rk_c, "of": len(cand), "clusters": clu_,
                              "chosen": bool(np.isin(a_, chosen_)),
+                             "seed": bool(a_ in seed_),
                              "rank_undominated": (int((clb[~dom] > clb[pos_[0]]).sum()) if len(pos_) and not
                                                   dom[pos_[0]] else None) if args.pr_child_dominate > 0 else None,
                              "of_undominated": int((~dom).sum()) if args.pr_child_dominate > 0 else None,
@@ -1518,7 +1538,9 @@ def search(bits, args, forbid=(), trace=None, fam=None):
         level_lb, level_cov = wilson(pc, pc + w * nc)[ok], cov[ok]
         print(f"[Prim] depth {_depth}: beam {len(beam)}, {len(level)} new candidates"
               + (f"; {n_dom} of {n_child} children dominated (--pr_child_dominate {args.pr_child_dominate})"
-                 if args.pr_child_dominate > 0 else ""))
+                 if args.pr_child_dominate > 0 else "")
+              + (f"; {n_seed} cluster seeds reserved, {n_seed_new} of them not in the top by the bound "
+                 f"(--pr_child_seeds {args.pr_child_seeds})" if args.pr_child_seeds > 0 else ""))
     return list(cands)
 
 
@@ -2386,6 +2408,15 @@ def main():
     parser.add_argument("--pr_comp_marginal", type=str, default="False",
                         help="True: in the compression an invented rule replaces a carried (kept) rule only if its "
                              "rows beyond the carried rule's have train precision >= --pr_min_prec (2026-12-09)")
+    parser.add_argument("--pr_child_seeds", type=int, default=0,
+                        help="(2026-12-10, the user) > 0: per beam parent, reserve a slot for each cluster seed (at "
+                             "most this many, the largest clusters first): the undominated children with a Wilson bound "
+                             ">= the parent's precision + --pr_child_seed_gain are clustered by containment (seed = the "
+                             "widest; members have >= --pr_child_seed_t of their train onsets inside it); the rest of "
+                             "the --pr_children by the bound as before. On sumo_conf2_90 the ~630 precise children of "
+                             "'near' form 2 clusters, seeded by the true rule and by 'a pedestrian in view'")
+    parser.add_argument("--pr_child_seed_t", type=float, default=0.95)
+    parser.add_argument("--pr_child_seed_gain", type=float, default=0.1)
     parser.add_argument("--pr_child_cover", type=int, default=0,
                         help="> 0: this many of a beam parent's --pr_children children are the ones with the most "
                              "positive rows among those with a Wilson bound >= --pr_child_floor (the rest by the bound): "
@@ -5133,7 +5164,8 @@ def main():
                            + (v["why_not"] or f"rank {v['child_rank']}/{v['of']}"
                               + (f", {v['rank_undominated']}/{v['of_undominated']} undominated"
                                  if v.get("of_undominated") is not None else "")
-                              + f" ({'chosen' if v['chosen'] else 'not chosen'})"))
+                              + f" ({'chosen' if v['chosen'] else 'not chosen'}"
+                              + (", a cluster seed" if v.get("seed") else "") + ")"))
             return "<br>".join(out) or "-"
         md += ["", f"## Trace of given rules (--pr_trace {Path(args.pr_trace).name}): where they drop out", "",
                f"Beam {args.pr_beam}, children {args.pr_children} per parent, min onsets {args.pr_min_onsets}; keep: "

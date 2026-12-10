@@ -35,6 +35,7 @@ flags() {      # flags <variant> <min lead frames>
     dom) echo "--pr_child_dominate 0.95" ;;   # relaxed: dominated by onsets / bound, before the 150 are chosen (2026-12-09)
     domS) echo "--pr_child_dominate 1 --pr_child_dom_mode strict" ;;   # strictly dominated children only (TP / FP row sets)
     domSf1) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_child_family 1" ;;   # + <= 1 child per atom family (2026-12-10)
+    domSs) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_child_seeds 10" ;;   # + a slot per containment cluster seed (2026-12-10)
     domS700) echo "--pr_child_dominate 1 --pr_child_dom_mode strict --pr_children 700" ;;   # + 700 children (2026-12-10)
     cc50) echo "--pr_child_cover 50" ;;
     hp90) echo "--pr_r_mode precise --pr_hp_prec 0.9" ;;    # precision-first R (2026-12-09, the user)   # 50 of the 150 children by coverage at a bound >= 0.6 (2026-12-09)
