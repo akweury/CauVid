@@ -2397,6 +2397,11 @@ def main():
                         help="entity mode: pairs with a brake needed before the distractor is called no cause")
     parser.add_argument("--pr_int_max_changed", type=int, default=0,
                         help="entity mode: informative pairs whose brakes may change (0: none)")
+    parser.add_argument("--pr_int_on_request", type=str, default="False",
+                        help="(2026-12-10) True: run the disagreement analysis (the audit) first and the --pr_int "
+                             "interventions only if a pair requests one on --pr_int_class; else none (budget 0)")
+    parser.add_argument("--pr_int_class", type=str, default="ped",
+                        help="the agent class (atom group) of the entity --pr_int intervenes on")
     parser.add_argument("--pr_int_brakes_first", type=str, default="True",
                         help="True: the pairs with a brake of the head come first (before --pr_int_k)")
     parser.add_argument("--pr_int_atom_p", type=float, default=0.05,
@@ -2968,235 +2973,6 @@ def main():
               f"{sum(r.get('candidate', False) for r in tr_rows)} candidates", flush=True)
     print(f"[Prim] val: {int(ok.sum())} rules pass, {len(kept)} kept after near copies")
     text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
-    # ---- interventional selection (--pr_int, 2026-12-09; direction 1): the kept rules scored on k do(distractor)
-    # pairs (synth/sumo/run.py --do_from; the brakes come from the re-simulation). A rule whose event precision on
-    # them is below --pr_int_prec is contradicted by the interventions and dropped before the compression: the
-    # observational data cannot tell "cause" from "cause OR confounder", the interventions can. Selection only:
-    # the interventional videos are never training data.
-    int_rep = None
-    int_ban = np.zeros(len(names), bool)        # atoms that follow the distractor (--pr_int_mode family)
-    if args.pr_int:
-        ds_i = Path(config.synthetic_dataset_path(args.machine, args.pr_int))
-        if truth is not None and truth.get("world_dir") and not (ds_i / "meta" / "maps.json").exists():
-            raise SystemExit(f"--pr_int {args.pr_int}: {ds_i}/meta/maps.json missing (the junction control of the "
-                             f"arms; regenerate with the current synth/sumo/run.py --do_from)")
-        order_i = json.loads((ds_i / "meta" / "do_split.json").read_text())["splits"]["int"]
-        pairs_i = list(dict.fromkeys(re.sub(r"__ped[01]$", "", v) for v in order_i))
-        if args.pr_int_seed >= 0:
-            random.Random(args.pr_int_seed).shuffle(pairs_i)
-        n_brk = {}
-        if args.pr_int_brakes_first == "True":     # (2026-12-10) pairs with a brake first: a pair without one says
-            lab_i = json.loads((ds_i / "gt" / "label.json").read_text())["av_action_labels"]   # nothing about causes
-            hix = lab_i.index(args.pr_head) if args.pr_head in lab_i else None
-            for p_ in pairs_i:
-                c_ = 0
-                for a_ in (1, 0):
-                    f_ = ds_i / "gt" / f"{p_}__ped{a_}_gt.json"
-                    if hix is None or not f_.exists():
-                        continue
-                    fr_ = json.loads(f_.read_text())["data"]["frames"]
-                    on_ = [hix in fr_[str(t + 1)].get("av_action_ids", []) for t in range(len(fr_))]
-                    c_ += sum(1 for t in range(1, len(on_)) if on_[t] and not on_[t - 1])
-                n_brk[p_] = c_
-            pairs_i = sorted(pairs_i, key=lambda p_: n_brk.get(p_, 0) == 0)          # stable: the seed order inside
-        pairs_i = pairs_i[:args.pr_int_k or None]
-        paths_i = [str(ds_i / "gt" / f"{p_}__ped{a_}_gt.json") for p_ in pairs_i for a_ in (1, 0)
-                   if (ds_i / "gt" / f"{p_}__ped{a_}_gt.json").exists()]
-        if truth is not None and truth.get("world_dir"):       # the workers read each video's world from its dataset
-            tenv_ = json.loads(os.environ.get("PR_TRUTH_ENVS") or "{}")
-            tenv_.setdefault(str(dataset), {k: truth[k] for k in ("world_dir", "dataset", "cache_dir")})
-            cd_ = Path(truth["cache_dir"]).parent / f"int_{args.pr_int}"
-            cd_.mkdir(parents=True, exist_ok=True)
-            tenv_[str(ds_i)] = {"world_dir": str(ds_i / "meta" / "world"), "dataset": str(ds_i), "cache_dir": str(cd_)}
-        drop_paths = []
-        if args.pr_int_mode == "entity":   # (2026-12-10) the ped1 arm again with the distractor's boxes deleted: the
-            dr_ = (Path(truth["cache_dir"]).parent if truth is not None and truth.get("cache_dir")   # atoms that change
-                   else args.output_dir) / f"int_drop_{args.pr_int}"          # describe it (frame-aligned, exact)
-            (dr_ / "gt").mkdir(parents=True, exist_ok=True)
-            for p_ in pairs_i:
-                f_ = ds_i / "gt" / f"{p_}__ped1_gt.json"
-                if not f_.exists():
-                    continue
-                d_ = json.loads(f_.read_text())
-                for fr_ in d_["data"]["frames"].values():
-                    fr_["annos"] = {b: a for b, a in (fr_.get("annos") or {}).items()
-                                    if not str(a.get("tube_uid", "")).endswith(f"-{args.pr_int_agent}")}
-                for k_ in list(d_["data"].get("agent_tubes") or {}):
-                    if f"-{args.pr_int_agent}-" in k_ or k_.endswith(f"-{args.pr_int_agent}"):
-                        d_["data"]["agent_tubes"].pop(k_)
-                o_ = dr_ / "gt" / f"{p_}__ped1_gt.json"
-                o_.write_text(json.dumps(d_))
-                drop_paths.append(str(o_))
-            shutil_lab = ds_i / "gt" / "label.json"
-            (dr_ / "gt" / "label.json").write_text(shutil_lab.read_text())
-            if truth is not None and truth.get("world_dir"):
-                tenv_[str(dr_)] = tenv_[str(ds_i)]          # the same world (the boxes only differ)
-        if truth is not None and truth.get("world_dir"):
-            os.environ["PR_TRUTH_ENVS"] = json.dumps(tenv_)
-        Rk_ = [list(rules[i]) for i in kept]
-        hyps_i = []
-        if args.pr_hyp:
-            for h in expand_hyps(json.loads(Path(args.pr_hyp).read_text())["hypotheses"], names):
-                t_ = hyp_terms(h)
-                if all(a.lstrip("!") in pos_of for t in t_ for a in t):
-                    hyps_i.append((h["name"], hyp_text(t_), t_))
-        acc_r = np.zeros((len(Rk_), 5), np.int64)
-        acc_h = np.zeros((len(hyps_i), 5), np.int64)
-        per_r, per_h, on_v, per_a = {}, {}, {}, {}   # per video: counts per rule / hypothesis, its onsets, atom frames
-        full_x, drop_x = {}, {}                      # entity mode: the ped1 arm's atoms, with / without the distractor
-        n_on_i = 0
-        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
-                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
-                                           extra, inv, names_prim, truth, bk, ac)) as ex_i:
-            for _v, Xf, _Bf, o_, a_ in fmap(ex_i, process_full, paths_i):
-                Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
-                n_on_i += len(o_)
-                cr_ = np.array([event_counts(Xf[:, r_].all(1), o_, a_, args.pr_episode_gap, args.pr_event_lead)
-                                for r_ in Rk_], np.int64).reshape(len(Rk_), 5)
-                ch_ = np.array([event_counts(hyp_mask(Xf, t_, pos_of), o_, a_, args.pr_episode_gap,
-                                             args.pr_event_lead) for (_n, _t, t_) in hyps_i],
-                               np.int64).reshape(len(hyps_i), 5)
-                acc_r += cr_
-                acc_h += ch_
-                per_r[_v], per_h[_v], on_v[_v] = cr_, ch_, len(o_)
-                per_a[_v] = Xf.sum(0).astype(np.int64)      # frames each atom holds (the atom-level contrast)
-                if args.pr_int_mode == "entity" and _v.endswith("__ped1"):
-                    full_x[_v] = Xf
-            for _v, Xf, _Bf, o_, a_ in (fmap(ex_i, process_full, drop_paths) if drop_paths else []):
-                drop_x[_v] = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
-
-        # paired contrast (2026-12-09): do(distractor) leaves the brakes alone, so a rule whose alarms (detected onsets
-        # + false episodes) differ between the two arms of a pair follows the distractor, not the cause. The arms are
-        # not frame-aligned (SUMO's random streams shift), hence counts per arm; the perception noise is drawn per
-        # source video, the same in both arms. Only the pairs whose arms have the same number of onsets count.
-        def pair_signs(per, m_):
-            up, dn = np.zeros(m_, np.int64), np.zeros(m_, np.int64)
-            n_ = 0
-            for p_ in pairs_i:
-                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
-                if v1 not in per or v0 not in per or on_v[v1] != on_v[v0]:
-                    continue
-                n_ += 1
-                s_ = (per[v1][:, 2] + per[v1][:, 1]) - (per[v0][:, 2] + per[v0][:, 1])
-                up, dn = up + (s_ > 0), dn + (s_ < 0)
-            return up, dn, n_
-        up_r, dn_r, n_pairs_ok = pair_signs(per_r, len(Rk_))
-        up_h, dn_h, _n = pair_signs(per_h, len(hyps_i))
-        ep_ = acc_r[:, 0] + acc_r[:, 1]
-        prec_i = np.where(ep_ > 0, acc_r[:, 0] / np.maximum(ep_, 1), np.nan)
-        fam_rep = None
-        if args.pr_int_mode in ("pair", "family", "entity"):
-            bad_i = (np.abs(up_r - dn_r) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk_), bool)
-        else:
-            bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
-        if args.pr_int_mode == "entity":    # (2026-12-10) which atoms describe the distractor is exact (they change
-            base_of = lambda n_: n_.lstrip("!")      # when its boxes are deleted, frame-aligned); whether it is a cause
-            agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")  # is
-                                   for n_ in names])                                 # counted on the pairs with a brake
-            desc = np.zeros(len(names), np.int64)
-            for v_, X1 in full_x.items():
-                X0 = drop_x.get(v_)
-                if X0 is None or len(X0) != len(X1):
-                    continue
-                desc += (X1[:, :len(names)] != X0[:, :len(names)]).any(0)
-            described = desc > 0
-            n_inf = n_chg = 0
-            for p_ in pairs_i:
-                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
-                if v1 in on_v and v0 in on_v and (on_v[v1] > 0 or on_v[v0] > 0):
-                    n_inf += 1
-                    n_chg += on_v[v1] != on_v[v0]
-            no_cause = n_inf >= args.pr_int_min_inf and n_chg <= args.pr_int_max_changed
-            flag_a = described & agent_atom
-            if no_cause:
-                if args.pr_int_ban_scope == "group":
-                    grp_ = {base_of(names[j]).split(".", 1)[0] for j in np.nonzero(flag_a)[0]}
-                    int_ban = np.array([agent_atom[i] and base_of(n_).split(".", 1)[0] in grp_
-                                        for i, n_ in enumerate(names)])
-                elif args.pr_int_ban_scope == "stem":
-                    stems_ = {atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}
-                    int_ban = np.array([atom_parts(base_of(n_))[0] in stems_ for n_ in names]) & agent_atom
-                else:
-                    fl_ = {base_of(names[j]) for j in np.nonzero(flag_a)[0]}
-                    int_ban = np.array([base_of(n_) in fl_ for n_ in names]) & agent_atom
-            uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
-            bad_i = bad_i | uses_ban
-            fam_rep = {"mode": "entity", "flagged_atoms": int(flag_a.sum()), "banned_atoms": int(int_ban.sum()),
-                       "scope": args.pr_int_ban_scope, "p": float("nan"),
-                       "informative_pairs": n_inf, "changed_pairs": n_chg, "no_cause": bool(no_cause),
-                       "stems": sorted({atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}),
-                       "flagged_not_agent": sorted({atom_parts(base_of(names[j]))[0]
-                                                    for j in np.nonzero(described & ~agent_atom)[0]}),
-                       "top": [], "rules_with_banned": int(uses_ban.sum()), "drop_videos": len(drop_x)}
-        if args.pr_int_mode == "family":    # (2026-12-09) the atoms themselves: those that hold on more frames with
-            from scipy.stats import binomtest              # the distractor than without it (or fewer), consistently
-            ua = np.zeros(len(names), np.int64)            # over the pairs, describe the distractor; with their family
-            da = np.zeros(len(names), np.int64)            # they are banned: the rules that use them are dropped and
-            chg_o = np.zeros(len(names), np.int64)         # the compression, the residual rules and the timing
-            for p_ in pairs_i:                             # corrector never use them (a rule-level test alone let
-                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"      # them back in through the m-of-n options)
-                if v1 in per_a and v0 in per_a:
-                    d_ = per_a[v1][:len(names)] - per_a[v0][:len(names)]
-                    if on_v[v1] == on_v[v0]:               # the brakes did not change: the atom describes a non-cause
-                        ua += d_ > 0
-                        da += d_ < 0
-                    else:                                  # they did: the distractor is a cause here - an atom that
-                        chg_o += d_ != 0                   # changes in such pairs is not banned (below)
-            nt_ = ua + da
-            cand_a = np.nonzero(nt_ >= 3)[0]
-            pv_a = np.ones(len(names))
-            for j in cand_a:
-                pv_a[j] = binomtest(int(ua[j]), int(nt_[j]), 0.5).pvalue
-            base_of = lambda n_: n_.lstrip("!")
-            agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")
-                                   for n_ in names])
-            flag_all = (pv_a < args.pr_int_atom_p) & (chg_o <= np.maximum(1, 0.1 * nt_))   # the brakes (almost)
-            # never change when it does
-            flag_a = flag_all & agent_atom
-            if args.pr_int_ban_scope == "group":
-                grp_ = {base_of(names[j]).split(".", 1)[0] for j in np.nonzero(flag_a)[0]}
-                int_ban = np.array([agent_atom[i] and base_of(n_).split(".", 1)[0] in grp_ for i, n_ in enumerate(names)])
-            elif args.pr_int_ban_scope == "stem":
-                stems_ = {atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}
-                int_ban = np.array([atom_parts(base_of(n_))[0] in stems_ for n_ in names]) & agent_atom
-            else:
-                fl_ = {base_of(names[j]) for j in np.nonzero(flag_a)[0]}
-                int_ban = np.array([base_of(n_) in fl_ for n_ in names]) & agent_atom
-            uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
-            bad_i = bad_i | uses_ban
-            top_ = sorted(np.nonzero(flag_a)[0], key=lambda j: pv_a[j])[:30]
-            fam_rep = {"flagged_atoms": int(flag_a.sum()), "banned_atoms": int(int_ban.sum()),
-                       "flagged_not_agent": sorted({atom_parts(base_of(names[j]))[0]
-                                                    for j in np.nonzero(flag_all & ~agent_atom)[0]}),
-                       "scope": args.pr_int_ban_scope, "p": args.pr_int_atom_p,
-                       "stems": sorted({atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}),
-                       "top": [{"atom": names[j], "more_with": int(ua[j]), "more_without": int(da[j]),
-                                "p": float(pv_a[j])} for j in top_],
-                       "rules_with_banned": int(uses_ban.sum())}
-        risk_min = max(int(acc_r[:, 4].max()) if len(acc_r) else 0, int(acc_h[:, 4].max()) if len(acc_h) else 0,
-                       1) / FPS / 60
-        int_rep = {"family": fam_rep, "dataset": args.pr_int, "pairs": len(pairs_i), "videos": len(paths_i), "onsets": n_on_i,
-                   "prec": args.pr_int_prec, "seed": args.pr_int_seed, "kept_before": len(kept),
-                   "mode": args.pr_int_mode, "min_pairs": args.pr_int_pairs, "pairs_same_onsets": n_pairs_ok,
-                   "dropped": int(bad_i.sum()), "silent": int((ep_ == 0).sum()),
-                   "dropped_rules": sorted(({"rule": text(rules[kept[j]]), "int_true": int(acc_r[j, 0]),
-                                             "int_false": int(acc_r[j, 1]), "val_precision": float(vprec[kept[j]]),
-                                             "more_with": int(up_r[j]), "more_without": int(dn_r[j])}
-                                            for j in np.nonzero(bad_i)[0]),
-                                           key=lambda d: (-abs(d["more_with"] - d["more_without"]), -d["int_false"])),
-                   "hyp": [{"name": n_, "rule": t_, "event": (int(c[0]) / max(int(c[0] + c[1]), 1),
-                                                             int(c[2]) / max(int(c[3]), 1), int(c[1]) / risk_min),
-                            "more_with": int(u_), "more_without": int(d_)}
-                           for (n_, t_, _t), c, u_, d_ in zip(hyps_i, acc_h, up_h, dn_h)]}
-        kept = kept[~bad_i]
-        print(f"[Prim] interventions (--pr_int {args.pr_int}): {len(pairs_i)} pairs, {len(paths_i)} videos, {n_on_i} "
-              f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted ("
-              + (f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode in ("pair", "family", "entity")
-                 else f"event precision < {args.pr_int_prec}")
-              + (f"; family: {fam_rep['flagged_atoms']} atoms follow the distractor, {fam_rep['banned_atoms']} banned "
-                 f"({len(fam_rep['stems'])} families), {fam_rep['rules_with_banned']} kept rules use them"
-                 if fam_rep else "")
-              + f"), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
     # ---- candidate-pool audit (--pr_audit, 2026-12-09; direction 1, the user): diagnosis only, changes nothing.
     # (1) is the true rule in the pool, and how large must a top-k pool be to hold it (per ordering, per train fold);
     # (2) the kept rules grouped into competing explanations (the same train onsets); (3) per group the Rashomon set:
@@ -3204,7 +2980,8 @@ def main():
     # (4) screening off: per member vs the group's anchors, the val events of "A and not B" / "B and not A" - decided
     # observationally if both have support, else "needs an intervention".
     audit_rep = None
-    if args.pr_audit == "True":
+    if args.pr_audit == "True" or (args.pr_int and args.pr_int_on_request == "True"):   # (2026-12-10) before the
+        # interventions: the disagreement analysis of the observational pool decides whether they are needed
         def _audit():
             t_a = time.time()
             refs = []
@@ -3476,6 +3253,246 @@ def main():
               f"{f_['screened']}, ambiguous {f_['ambiguous']}; disagreement pairs {len(audit_rep['disagree'])}, "
               f"intervention requests {sum(d_['needs_intervention'] for d_ in audit_rep['disagree'])}; "
               f"{audit_rep['time_s']:.0f} s", flush=True)
+    # ---- interventional selection (--pr_int, 2026-12-09; direction 1): the kept rules scored on k do(distractor)
+    # pairs (synth/sumo/run.py --do_from; the brakes come from the re-simulation). A rule whose event precision on
+    # them is below --pr_int_prec is contradicted by the interventions and dropped before the compression: the
+    # observational data cannot tell "cause" from "cause OR confounder", the interventions can. Selection only:
+    # the interventional videos are never training data.
+    int_rep = None
+    int_ban = np.zeros(len(names), bool)        # atoms that follow the distractor (--pr_int_mode family)
+    int_request = None
+    if args.pr_int and args.pr_int_on_request == "True" and audit_rep is not None:     # (2026-12-10) step 2 -> 3
+        req_ = [d_ for d_ in audit_rep["disagree"] if d_["needs_intervention"]]
+        targets_ = sorted({t for d_ in req_ for t in d_["targets"]})
+        run_ = args.pr_int_class in targets_
+        int_request = {"pairs_requesting": len(req_), "pairs": len(audit_rep["disagree"]), "targets": targets_,
+                       "class": args.pr_int_class, "run": run_,
+                       "by_target": {t: sum(t in d_["targets"] for d_ in req_) for t in targets_}}
+        print(f"[Prim] interventions on request (--pr_int_on_request): {len(req_)} of {len(audit_rep['disagree'])} "
+              f"disagreement pairs request one, targets {targets_ or '-'}; do({args.pr_int_class}) "
+              + ("runs" if run_ else "is not requested: skipped (budget 0)"), flush=True)
+    if args.pr_int and (int_request is None or int_request["run"]):
+        ds_i = Path(config.synthetic_dataset_path(args.machine, args.pr_int))
+        if truth is not None and truth.get("world_dir") and not (ds_i / "meta" / "maps.json").exists():
+            raise SystemExit(f"--pr_int {args.pr_int}: {ds_i}/meta/maps.json missing (the junction control of the "
+                             f"arms; regenerate with the current synth/sumo/run.py --do_from)")
+        order_i = json.loads((ds_i / "meta" / "do_split.json").read_text())["splits"]["int"]
+        pairs_i = list(dict.fromkeys(re.sub(r"__ped[01]$", "", v) for v in order_i))
+        if args.pr_int_seed >= 0:
+            random.Random(args.pr_int_seed).shuffle(pairs_i)
+        n_brk = {}
+        if args.pr_int_brakes_first == "True":     # (2026-12-10) pairs with a brake first: a pair without one says
+            lab_i = json.loads((ds_i / "gt" / "label.json").read_text())["av_action_labels"]   # nothing about causes
+            hix = lab_i.index(args.pr_head) if args.pr_head in lab_i else None
+            for p_ in pairs_i:
+                c_ = 0
+                for a_ in (1, 0):
+                    f_ = ds_i / "gt" / f"{p_}__ped{a_}_gt.json"
+                    if hix is None or not f_.exists():
+                        continue
+                    fr_ = json.loads(f_.read_text())["data"]["frames"]
+                    on_ = [hix in fr_[str(t + 1)].get("av_action_ids", []) for t in range(len(fr_))]
+                    c_ += sum(1 for t in range(1, len(on_)) if on_[t] and not on_[t - 1])
+                n_brk[p_] = c_
+            pairs_i = sorted(pairs_i, key=lambda p_: n_brk.get(p_, 0) == 0)          # stable: the seed order inside
+        pairs_i = pairs_i[:args.pr_int_k or None]
+        paths_i = [str(ds_i / "gt" / f"{p_}__ped{a_}_gt.json") for p_ in pairs_i for a_ in (1, 0)
+                   if (ds_i / "gt" / f"{p_}__ped{a_}_gt.json").exists()]
+        if truth is not None and truth.get("world_dir"):       # the workers read each video's world from its dataset
+            tenv_ = json.loads(os.environ.get("PR_TRUTH_ENVS") or "{}")
+            tenv_.setdefault(str(dataset), {k: truth[k] for k in ("world_dir", "dataset", "cache_dir")})
+            cd_ = Path(truth["cache_dir"]).parent / f"int_{args.pr_int}"
+            cd_.mkdir(parents=True, exist_ok=True)
+            tenv_[str(ds_i)] = {"world_dir": str(ds_i / "meta" / "world"), "dataset": str(ds_i), "cache_dir": str(cd_)}
+        drop_paths = []
+        if args.pr_int_mode == "entity":   # (2026-12-10) the ped1 arm again with the distractor's boxes deleted: the
+            dr_ = (Path(truth["cache_dir"]).parent if truth is not None and truth.get("cache_dir")   # atoms that change
+                   else args.output_dir) / f"int_drop_{args.pr_int}"          # describe it (frame-aligned, exact)
+            (dr_ / "gt").mkdir(parents=True, exist_ok=True)
+            for p_ in pairs_i:
+                f_ = ds_i / "gt" / f"{p_}__ped1_gt.json"
+                if not f_.exists():
+                    continue
+                d_ = json.loads(f_.read_text())
+                for fr_ in d_["data"]["frames"].values():
+                    fr_["annos"] = {b: a for b, a in (fr_.get("annos") or {}).items()
+                                    if not str(a.get("tube_uid", "")).endswith(f"-{args.pr_int_agent}")}
+                for k_ in list(d_["data"].get("agent_tubes") or {}):
+                    if f"-{args.pr_int_agent}-" in k_ or k_.endswith(f"-{args.pr_int_agent}"):
+                        d_["data"]["agent_tubes"].pop(k_)
+                o_ = dr_ / "gt" / f"{p_}__ped1_gt.json"
+                o_.write_text(json.dumps(d_))
+                drop_paths.append(str(o_))
+            shutil_lab = ds_i / "gt" / "label.json"
+            (dr_ / "gt" / "label.json").write_text(shutil_lab.read_text())
+            if truth is not None and truth.get("world_dir"):
+                tenv_[str(dr_)] = tenv_[str(ds_i)]          # the same world (the boxes only differ)
+        if truth is not None and truth.get("world_dir"):
+            os.environ["PR_TRUTH_ENVS"] = json.dumps(tenv_)
+        Rk_ = [list(rules[i]) for i in kept]
+        hyps_i = []
+        if args.pr_hyp:
+            for h in expand_hyps(json.loads(Path(args.pr_hyp).read_text())["hypotheses"], names):
+                t_ = hyp_terms(h)
+                if all(a.lstrip("!") in pos_of for t in t_ for a in t):
+                    hyps_i.append((h["name"], hyp_text(t_), t_))
+        acc_r = np.zeros((len(Rk_), 5), np.int64)
+        acc_h = np.zeros((len(hyps_i), 5), np.int64)
+        per_r, per_h, on_v, per_a = {}, {}, {}, {}   # per video: counts per rule / hypothesis, its onsets, atom frames
+        full_x, drop_x = {}, {}                      # entity mode: the ped1 arm's atoms, with / without the distractor
+        n_on_i = 0
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
+                                           extra, inv, names_prim, truth, bk, ac)) as ex_i:
+            for _v, Xf, _Bf, o_, a_ in fmap(ex_i, process_full, paths_i):
+                Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                n_on_i += len(o_)
+                cr_ = np.array([event_counts(Xf[:, r_].all(1), o_, a_, args.pr_episode_gap, args.pr_event_lead)
+                                for r_ in Rk_], np.int64).reshape(len(Rk_), 5)
+                ch_ = np.array([event_counts(hyp_mask(Xf, t_, pos_of), o_, a_, args.pr_episode_gap,
+                                             args.pr_event_lead) for (_n, _t, t_) in hyps_i],
+                               np.int64).reshape(len(hyps_i), 5)
+                acc_r += cr_
+                acc_h += ch_
+                per_r[_v], per_h[_v], on_v[_v] = cr_, ch_, len(o_)
+                per_a[_v] = Xf.sum(0).astype(np.int64)      # frames each atom holds (the atom-level contrast)
+                if args.pr_int_mode == "entity" and _v.endswith("__ped1"):
+                    full_x[_v] = Xf
+            for _v, Xf, _Bf, o_, a_ in (fmap(ex_i, process_full, drop_paths) if drop_paths else []):
+                drop_x[_v] = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+
+        # paired contrast (2026-12-09): do(distractor) leaves the brakes alone, so a rule whose alarms (detected onsets
+        # + false episodes) differ between the two arms of a pair follows the distractor, not the cause. The arms are
+        # not frame-aligned (SUMO's random streams shift), hence counts per arm; the perception noise is drawn per
+        # source video, the same in both arms. Only the pairs whose arms have the same number of onsets count.
+        def pair_signs(per, m_):
+            up, dn = np.zeros(m_, np.int64), np.zeros(m_, np.int64)
+            n_ = 0
+            for p_ in pairs_i:
+                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
+                if v1 not in per or v0 not in per or on_v[v1] != on_v[v0]:
+                    continue
+                n_ += 1
+                s_ = (per[v1][:, 2] + per[v1][:, 1]) - (per[v0][:, 2] + per[v0][:, 1])
+                up, dn = up + (s_ > 0), dn + (s_ < 0)
+            return up, dn, n_
+        up_r, dn_r, n_pairs_ok = pair_signs(per_r, len(Rk_))
+        up_h, dn_h, _n = pair_signs(per_h, len(hyps_i))
+        ep_ = acc_r[:, 0] + acc_r[:, 1]
+        prec_i = np.where(ep_ > 0, acc_r[:, 0] / np.maximum(ep_, 1), np.nan)
+        fam_rep = None
+        if args.pr_int_mode in ("pair", "family", "entity"):
+            bad_i = (np.abs(up_r - dn_r) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk_), bool)
+        else:
+            bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
+        if args.pr_int_mode == "entity":    # (2026-12-10) which atoms describe the distractor is exact (they change
+            base_of = lambda n_: n_.lstrip("!")      # when its boxes are deleted, frame-aligned); whether it is a cause
+            agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")  # is
+                                   for n_ in names])                                 # counted on the pairs with a brake
+            desc = np.zeros(len(names), np.int64)
+            for v_, X1 in full_x.items():
+                X0 = drop_x.get(v_)
+                if X0 is None or len(X0) != len(X1):
+                    continue
+                desc += (X1[:, :len(names)] != X0[:, :len(names)]).any(0)
+            described = desc > 0
+            n_inf = n_chg = 0
+            for p_ in pairs_i:
+                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
+                if v1 in on_v and v0 in on_v and (on_v[v1] > 0 or on_v[v0] > 0):
+                    n_inf += 1
+                    n_chg += on_v[v1] != on_v[v0]
+            no_cause = n_inf >= args.pr_int_min_inf and n_chg <= args.pr_int_max_changed
+            flag_a = described & agent_atom
+            if no_cause:
+                if args.pr_int_ban_scope == "group":
+                    grp_ = {base_of(names[j]).split(".", 1)[0] for j in np.nonzero(flag_a)[0]}
+                    int_ban = np.array([agent_atom[i] and base_of(n_).split(".", 1)[0] in grp_
+                                        for i, n_ in enumerate(names)])
+                elif args.pr_int_ban_scope == "stem":
+                    stems_ = {atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}
+                    int_ban = np.array([atom_parts(base_of(n_))[0] in stems_ for n_ in names]) & agent_atom
+                else:
+                    fl_ = {base_of(names[j]) for j in np.nonzero(flag_a)[0]}
+                    int_ban = np.array([base_of(n_) in fl_ for n_ in names]) & agent_atom
+            uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
+            bad_i = bad_i | uses_ban
+            fam_rep = {"mode": "entity", "flagged_atoms": int(flag_a.sum()), "banned_atoms": int(int_ban.sum()),
+                       "scope": args.pr_int_ban_scope, "p": float("nan"),
+                       "informative_pairs": n_inf, "changed_pairs": n_chg, "no_cause": bool(no_cause),
+                       "stems": sorted({atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}),
+                       "flagged_not_agent": sorted({atom_parts(base_of(names[j]))[0]
+                                                    for j in np.nonzero(described & ~agent_atom)[0]}),
+                       "top": [], "rules_with_banned": int(uses_ban.sum()), "drop_videos": len(drop_x)}
+        if args.pr_int_mode == "family":    # (2026-12-09) the atoms themselves: those that hold on more frames with
+            from scipy.stats import binomtest              # the distractor than without it (or fewer), consistently
+            ua = np.zeros(len(names), np.int64)            # over the pairs, describe the distractor; with their family
+            da = np.zeros(len(names), np.int64)            # they are banned: the rules that use them are dropped and
+            chg_o = np.zeros(len(names), np.int64)         # the compression, the residual rules and the timing
+            for p_ in pairs_i:                             # corrector never use them (a rule-level test alone let
+                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"      # them back in through the m-of-n options)
+                if v1 in per_a and v0 in per_a:
+                    d_ = per_a[v1][:len(names)] - per_a[v0][:len(names)]
+                    if on_v[v1] == on_v[v0]:               # the brakes did not change: the atom describes a non-cause
+                        ua += d_ > 0
+                        da += d_ < 0
+                    else:                                  # they did: the distractor is a cause here - an atom that
+                        chg_o += d_ != 0                   # changes in such pairs is not banned (below)
+            nt_ = ua + da
+            cand_a = np.nonzero(nt_ >= 3)[0]
+            pv_a = np.ones(len(names))
+            for j in cand_a:
+                pv_a[j] = binomtest(int(ua[j]), int(nt_[j]), 0.5).pvalue
+            base_of = lambda n_: n_.lstrip("!")
+            agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")
+                                   for n_ in names])
+            flag_all = (pv_a < args.pr_int_atom_p) & (chg_o <= np.maximum(1, 0.1 * nt_))   # the brakes (almost)
+            # never change when it does
+            flag_a = flag_all & agent_atom
+            if args.pr_int_ban_scope == "group":
+                grp_ = {base_of(names[j]).split(".", 1)[0] for j in np.nonzero(flag_a)[0]}
+                int_ban = np.array([agent_atom[i] and base_of(n_).split(".", 1)[0] in grp_ for i, n_ in enumerate(names)])
+            elif args.pr_int_ban_scope == "stem":
+                stems_ = {atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}
+                int_ban = np.array([atom_parts(base_of(n_))[0] in stems_ for n_ in names]) & agent_atom
+            else:
+                fl_ = {base_of(names[j]) for j in np.nonzero(flag_a)[0]}
+                int_ban = np.array([base_of(n_) in fl_ for n_ in names]) & agent_atom
+            uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
+            bad_i = bad_i | uses_ban
+            top_ = sorted(np.nonzero(flag_a)[0], key=lambda j: pv_a[j])[:30]
+            fam_rep = {"flagged_atoms": int(flag_a.sum()), "banned_atoms": int(int_ban.sum()),
+                       "flagged_not_agent": sorted({atom_parts(base_of(names[j]))[0]
+                                                    for j in np.nonzero(flag_all & ~agent_atom)[0]}),
+                       "scope": args.pr_int_ban_scope, "p": args.pr_int_atom_p,
+                       "stems": sorted({atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}),
+                       "top": [{"atom": names[j], "more_with": int(ua[j]), "more_without": int(da[j]),
+                                "p": float(pv_a[j])} for j in top_],
+                       "rules_with_banned": int(uses_ban.sum())}
+        risk_min = max(int(acc_r[:, 4].max()) if len(acc_r) else 0, int(acc_h[:, 4].max()) if len(acc_h) else 0,
+                       1) / FPS / 60
+        int_rep = {"family": fam_rep, "dataset": args.pr_int, "pairs": len(pairs_i), "videos": len(paths_i), "onsets": n_on_i,
+                   "prec": args.pr_int_prec, "seed": args.pr_int_seed, "kept_before": len(kept),
+                   "mode": args.pr_int_mode, "min_pairs": args.pr_int_pairs, "pairs_same_onsets": n_pairs_ok,
+                   "dropped": int(bad_i.sum()), "silent": int((ep_ == 0).sum()),
+                   "dropped_rules": sorted(({"rule": text(rules[kept[j]]), "int_true": int(acc_r[j, 0]),
+                                             "int_false": int(acc_r[j, 1]), "val_precision": float(vprec[kept[j]]),
+                                             "more_with": int(up_r[j]), "more_without": int(dn_r[j])}
+                                            for j in np.nonzero(bad_i)[0]),
+                                           key=lambda d: (-abs(d["more_with"] - d["more_without"]), -d["int_false"])),
+                   "hyp": [{"name": n_, "rule": t_, "event": (int(c[0]) / max(int(c[0] + c[1]), 1),
+                                                             int(c[2]) / max(int(c[3]), 1), int(c[1]) / risk_min),
+                            "more_with": int(u_), "more_without": int(d_)}
+                           for (n_, t_, _t), c, u_, d_ in zip(hyps_i, acc_h, up_h, dn_h)]}
+        kept = kept[~bad_i]
+        print(f"[Prim] interventions (--pr_int {args.pr_int}): {len(pairs_i)} pairs, {len(paths_i)} videos, {n_on_i} "
+              f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted ("
+              + (f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode in ("pair", "family", "entity")
+                 else f"event precision < {args.pr_int_prec}")
+              + (f"; family: {fam_rep['flagged_atoms']} atoms follow the distractor, {fam_rep['banned_atoms']} banned "
+                 f"({len(fam_rep['stems'])} families), {fam_rep['rules_with_banned']} kept rules use them"
+                 if fam_rep else "")
+              + f"), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
     # test
     tb = bits["test"]
     Rk = R[kept]
@@ -5260,6 +5277,15 @@ def main():
             md += ["", "Indistinguishable from the anchors (first ones per group):", ""] + [
                 f"- group {g}: `{r}`" for g, r in amb_[:20]]
         md.append("")
+    if int_request is not None:      # (2026-12-10) step 2 -> 3
+        md += ["## Interventions on request (--pr_int_on_request)", "",
+               f"The disagreement analysis (step 2, on the observational kept pool) requests an intervention in "
+               f"{int_request['pairs_requesting']} of {int_request['pairs']} pairs; targets: "
+               + (", ".join(f"{t} ({n} pairs)" for t, n in int_request["by_target"].items()) or "none")
+               + f". The do-pairs of {args.pr_int} intervene on {int_request['class']}: "
+               + (f"run, with {int_rep['pairs'] if int_rep else 0} pairs (budget: 1 target x "
+                  f"{int_rep['pairs'] if int_rep else 0} pairs)." if int_request["run"] else
+                  "not requested, skipped (budget 0)."), ""]
     if int_rep:
         md += ["## Interventional selection (--pr_int)", "",
                f"{int_rep['pairs']} do(distractor) pairs of {int_rep['dataset']} ({int_rep['videos']} videos, "
@@ -5490,7 +5516,7 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep,
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep, "int_request": int_request,
                    "audit": audit_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),

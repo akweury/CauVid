@@ -840,3 +840,44 @@ Next fix:
 
 Applied to the 19b counts (by hand), this gives the expected verdicts: rho 0.9 eps 0 -> 2 (pedestrian refuted,
 0 / 4: p = 0.008); rho 1 eps 0.3 -> 4 (H1 alone 39 / 18, 0.68: unclear); the rest as before. Rerun pending (`_dis3`).
+
+### 19c. Binomial sides: all reference verdicts as expected (`sumo_conf2_{100,90}/sync/20261210-140829_conf_noise_dis3`)
+
+H1 (true) vs pedestrian shortcut, per event on val (the same for every window variant):
+
+| rho / eps | H1 alone | pedestrian alone | both | verdict | ok? |
+|---|---|---|---|---|---|
+| 1 / 0 | 53/0 | 0/0 | 124/0 | 1b nested -> do(ped) | yes |
+| 1 / 0.1 | 47/8 | 12/0 | 112/0 | 5 co-occurrence -> do(ped) | yes |
+| 1 / 0.3 | 39/18 (0.68) | 32/0 | 92/0 | 4 unstable (H1 alone unclear) -> do(ped) | yes |
+| 0.9 / 0 | 67/0 | 0/4 | 110/0 | **2 refuted: pedestrian, no intervention** | yes |
+| 0.9 / 0.1 | 59/8 | 10/4 (0.71) | 100/0 | 5 co-occurrence -> do(ped) | yes (cautious) |
+| 0.9 / 0.3 | 50/17 | 29/3 | 81/1 | 5 co-occurrence -> do(ped) | yes |
+
+- The true rule is never refuted. Interventions are requested exactly where the observational data are
+  inconclusive. rho 0.9, eps 0 is decided without one.
+- Group pairs (the group's best vs other signatures). Example: rho 0.9, eps 0.
+  - Wide pedestrian rules that alarm alone are refuted observationally (`ped.any:closing>8.8` alone 0 / 12,
+    `ped.any:off<0.2` 0 / 18).
+  - Narrow `near & <ped atom>` rules lie inside H1's events: alone 0 / 1-2, not significant, so "1b nested" ->
+    do(ped).
+  - `near & ego:speed<0.2` is nested too, but no agent class differs ("needs another kind of intervention").
+- **All requests in a setting share one target (ped).** One entity intervention (2 informative do-pairs, sec. 17)
+  answers all of them. The intervention cost is per target agent class, not per pair. Report it this way: number
+  of targets x pairs per target.
+- Next: connect step 2 to step 3. Run the entity intervention only for the requested targets, and record the
+  budget used. Compare with "always intervene": the same R with fewer pairs?
+
+## 20. Step 2 -> step 3: interventions on request (`--pr_int_on_request True`, code 2026-12-10)
+
+- The audit (with the disagreement analysis) now runs **before** the interventions. It sees the observational kept
+  pool. With `--pr_int` + `--pr_int_on_request True`, the audit runs even without `--pr_audit`.
+- The requests are pooled by target agent class. The do-pairs of `--pr_int` intervene on `--pr_int_class` (default
+  ped). The entity intervention runs only if that class is requested; otherwise it is skipped with budget 0.
+- The report section "Interventions on request" gives the requesting pairs, the targets, and the budget (targets
+  x pairs). The JSON key is `int_request`.
+- Note: the audit numbers now describe the pool before the interventions (before, it ran after them).
+- Smoke test (toy): `--pr_int_class pw` -> not requested, skipped; `veh` -> requested, runs with 2 pairs.
+
+Expected on conf2: rho 0.9, eps 0 -> skipped (pedestrian refuted observationally), the same R as with interventions;
+every other setting -> do(ped) with 2 pairs. Pending runs: tags `_req` (on request) and `_always`.
