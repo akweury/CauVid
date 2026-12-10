@@ -2446,6 +2446,9 @@ def main():
     parser.add_argument("--pr_audit_indep", type=float, default=0.3,
                         help="disagreement diagnosis: 'complementary' needs, per rule, >= this share of its detected "
                              "onsets detected by it alone; else it rests on co-occurrence with the other (intervene)")
+    parser.add_argument("--pr_audit_min_share", type=float, default=0.5,
+                        help="disagreement diagnosis: an explanation competes if it detects >= this share of the val onsets "
+                             "of the group's widest explanation (similar amount of data); only competitors are paired")
     parser.add_argument("--pr_audit_train_support", type=int, default=20,
                         help="disagreement diagnosis: train rows an exclusive region needs for the train verdict")
     parser.add_argument("--pr_audit_support", type=int, default=3,
@@ -3241,12 +3244,19 @@ def main():
                 for k in sorted(g, key=lambda k: -sc_all[k]):
                     by_sig.setdefault(csig(rules[kept[k]]), k)
                 reps = list(by_sig.values())[:args.pr_audit_reps]
+                # (2026-12-10) competitors only: explanations with a similar amount of data (the user's criterion).
+                # Narrow explanations nested in a wide one (7-60 of 177 onsets) cannot change R; pairs among them
+                # requested interventions at rho 0.9, eps 0 although the pedestrian explanation was refuted.
+                det_ = {k: int(E_[k].sum(0)[2]) for k in reps}
+                top_ = max(det_.values()) if det_ else 0
+                n_rep_all = len(reps)
+                reps = [k for k in reps if det_[k] >= args.pr_audit_min_share * top_]
                 for x_ in range(len(reps)):
                     for y_ in range(x_ + 1, len(reps)):
                         ka, kb = reps[x_], reps[y_]
                         d_ = pair_diag(rules[kept[ka]], rules[kept[kb]], text(rules[kept[ka]]), text(rules[kept[kb]]))
                         d_.update(group=gi, kind="explanations", score_A=float(sc_all[ka]), score_B=float(sc_all[kb]),
-                                  signatures=len(by_sig))
+                                  signatures=len(by_sig), competitors=len(reps), reps_before_share=n_rep_all)
                         dis_rep.append(d_)
             rt_ = [r_ for r_ in refs if r_.get("t") is not None]
             for ra in [r_ for r_ in rt_ if r_["kind"] == "true"][:3]:

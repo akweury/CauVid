@@ -926,3 +926,30 @@ code (20a) is meant to fix it. Rerun `_req` with it.
 Also seen: at rho 0.9, eps 0 the analysis requested do(ped) (6 of 10). The old pairs held narrow nested pedestrian
 refinements of the true rule, not the "near & pedestrian" explanation, which the reference pair had refuted. There R = the true rule
 [5-10), yet flipped FA/min is 0.35 vs the GBM's 0.11. Not explained yet; check the timing corrector / threshold.
+
+### 20c. On request vs always (`..._conf_noise_req2`, `..._conf_noise_always`, 20261210-1504 / -1517): identical results
+
+Class-signature all pairs, entity interventions with k = 2, precise R (hp 0.9). Flipped @0.25, P / R / FA (GBM):
+
+| rho / eps | requests (pairs) | budget | R + T (req2 = always) | GBM | R |
+|---|---|---|---|---|---|
+| 1 / 0 | 29 of 78 | 2 pairs | 1.000 / 0.994 / 0.00 | 1.000 / 1.000 / 0.00 | true rule |
+| 1 / 0.1 | 19 of 78 | 2 | 0.951 / 0.917 / 0.13 | 0.791 / 0.917 / 0.66 | true rule + 1 small bk rule |
+| 1 / 0.3 | 25 of 78 | 2 | 0.923 / 0.643 / 0.14 | 0.607 / 0.387 / 0.67 | true-rule variants |
+| 0.9 / 0 | 26 of 64 | 2 | 0.884 / 1.000 / 0.35 | 0.960 / 1.000 / 0.11 | true rule |
+| 0.9 / 0.1 | 31 of 75 | 2 | 0.969 / 0.917 / 0.08 | 0.787 / 0.923 / 0.67 | true rule |
+| 0.9 / 0.3 | 37 of 75 | 2 | 0.778 / 0.083 / 0.06 | 0.615 / 0.339 / 0.59 | narrow true-rule variants (hp 0.9 too strict, A2) |
+
+- **The gap of 20b is closed.** Without the reference rules, every setting that needs an intervention requests one.
+  R + T is identical to "always intervene", and no pedestrian rule enters R.
+- **But it requests one at rho 0.9, eps 0 too.** The reference pair true vs "near & pedestrian" is refuted there
+  (0 / 4). The requests come from pairs of *minor* explanations:
+  - narrow pedestrian rules nested inside the true rule (7-60 of 177 onsets: "1b nested");
+  - "near" variants (P ~0.67 alone) vs narrow pedestrian / ego-speed rules ("4 unstable").
+
+  These cannot change R.
+- **Fix (code 2026-12-10, the user's original criterion "similar amount of data"):** only competitors are paired.
+  An explanation competes if it detects >= `--pr_audit_min_share` (0.5) of the val onsets of the group's widest
+  explanation. Expected: rho 0.9, eps 0 -> no request (the pedestrian explanation, 110 / 177, is refuted; the narrow
+  ones drop out); rho 1, eps 0 -> request (pedestrian 124 / 177 nested). Rerun `_req3`.
+- rho 0.9, eps 0: flipped FA/min 0.35 vs the GBM's 0.11 with R = the true rule (A4) is still unexplained.
