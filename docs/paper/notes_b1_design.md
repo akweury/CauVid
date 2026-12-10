@@ -299,3 +299,27 @@ Regenerated `sumo_confp_100_do` (deterministic ego, keyed R1):
 
 The do-pairs are usable. For comparison, conf2's arms deviate in 199 of 200 pairs (median 14.6 m) without any
 brake change.
+
+## 12. B1b baseline (old defaults, no interventions; `sumo_confpw_{100,90}/sync/20261210-1942/1949_conf_bench`)
+
+Test @0.25, P / R / FA/min:
+
+| exp | R + T | GBM (val thr.) | GBM @0.5 |
+|---|---|---|---|
+| confpw_100 ind | 0.911 / 0.946 / 0.05 | 0.981 / 0.791 / 0.01 | 0.641 / 0.938 / 0.32 |
+| confpw_100 flip | 0.861 / 0.925 / 0.08 | 1.000 / 0.754 / 0.00 | 0.504 / 0.955 / **0.54** |
+| confpw_90 ind | 0.710 / 0.940 / 0.23 | 0.733 / 0.955 / 0.21 | |
+| confpw_90 flip | 0.698 / 0.957 / 0.23 | 0.618 / 0.971 / 0.33 | |
+
+- Brake causes (test): R1 75-88, pedestrian ahead (SUMO yielding to `pedc`) about 30, approach 8-21.
+- The rule learner finds the cause. R's best rules use `ped.any:xing` (on the crossing): e.g. `ego:speed>0.05 &
+  [5.1 xing@[0-20) + ...]`, val P 0.99, 92 onsets; `hw<5.2 & >= 2 of {xing ...}`, 0.84, 98.
+- **R also carries shortcut-like residual rules** whose precision collapses on the flipped split:
+  - `!ped.any:Mov* & ped.any:tau<3@[0-5) & v_obj<-0.037`, P 0.42 (ind) -> 0.13 (flip): a pedestrian not moving =
+    the waiting distractor;
+  - `near & ped.largest:left_of_me & ttc<...`, 0.47 -> 0.40.
+
+  Rules mentioning `Wait2X` appear in the reports (8-13 lines).
+- The GBM shows the shortcut at looser budgets: at 0.5 its flipped FA/min is 0.54 vs 0.32 independent.
+- So B1b does confound, mildly at rho 1. The frozen run (precise R + entity interventions on `pedd`) should remove
+  the shortcut residuals. Pending: conf_check, do-pairs (+ brake-count check), the frozen run.
