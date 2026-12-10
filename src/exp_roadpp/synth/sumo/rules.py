@@ -12,6 +12,8 @@ driver. The engine is stepped once per simulation step with the world state of `
 each trigger (body newly true) is logged, whether it fires (probability p) and whether the head could be
 executed, so the exact hazard of the head is known from the log."""
 import math
+import random
+import zlib
 
 from src.exp_roadpp.synth.sumo import observe
 
@@ -188,11 +190,15 @@ def is_mov(v):
 
 
 class RuleEngine:
-    def __init__(self, traci, rng, extra_rules=(), env=None):
+    def __init__(self, traci, rng, extra_rules=(), env=None, keyed=False):
         """extra_rules: rules beyond R1-R3, e.g. ("R5",) on grids (R4 lives in the routes). env: the shift
         benchmark's environment of the video (R3_SHIFT["envs"]), None otherwise."""
         self.traci = traci
         self.rng = rng
+        # keyed (2026-12-10, B1 / B1b do-pairs): R1 / R3 draw from an rng of their own per trigger key, seeded from
+        # the engine's rng state (without consuming it), so an extra pedestrian cannot shift the cause's draws
+        self.keyed = keyed
+        self.key_seed = zlib.crc32(repr(rng.getstate()).encode())
         self.extra = set(extra_rules)
         if env is not None and env not in R3_SHIFT["envs"]:
             raise ValueError(f"shift environment {env!r}, known: {SHIFT_ENVS}")
@@ -303,8 +309,9 @@ class RuleEngine:
                     cue = self.cue.get((body, key[3]), False)
                     p = R3_SHIFT["envs"][self.env][0 if cue else 1]
                     entry.update(cue=cue, env=self.env, p=p)
-                if self.rng.random() < p:
-                    lag = self.rng.uniform(*spec["lag_s"])
+                r_ = random.Random(f"{self.key_seed}|{key}") if self.keyed else self.rng
+                if r_.random() < p:
+                    lag = r_.uniform(*spec["lag_s"])
                     entry.update(fired=True, lag=round(lag, 2), t_fire=round(t + lag, 1))
                     self.pending.append(entry)
                 self.log.append(entry)

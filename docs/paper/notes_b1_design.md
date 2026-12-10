@@ -263,3 +263,30 @@ before 80% of the brakes. Next:
 2. conf_check;
 3. do-pairs `sumo_confpw_100_do`;
 4. the frozen run (`--pr_int_agent pedd --pr_int_class ped`, refs `audit_confpw.json`, hyps `trace_confpw.json`).
+
+## 11. do-pairs of B1: the arms differed by more than the distractor (2026-12-10)
+
+`sumo_confp_100_do` (200 pairs) vs `sumo_conf2_100_do`:
+
+| | conf2 | B1 |
+|---|---|---|
+| ego deviation between the arms, median / max | 14.6 / 71 m | 19.6 / 137 m |
+| pairs with a brake | 100 | 44 |
+| **brake count changed** | **0** | **13 (30%), both directions (0->1, 1->0, 1->2)** |
+
+- Why: an extra person shifts the random-number streams. In SUMO these are the ego's dawdling (`sigma`, drawn every
+  step), its speed factor (`speedDev`, drawn at insertion) and the pedestrians' speeds. In the rule engine, R1's
+  draws come from one shared rng.
+- conf2 is immune: the stop brake happens whatever the timing. B1's R1 brake depends on when the ego meets the
+  crossing pedestrian.
+- Consequence: the entity verdict ("no brake changed in the informative pairs") would wrongly call the distractor a
+  cause. These do-pairs must not be used.
+
+Fix (code), only for `confound_kind` pedped / pedwait:
+- the ego's vType gets `sigma="0" speedDev="0"`; the values are still drawn, so the Python rng sequence is unchanged;
+- `ped_bold` (the cause) gets `speedDev="0"`;
+- `RuleEngine(keyed=True)`: the R1 / R3 draws come from `random.Random(f"{key_seed}|{key}")` per trigger key.
+  `key_seed` is a hash of the engine rng's state, which does not consume it.
+
+The source datasets (B1, generated with a stochastic ego) stay; only the arms of a do-pair must agree with each
+other. Regenerate `sumo_confp_100_do` and re-check (target: about 0 brake-count changes, as conf2).

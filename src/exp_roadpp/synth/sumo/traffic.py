@@ -1,6 +1,7 @@
 """Random traffic of one simulation: vehicles of the roadpp agent classes on random routes, each with
 its own sampled driver (vType), pedestrians walking between random arms, and the ego (a Car) that
 departs after the warm-up. Class names are the roadpp agent labels."""
+import re
 from xml.sax.saxutils import quoteattr
 
 from src.exp_roadpp.synth.sumo import scenario
@@ -357,6 +358,12 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     else:
         ego_route = rng.choice(ego_routes(all_routes, p.get("ego_straight")))
     types.append(_vtype("Car__ego", "Car", rng))
+    if p.get("confound") is not None and p.get("confound_kind") in ("pedped", "pedwait"):
+        # (2026-12-10) do-pairs of B1 / B1b: an extra person shifts SUMO's random number stream, so the ego's
+        # dawdling (sigma) and its drawn speed factor (speedDev) differed between the arms: in 13 of 44 B1 pairs
+        # with a brake the brake count changed (conf2: 0 of 100; its stop brakes do not depend on timing). The
+        # ego drives deterministically here (the values are still drawn, so the rng sequence is unchanged).
+        types[-1] = re.sub(r'sigma="[^"]*"', 'sigma="0"', types[-1]).replace("/>", ' speedDev="0"/>')
     lane = "best" if p.get("lead_only") or scripted(p) else "random"
     items.append((p["warmup"], f'<vehicle id="ego" type="Car__ego" depart="{p["warmup"]:.1f}" departLane="{lane}" '
                                 f'departSpeed="max"><route edges="{ego_route[0]} {ego_route[1]}"/></vehicle>'))
@@ -399,7 +406,8 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         if pedped:              # B1: the cause is a crossing pedestrian, drawn (before the distractor) with p = 0.5
             cause = rng.random() < 0.5
             item_c = pedc_item(rng, p, spec, ego_route)     # drawn either way: the same draws in both do arms
-            types.append('<vType id="ped_bold" vClass="pedestrian" jmIgnoreFoeProb="1" jmIgnoreFoeSpeed="100"/>')
+            types.append('<vType id="ped_bold" vClass="pedestrian" jmIgnoreFoeProb="1" jmIgnoreFoeSpeed="100" '
+                         'speedDev="0"/>')        # (speedDev 0: the same walking speed in both do arms)
             if cause:
                 items.append(item_c)
         else:

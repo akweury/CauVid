@@ -178,7 +178,9 @@ def simulate(net_file, route_file, seed, rng, ego_depart, clip_mode="junction", 
             phases = traci.trafficlight.getAllProgramLogics(tls)[0].phases
             traci.trafficlight.setPhase(tls, rng.randrange(len(phases)))
         post_frames = int(round(rng.uniform(*POST_JUNCTION_S) / DT))
-        engine = RuleEngine(traci, rng, extra_rules, env=env)
+        engine = RuleEngine(traci, rng, extra_rules, env=env,       # keyed draws for B1 / B1b (do-pairs)
+                            keyed=traffic.DEFAULTS.get("confound") is not None
+                            and traffic.DEFAULTS.get("confound_kind") in ("pedped", "pedwait"))
         lane_len, frames, enter = {}, [], None
         t_end = ego_depart + MAX_INSERT_WAIT + max(MAX_RECORD_S, clip_frames * DT + 30.0)
         while traci.simulation.getTime() < t_end:
