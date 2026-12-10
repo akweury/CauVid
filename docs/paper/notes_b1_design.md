@@ -323,3 +323,19 @@ Test @0.25, P / R / FA/min:
 - The GBM shows the shortcut at looser budgets: at 0.5 its flipped FA/min is 0.54 vs 0.32 independent.
 - So B1b does confound, mildly at rho 1. The frozen run (precise R + entity interventions on `pedd`) should remove
   the shortcut residuals. Pending: conf_check, do-pairs (+ brake-count check), the frozen run.
+
+## 13. B1b do-pairs: the distractor caused extra brakes (2026-12-10)
+
+- Full B1b data, conf_check (400 videos): distractor-only videos 0 brakes; distractor Wait2X before **0.78** of
+  the brakes (first Wait2X median -2.9 s); the cause box before 0.93 of them. The scene is as designed.
+- `sumo_confpw_100_do`: 18 of 200 pairs deviate (max 35 m). But **7 of 39 pairs with a brake changed the brake
+  count, almost all 2 (with the distractor) vs 1 (without)**. That is a real effect of the distractor:
+  - the cause, crossing the *approach* arm, sometimes made SUMO stop the ego before the approach crossing;
+  - with the ego stopped, the waiting distractor saw no approaching vehicle and crossed in front of it;
+  - R1 then fired a second time.
+
+  This breaks the design (the distractor never causes a brake), and the entity verdict would rightly call it a cause.
+- Fix (scene): in pedwait the cause crosses only the **exit** arm. If the ego stops for it, the ego has already
+  passed the distractor's crossing. The arm draw is kept, so the rng sequence is unchanged; B1 is unchanged.
+  Local route test: `pedc` always on the ego's exit arm.
+- B1b must be regenerated (data + do-pairs), then conf_check and the do-pair brake check again.

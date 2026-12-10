@@ -100,7 +100,12 @@ def pedc_item(rng, p, spec, ego_route):
     a_in, a_out = ego_route[0][:-2], ego_route[1][2:]
     sp = (spec or scenario.DEFAULT_SPEC).get("speed", scenario.SPEED)
     t_arr = p["warmup"] + arms[a_in]["length"] / max(sp, 1.0)          # the ego near the stop line
-    arm = a_in if rng.random() < 0.5 else a_out
+    r_arm = rng.random()
+    # B1b (pedwait, 2026-12-10): the cause only crosses the exit arm. With it on the approach arm the ego sometimes
+    # stopped before the approach crossing; the waiting distractor then crossed in front of the stopped ego and
+    # triggered a second R1 brake (do-pairs: 7 of 39 pairs with a brake had one more brake with the distractor).
+    # On the exit arm the ego stops, if at all, beyond the distractor's crossing.
+    arm = a_out if p.get("confound_kind") == "pedwait" or r_arm >= 0.5 else a_in
     L = max(30.0, arms[arm]["length"] - 20.0)
     if rng.random() < 0.5:          # from the incoming edge's sidewalk end (at the junction) over to the other side
         frm, dpos, to, apos = f"{arm}2C", L - rng.uniform(1, 3), f"C2{arm}", rng.uniform(3, 15)
