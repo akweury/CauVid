@@ -2390,6 +2390,11 @@ def main():
     parser.add_argument("--pr_audit_alpha", type=float, default=0.05,
                         help="a member is outside the Rashomon set if it scores below the group's best in >= 1 - "
                              "alpha of the bootstrap samples")
+    parser.add_argument("--pr_audit_reps", type=int, default=10,
+                        help="(2026-12-10) disagreement diagnosis: per competing group, the best rule of each of this many "
+                             "semantic signatures (sets of atom stems) is compared with the group's best")
+    parser.add_argument("--pr_audit_train_support", type=int, default=20,
+                        help="disagreement diagnosis: train rows an exclusive region needs for the train verdict")
     parser.add_argument("--pr_audit_support", type=int, default=3,
                         help="val episodes of 'A and not B' needed to judge it (screening off)")
     parser.add_argument("--pr_r_mode", type=str, default="compress", choices=["compress", "precise"],
@@ -3284,7 +3289,121 @@ def main():
                              for k in g if k in ref_k],
                     "ambiguous_rules": [txt(k) for k, _r in ambiguous[:8]],
                     "out_rules": [txt(k) for k in out_[:5]]})
+            # (2026-12-10, the user) disagreement diagnosis: competing explanations with similar data but different
+            # meaning. Per pair (A, B): the val episodes where only A alarms / only B alarms (event counts), their
+            # precision; the same on the train rows (frames); the stability of the verdict over a video bootstrap.
+            # Cases: 1 indistinguishable (no exclusive alarms), 1b nested (one never alarms alone: the other is not
+            # refuted), 2 one refuted (alone it is imprecise, the other alone is precise), 3 complementary (both
+            # precise alone), 0 neither alone; 4 unstable (train or bootstrap disagree with val). Needs an
+            # intervention: 1 / 1b / 4 unless both sides describe one group (synonyms). R refinement: one rule's stems
+            # contain the other's (it only adds conditions): not competing explanations, no intervention.
+            def stem_(a):
+                n_ = names[a]
+                try:
+                    st_ = atom_parts(n_.lstrip("!"))[0]
+                except Exception:
+                    st_ = n_.lstrip("!").split("@")[0]
+                return ("!" if n_.startswith("!") else "") + st_
+
+            def grp_(st):
+                b_ = st.lstrip("!")
+                return b_.split(":", 1)[0].split(".", 1)[0]
+
+            def is_agent(g_):
+                return g_ in GROUPS or g_ == "tl"
+            ytr_ = np.array([k is not None for k in data["train"]["keys"]], dtype=bool)
+            Xtr_ = data["train"]["X"]
+
+            def side(c, sup_min):        # c: (tp, fp) -> None (no exclusive alarms) / "holds" / "fails"
+                sup = c[0] + c[1]
+                if sup < sup_min:
+                    return None
+                return "holds" if c[0] / sup >= args.pr_min_prec else "fails"
+
+            def verdict(ca, cb, sup_min):
+                sa, sb = side(ca, sup_min), side(cb, sup_min)
+                if sa is None and sb is None:
+                    return "1 indistinguishable"
+                if sa is None or sb is None:
+                    h_ = sb if sa is None else sa
+                    if h_ == "holds":
+                        return "1b nested: " + ("B" if sa is None else "A") + " covers the other"
+                    return "2 refuted: " + ("A" if sa == "fails" else "B")
+                if sa == "holds" and sb == "holds":
+                    return "3 complementary"
+                if sa == "fails" and sb == "fails":
+                    return "0 neither alone"
+                return "2 refuted: " + ("A" if sa == "fails" else "B")
+
+            def pair_diag(ta, tb_, na, nb):
+                ma = [Xv[:, list(ta)].all(1) for Xv, _o, _a in vfr]
+                mb = [Xv[:, list(tb_)].all(1) for Xv, _o, _a in vfr]
+                pv = np.zeros((len(vfr), 3, 4), np.int64)    # per video: A only, B only, both (tp, fp, det, on)
+                for vi, (_X, o_, a_) in enumerate(vfr):
+                    for j_, m_ in enumerate((ma[vi] & ~mb[vi], mb[vi] & ~ma[vi], ma[vi] & mb[vi])):
+                        pv[vi, j_] = event_counts(m_, o_, a_, args.pr_episode_gap, args.pr_event_lead)[:4]
+                tot = pv.sum(0)
+                v_val = verdict(tot[0], tot[1], args.pr_audit_support)
+                bv = [verdict(pv[b_, 0].sum(0), pv[b_, 1].sum(0), args.pr_audit_support) for b_ in boot]
+                agree = float(np.mean([x == v_val for x in bv])) if bv else float("nan")
+                fa_, fb_ = Xtr_[:, list(ta)].all(1), Xtr_[:, list(tb_)].all(1)
+                trc = []
+                for m_ in (fa_ & ~fb_, fb_ & ~fa_):
+                    pos_, neg_ = int((m_ & ytr_).sum()), int((m_ & ~ytr_).sum())
+                    trc.append((pos_, neg_, pos_ / max(pos_ + w * neg_, 1e-9)))
+                tr_side = lambda c: None if c[0] + c[1] < args.pr_audit_train_support else (
+                    "holds" if c[2] >= args.pr_min_prec else "fails")
+                sa_t, sb_t = tr_side(trc[0]), tr_side(trc[1])
+                v_tr = verdict((1, 0) if sa_t == "holds" else (0, 1) if sa_t == "fails" else (0, 0),
+                               (1, 0) if sb_t == "holds" else (0, 1) if sb_t == "fails" else (0, 0), 1)
+                case = v_val
+                if v_val[0] in "23" and (v_tr != v_val or (agree == agree and agree < 1 - args.pr_audit_alpha)):
+                    case = "4 unstable (" + ("train: " + v_tr if v_tr != v_val else f"bootstrap {agree:.2f}") + ")"
+                sa_, sb_ = {stem_(a) for a in ta}, {stem_(a) for a in tb_}
+                da, db = sorted(sa_ - sb_), sorted(sb_ - sa_)
+                ga, gb = {grp_(x) for x in da}, {grp_(x) for x in db}
+                synonyms = len(ga | gb) == 1 and ga == gb
+                refine = not da or not db       # one adds conditions to the other: one explanation, two specificities
+                if refine:
+                    case = "R refinement (" + ("B adds " + ", ".join(db) if not da else "A adds " + ", ".join(da)) \
+                        + "; " + v_val + ")"
+                targets = sorted(g_ for g_ in ga | gb if is_agent(g_))
+                need = case[0] in "14" and not synonyms
+                action = ("same explanation at another specificity: no intervention" if refine else
+                          "synonyms (one group: merge, no intervention)" if synonyms and case[0] in "14" else
+                          ("intervene: do(" + ", ".join(targets) + ")" if targets else
+                           "intervene: no agent differs (needs another kind of intervention)") if need else
+                          "keep both (OR)" if case[0] == "3" else
+                          "eliminate " + case.split(": ")[1] + " without an intervention" if case[0] == "2" else
+                          "nested: keep the wider; not a refutation" if case.startswith("1b") else "no decision")
+                prc_ = lambda c: c[0] / max(c[0] + c[1], 1)
+                return {"A": na, "B": nb, "A_only_stems": da, "B_only_stems": db,
+                        "val": {"A_only": [int(x) for x in tot[0]], "B_only": [int(x) for x in tot[1]],
+                                "both": [int(x) for x in tot[2]], "p_A_only": prc_(tot[0]), "p_B_only": prc_(tot[1])},
+                        "train": {"A_only": list(trc[0]), "B_only": list(trc[1])}, "verdict_val": v_val,
+                        "verdict_train": v_tr, "boot_agree": agree, "case": case, "needs_intervention": need,
+                        "targets": targets, "action": action}
+            dis_rep = []
+            sc_all = score(E_.sum(1))[0] if nk else np.zeros(0)
+            for gi, g in enumerate(groups):
+                best = g[int(np.argmax(sc_all[g]))]
+                by_sig = {}
+                for k in sorted(g, key=lambda k: -sc_all[k]):
+                    by_sig.setdefault(frozenset(stem_(a) for a in rules[kept[k]]), k)
+                reps = [k for k in by_sig.values() if k != best][:args.pr_audit_reps]
+                for k in reps:
+                    d_ = pair_diag(rules[kept[best]], rules[kept[k]], text(rules[kept[best]]), text(rules[kept[k]]))
+                    d_.update(group=gi, kind="group best vs signature", score_B=float(sc_all[k]),
+                              score_A=float(sc_all[best]))
+                    dis_rep.append(d_)
+            rt_ = [r_ for r_ in refs if r_.get("t") is not None]
+            for ra in [r_ for r_ in rt_ if r_["kind"] == "true"][:3]:
+                for rb in [r_ for r_ in rt_ if r_["kind"] != "true"]:
+                    d_ = pair_diag(ra["t"], rb["t"], ra["name"] + ": " + ra["rule"], rb["name"] + ": " + rb["rule"])
+                    d_.update(group=None, kind="reference: true vs " + rb["kind"])
+                    dis_rep.append(d_)
             return {"refs": refs, "pool": {"candidates": len(rules), "kept": len(kept)}, "groups": grp_rep,
+                    "disagree": dis_rep,
                     "funnel": {"groups": len(groups), "rashomon": n_rash, "out": n_out, "screened": n_scr,
                                "ambiguous": n_amb}, "folds": args.pr_audit_folds, "boot": args.pr_audit_boot,
                     "time_s": time.time() - t_a}
@@ -3292,7 +3411,9 @@ def main():
         f_ = audit_rep["funnel"]
         print(f"[Prim] audit: {audit_rep['pool']['candidates']} candidates, {audit_rep['pool']['kept']} kept, "
               f"{f_['groups']} competing groups; Rashomon {f_['rashomon']} (out {f_['out']}), screened off "
-              f"{f_['screened']}, ambiguous {f_['ambiguous']}; {audit_rep['time_s']:.0f} s", flush=True)
+              f"{f_['screened']}, ambiguous {f_['ambiguous']}; disagreement pairs {len(audit_rep['disagree'])}, "
+              f"intervention requests {sum(d_['needs_intervention'] for d_ in audit_rep['disagree'])}; "
+              f"{audit_rep['time_s']:.0f} s", flush=True)
     # test
     tb = bits["test"]
     Rk = R[kept]
@@ -5042,6 +5163,32 @@ def main():
             md.append(f"| {gr['group']} | {gr['size']} | `{gr['best']}` ({b_[0]:.2f} = {b_[1]:.2f} x {b_[2]:.2f}) | "
                       f"{gr['rashomon']} | {gr['out']} | {gr['screened']} | {gr['ambiguous']} | "
                       + ("; ".join(f"{x['name']} ({x['kind']}): {x['where']}" for x in gr["refs"]) or "-") + " |")
+        if audit_rep.get("disagree"):    # (2026-12-10) the disagreement diagnosis
+            md += ["", "### Disagreement diagnosis: competing explanations, where they alarm alone (diagnosis only)", "",
+                   f"Per pair A / B: val episodes where only A alarms / only B alarms (true / false episodes, event "
+                   f"precision), and both; train rows (positive / negative, weighted precision). An exclusive region "
+                   f"'holds' at precision >= {args.pr_min_prec} with >= {args.pr_audit_support} episodes (train: >= "
+                   f"{args.pr_audit_train_support} rows). Cases: 1 indistinguishable, 1b nested (one never alarms alone: "
+                   f"not refuted), 2 one refuted, 3 complementary, 0 neither alone, 4 unstable (train or the val-video "
+                   f"bootstrap, {audit_rep['boot']} samples, disagree). Interventions only for 1 / 1b / 4, on the "
+                   f"agents in which A and B differ; one group on both sides = synonyms; R = refinement (one only adds "
+                   f"conditions to the other: not competing).", "",
+                   "| pair | A | B | A only / B only (stems) | val A only: tp/fp (P) | val B only: tp/fp (P) | val both "
+                   "tp/fp | train A only / B only P (rows) | boot | case | action |",
+                   "|---|---|---|---|---|---|---|---|---|---|---|"]
+            for d_ in audit_rep["disagree"][:40]:
+                v_, t_ = d_["val"], d_["train"]
+                md.append(f"| {d_['kind']}" + (f" (g{d_['group']})" if d_["group"] is not None else "") + " | "
+                          f"`{d_['A']}` | `{d_['B']}` | {', '.join(d_['A_only_stems']) or '-'} / "
+                          f"{', '.join(d_['B_only_stems']) or '-'} | {v_['A_only'][0]}/{v_['A_only'][1]} "
+                          f"({v_['p_A_only']:.2f}) | {v_['B_only'][0]}/{v_['B_only'][1]} ({v_['p_B_only']:.2f}) | "
+                          f"{v_['both'][0]}/{v_['both'][1]} | {t_['A_only'][2]:.2f} ({t_['A_only'][0]}+{t_['A_only'][1]})"
+                          f" / {t_['B_only'][2]:.2f} ({t_['B_only'][0]}+{t_['B_only'][1]}) | {d_['boot_agree']:.2f} | "
+                          f"{d_['case']} | {d_['action']} |")
+            nreq = [d_ for d_ in audit_rep["disagree"] if d_["needs_intervention"]]
+            md += ["", f"Intervention requests: {len(nreq)} of {len(audit_rep['disagree'])} pairs; targets: "
+                   + (", ".join(f"{t} ({sum(t in d_['targets'] for d_ in nreq)})"
+                                for t in sorted({t for d_ in nreq for t in d_['targets']})) or "-")]
         amb_ = [(gr["group"], r) for gr in audit_rep["groups"] for r in gr["ambiguous_rules"]]
         if amb_:
             md += ["", "Indistinguishable from the anchors (first ones per group):", ""] + [

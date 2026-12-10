@@ -630,3 +630,46 @@ precise). The lead-scene variant is `domSs` in `main_budgets.sh` (strict + 10 se
 - Search time does not change (96-103 s, as strict alone); the pool grows a little (555 -> 584 kept at eps 0.1).
 - Pending: end-to-end (`seed90`), and the lead scene (`domSs`, on the machine with the full `sumo_lead_l0` split:
   felis has no `step_dataset_output/atoms/split.json` for it, so test had 0 videos).
+
+## 19. Disagreement diagnosis: when to spend an intervention (code 2026-12-10, diagnosis only)
+
+Discussion with the user: competing explanations may cover similar amounts of data but mean different things. They
+may be two valid routes (殊途同归) or a true rule and a shortcut that the data cannot tell apart (真假难分). Spend an
+intervention only where the val data are inconclusive or inconsistent.
+
+Implementation: part of `--pr_audit`, which reports it in the section "Disagreement diagnosis".
+
+**Pairs.**
+- Per competing group: the group's best rule vs the best rule of each other semantic signature (a set of atom
+  stems), up to `--pr_audit_reps` 10.
+- Every true reference vs every other reference of `--pr_audit_ref`. These are computed even when they are not
+  candidates.
+
+**Measurements per pair A / B.**
+- Val episodes where only A alarms, where only B alarms, and where both alarm (event counts, precision).
+- The same on the train rows (frames, weighted precision).
+- A video bootstrap of the verdict.
+
+**Cases.** An exclusive region "holds" at precision >= `--pr_min_prec` with >= `--pr_audit_support` episodes:
+
+| case | condition | action |
+|---|---|---|
+| 1 indistinguishable | neither alarms alone | intervene |
+| 1b nested | one never alarms alone; the other holds alone: the narrower one is not refuted | intervene |
+| 2 refuted | one alone is imprecise, the other alone is precise | eliminate without intervention |
+| 3 complementary | both precise alone | keep both (OR) |
+| 0 neither alone | both imprecise alone | no decision |
+| 4 unstable | val says 2 / 3, but train or the bootstrap (< 1 - alpha agreement) disagree | intervene |
+| R refinement | one rule's stems contain the other's (it only adds conditions) | not competing, no intervention |
+| synonyms | A and B differ only in one and the same group | merge, no intervention |
+
+The intervention targets are the agent groups among the stems in which A and B differ (do(ped), ...).
+
+**Expected (to check on the server).**
+- rho 0.9: true vs pedestrian is case 2 (pedestrian refuted: it alarms alone without stops), so no intervention.
+- rho 1, eps 0: case 1 -> do(ped).
+- rho 1, eps 0.3: the pedestrian alone covers the hidden-stop brakes, so 1b or 4. If it comes out as a stable 2
+  against the true rule instead, that is the blind spot (horse version B).
+
+Smoke test (toy): 18 pairs, 5 intervention requests. Refinement pairs (`veh.any:Brake` vs `veh.any:Brake & ped...`)
+are labelled R. Known rough edge: selector variants (`veh.any:` vs `veh.centre:`) count as different stems.
