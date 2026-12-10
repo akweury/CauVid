@@ -290,3 +290,12 @@ Fix (code), only for `confound_kind` pedped / pedwait:
 
 The source datasets (B1, generated with a stochastic ego) stay; only the arms of a do-pair must agree with each
 other. Regenerate `sumo_confp_100_do` and re-check (target: about 0 brake-count changes, as conf2).
+
+Regenerated `sumo_confp_100_do` (deterministic ego, keyed R1):
+- brake count changed **0 of 40** pairs with a brake (before: 13 of 44);
+- ego deviation median 0, p90 0;
+- 19 pairs still deviate (max 110 m), all of them cause videos: pedestrian-pedestrian interaction near the
+  crossing. They do not change the brake count.
+
+The do-pairs are usable. For comparison, conf2's arms deviate in 199 of 200 pairs (median 14.6 m) without any
+brake change.
