@@ -506,3 +506,21 @@ Independent test, same pattern: stem k >= 2 and group = 0.944 / 0.908 / 0.13 (GB
 - **Default for the paper: stem scope, k = 2 pairs with brakes.** Group only as an ablation, with the same-class
   caveat. Still open: rho 0.9 (the true rule is not in the pool, section 18). Interventions after the search
   cannot fix that.
+
+### Trace, rho 0.9, eps 0.1, strict dominance (`sumo_conf2_90/sync/20261210-003805_trace_lead`): crowding confirmed
+
+| rule | train P (on) | search | undominated children / P1's rank among them |
+|---|---|---|---|
+| P1 `must_yield & near [0-5)` | 0.96 (931) | parent "near [0-5)" in beam; child rank 1204 / 2216 | **675**, rank 411 -> not among the 150 |
+| P2 same, [0-20) | 0.94 (931) | child rank 1441 / 2353 | **1081**, rank 618 |
+| P5 shortcut `near & ped.any:hw<6.3` | 0.96 (711) | child rank 1002 / 2353 | 1081, rank 449 (not chosen either) |
+
+At rho 1 (eps 0.1): 40 undominated children, P1 rank 16, chosen (`notes_search_pruning.md`). The mechanism of
+section 18 holds. At rho 0.9 the pedestrian children have a few false positives, scattered over different
+negatives, so strict dominance (FP(g) ⊆ FP(r)) removes far fewer: 675 instead of 40 survive. `must_yield` alone is
+no beam root (rank 1986 / 2387, lb 0.11), so "near" is the only path to the true rule.
+
+Candidate fixes (observational; to compare with traces):
+1. Relaxed dominance (`--pr_child_dominate 0.95`, onsets + bound): at rho 1 it left 9 children.
+2. Strict dominance + at most 1 child per atom family (`--pr_child_family 1`): fewer cut / window copies.
+3. Strict dominance + `--pr_children 700` (> 675): a test of whether the budget alone is the problem (slow).
