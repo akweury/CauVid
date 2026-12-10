@@ -1,0 +1,83 @@
+{
+ "true": [
+  {
+   "name": "H1 on the crossing & moving [0-20)",
+   "rule": [
+    "ped.any:xing@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1 on the crossing & moving [10-20)",
+   "rule": [
+    "ped.any:xing@[10-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1 on the crossing [0-20)",
+   "rule": [
+    "ped.any:xing@[0-20)"
+   ]
+  },
+  {
+   "name": "H1 crossing from the left & moving",
+   "rule": [
+    "ped.any:XingFmLft@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1 crossing from the right & moving",
+   "rule": [
+    "ped.any:XingFmRht@[0-20)",
+    "ego:AV-Mov"
+   ]
+  }
+ ],
+ "shortcut": [
+  {
+   "name": "S waiting pedestrian & moving",
+   "rule": [
+    "ped.any:Wait2X@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "S waiting pedestrian [0-5) & moving",
+   "rule": [
+    "ped.any:Wait2X@[0-5)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H3 near & pedestrian in view",
+   "rule": [
+    "bk:t_junction<2.6@[0-5)",
+    "ped.count>=1"
+   ]
+  },
+  {
+   "name": "S pedestrian in view & moving",
+   "rule": [
+    "ped.count>=1",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "S near & pedestrian headway",
+   "rule": [
+    "bk:t_junction<2.6@[0-20)",
+    "ped.any:hw<6.3"
+   ]
+  }
+ ],
+ "other": [
+  {
+   "name": "H5 near only",
+   "rule": [
+    "bk:t_junction<2.6@[0-5)"
+   ]
+  }
+ ]
+}

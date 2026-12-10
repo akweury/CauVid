@@ -913,9 +913,10 @@ def main():
     parser.add_argument("--leads", type=str, default=None,
                         help="scripted scene (2026-12-07): vehicles ahead of the ego on its first edge, \"n\" or \"lo-hi\" "
                              "(ids lead, lead2, ...; no other traffic, no pedestrians)")
-    parser.add_argument("--confound_kind", type=str, default="stop", choices=["stop", "pedped"],
+    parser.add_argument("--confound_kind", type=str, default="stop", choices=["stop", "pedped", "pedwait"],
                         help="(2026-12-10) stop: the cause is the junction control (pair 1); pedped: B1, the cause is a "
-                             "crossing pedestrian pedc, the distractor a sidewalk pedestrian pedd (same class)")
+                             "crossing pedestrian pedc, the distractor a sidewalk pedestrian pedd (same class); pedwait: B1b, the "
+                             "distractor waits at the crossing (Wait2X) in the same window as the cause's crossing")
     parser.add_argument("--confound", type=float, default=None,
                         help="controlled confounding, pair 1 (2026-12-08): rho = P(distractor | cause) in the train "
                              "videos (cause: the ego must stop - all-way stop or the side road of a priority junction, "

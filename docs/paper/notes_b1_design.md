@@ -186,3 +186,21 @@ On the flipped test the waiting-only videos give false alarms.
 2. `Wait2X` must be in view in the 2 s before the brakes of cause+distractor videos (the timing confounding). Check:
    conf_check's distractor-box share, plus a new column: distractor `Wait2X` in [o-2 s, o-0.5 s].
 3. The cause's brakes are as in B1 (about 45% of the cause videos, the cause box before 0.97 of the brakes).
+
+## 10. B1b implementation (2026-12-10)
+
+- `traffic.py`: `confound_kind "pedwait"`.
+  - The scene, cause and ego are as in B1 (priority junctions, the ego on the main road, `pedc_item`).
+  - The distractor is `waiter_item(pid="pedd")`: on the sidewalk of the ego's approach edge, 5-10 m before the
+    corner, walking to the other side over the approach arm's crossing. It reaches the corner `pedwait_t` = 1-4 s
+    before the ego reaches the stop line. It is a normal (yielding) person type.
+  - It is drawn either way, so the do arms share the draws. Local route smoke test is OK.
+- `run.py`: `--confound_kind pedwait`.
+- Configs: `exp_config/sumo_confpw_{100,90}[_flip].json`, `configs/hyp/trace_confpw.json` (+ the shortcut H6 "a
+  waiting pedestrian & moving", H7 "cause OR waiting"), `configs/hyp/audit_confpw.json`.
+- `conf_check.py`: a new column, "distractor Wait2X in [o-2 s, o-0.5 s]" (the timing confounding).
+
+Small-run acceptance criteria (scene only, not the method):
+1. distractor-only videos (train False/True at rho 0.9, flip False/True): 0 brakes;
+2. cause + distractor videos: distractor Wait2X before most brakes (target >= 0.6);
+3. cause brakes as in B1 (about 45% of the cause videos, cause box >= 0.9).

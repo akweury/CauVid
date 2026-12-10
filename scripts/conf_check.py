@@ -24,6 +24,8 @@ def main():
     cid = sys.argv[4] if len(sys.argv) > 4 else None           # B1: the cause's id (a crossing pedestrian)
     labels = json.loads((ds / "gt" / "label.json").read_text())
     brake = labels["av_action_labels"].index("AV-Brake")
+    acts = labels.get("action_labels") or []
+    wait = acts.index("Wait2X") if "Wait2X" in acts else None     # B1b: the distractor waiting at the crossing
     st = defaultdict(lambda: defaultdict(float))
     n = 0
     for f in sorted((ds / "meta" / "results").glob("sumo_*.json")):
@@ -43,6 +45,8 @@ def main():
                for k in range(T)]
         cbox = [cid is not None and any(a.get("tube_uid", "").endswith(f"-{cid}")
                                         for a in frames[str(k + 1)]["annos"].values()) for k in range(T)]
+        dwait = [wait is not None and any(a.get("tube_uid", "").endswith(f"-{did}") and wait in (a.get("action_ids") or [])
+                                          for a in frames[str(k + 1)]["annos"].values()) for k in range(T)]
         av = [brake in frames[str(k + 1)].get("av_action_ids", []) for k in range(T)]
         onsets = [k for k in range(T) if av[k] and (k == 0 or not av[k - 1])]
         with gzip.open(ds / "meta" / "world" / f"{r['vid']}.json.gz", "rt") as fh:
@@ -61,6 +65,7 @@ def main():
             seen = any(box[max(0, o - 20):max(0, o - 5)])
             s["onsets_ped_seen"] += seen
             s["onsets_cause_seen"] += any(cbox[max(0, o - 20):max(0, o - 5)])
+            s["onsets_dist_wait"] += any(dwait[max(0, o - 20):max(0, o - 5)])
             if c["distractor"] and not seen and o < len(wf):
                 fr = wf[o]
                 p, e = (fr.get("ped") or {}).get(did), (fr.get("veh") or {}).get("ego")
@@ -75,7 +80,7 @@ def main():
                     s["unseen_no_ped_in_sim"] += 1
     print(f"{ds.name}: {n - (n > cap)} videos checked")
     print("role  cause distr | videos  ped in sim (videos)  ped box (videos) | frames: in sim / box | brakes  ped box "
-          "in [o-2s, o-0.5s] | unseen: mean dist, ahead share, not in sim" + (" | cause box before brakes" if cid else ""))
+          "in [o-2s, o-0.5s] | unseen: mean dist, ahead share, not in sim" + (" | cause box before brakes" if cid else "") + (" | distractor Wait2X in [o-2s, o-0.5s]" if wait is not None else ""))
     for key in sorted(st):
         s = st[key]
         v = max(s["videos"], 1)
@@ -85,7 +90,8 @@ def main():
               f"{s['ped_box'] / max(s['frames'], 1):.2f}          | {int(s['onsets']):5d}  "
               f"{s['onsets_ped_seen'] / max(s['onsets'], 1):.2f}                  | "
               f"{s['unseen_dist'] / un:5.1f} m, {s['unseen_ahead'] / un:.2f}, {int(s['unseen_no_ped_in_sim'])}"
-              + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else ""))
+              + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else "")
+              + (f" | {s['onsets_dist_wait'] / max(s['onsets'], 1):.2f}" if wait is not None else ""))
 
 
 if __name__ == "__main__":
