@@ -1011,3 +1011,21 @@ Flipped @0.25, P / R / FA/min:
   - Override with e.g. `PAR=6 WORKERS=32`.
 - Not done (decided): caching the per-frame atom matrices within a run. There are 14 full-frame passes, val read
   about 7 times. That is a larger saving, but riskier: different stages use different worker initargs.
+
+#### 20e results (`..._conf_noise_hps`, 20261210-163444, recall x precision) and the switch to F0.5
+
+Flipped @0.25, P / R / FA/min:
+
+| rho / eps | hp chosen (R x P) | hps | req3 (hp 0.9 fixed) | val per hp: recall / precision (FA/min) |
+|---|---|---|---|---|
+| 1 / 0.1 | 0.8 | 0.939 / 0.917 / 0.16 | 0.951 / 0.917 / 0.13 | 0.9: 0.910 / 0.947 (0.12); 0.8: 0.927 / 0.932 (0.16); 0.75: 0.960 / 0.842 (0.44) |
+| 1 / 0.3 | **0.75** | 0.780 / 0.696 / **0.53** | 0.923 / 0.643 / 0.14 | 0.9: 0.672 / 0.902 (0.18); 0.85: 0.774 / 0.873 (0.27); 0.75: 0.898 / 0.795 (0.56) |
+| 0.9 / 0.3 | 0.75 | 0.858 / **0.577** / 0.26 | 0.778 / 0.083 / 0.06 | 0.9: 0.096 / 1.000; 0.85: 0.740 / 0.879 (0.25); 0.75: 0.780 / 0.841 (0.36) |
+| eps 0 (both rho), 0.9 / 0.1 | 0.9 | unchanged | | all hp give the same R |
+
+- The rho 0.9, eps 0.3 recall is fixed (0.08 -> 0.58).
+- But recall x precision trades precision away too easily. At rho 1, eps 0.3 it took hp 0.75, which adds
+  `dist_junction>=28 & near` (near-only-like), and test FA/min went 0.14 -> 0.53.
+- **Switched to F-beta, beta 0.5 (`--pr_hp_beta`; precision counts twice), code 2026-12-10.** Recomputed from the val
+  numbers above, it chooses 0.9 (rho 1, eps 0.1), **0.85** (rho 1, eps 0.3: R x P chose 0.75), 0.9 (rho 0.9, eps
+  0.1), **0.85** (rho 0.9, eps 0.3: R = the true rule alone, val 0.740 / 0.879). Rerun `_hps2`.

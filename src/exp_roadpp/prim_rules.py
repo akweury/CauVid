@@ -2466,7 +2466,9 @@ def main():
     parser.add_argument("--pr_hp_videos", type=int, default=3, help="videos a precise rule detects an onset in")
     parser.add_argument("--pr_hp_select", type=str, default="",
                         help="(2026-12-10) e.g. 0.9,0.85,0.8,0.75: build the precise R per hp and keep the one with the "
-                             "highest val recall x event precision (ties: the higher hp); empty: the fixed --pr_hp_prec")
+                             "highest val F-beta of event recall / precision (--pr_hp_beta; ties: the higher hp); empty: "
+                             "the fixed --pr_hp_prec")
+    parser.add_argument("--pr_hp_beta", type=float, default=0.5, help="F-beta of --pr_hp_select (0.5: precision first)")
     parser.add_argument("--pr_hp_max", type=int, default=12, help="rules of the precision-first R at most")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
@@ -4185,11 +4187,15 @@ def main():
                 return _build(args.pr_hp_prec)
             # (2026-12-10, A2) hp chosen on val: at eps 0.3 the true rule's val event precision is 0.89 < 0.9, and the
             # fixed hp left only narrow variants (rho 0.9: test recall 0.08). Per hp of the grid the precise R is
-            # built; the one with the highest val recall x event precision wins (ties: the higher hp).
+            # built; the one with the highest val F-beta of event recall and precision wins (--pr_hp_beta; ties: the
+            # higher hp).
             tried_hp = []
             for hp_ in sorted({float(x) for x in args.pr_hp_select.split(",") if x.strip()}, reverse=True):
                 oR_, rep_ = _build(hp_)
-                sc_ = rep_["R_val"][0] * rep_["R_val"][1] if oR_ else -1.0
+                rc_, pc_ = rep_["R_val"][0], rep_["R_val"][1]
+                b2_ = args.pr_hp_beta ** 2          # (2026-12-10) F-beta, beta 0.5: precision counts twice (recall x
+                # precision chose hp 0.75 at rho 1, eps 0.3: +0.2 val recall for -0.1 precision, test FA/min 0.14 -> 0.53)
+                sc_ = (1 + b2_) * pc_ * rc_ / max(b2_ * pc_ + rc_, 1e-9) if oR_ else -1.0
                 tried_hp.append((sc_, hp_, oR_, rep_))
             best_ = max(tried_hp, key=lambda x: (x[0], x[1]))
             best_[3]["hp_select"] = [{"hp": h_, "val_recall": r_["R_val"][0], "val_precision": r_["R_val"][1],
@@ -4197,7 +4203,7 @@ def main():
                                      for sc_, h_, _o, r_ in tried_hp]
             best_[3]["hp_chosen"] = best_[1]
             print(f"[Prim] precision-first R, hp chosen on val (--pr_hp_select {args.pr_hp_select}): {best_[1]} ("
-                  + "; ".join(f"{h_}: recall x precision {sc_:.3f}" for sc_, h_, _o, _r in tried_hp) + ")", flush=True)
+                  + "; ".join(f"{h_}: F{args.pr_hp_beta:g} {sc_:.3f}" for sc_, h_, _o, _r in tried_hp) + ")", flush=True)
             return best_[2], best_[3]
 
         hp_rep = None
@@ -5014,7 +5020,7 @@ def main():
                    f"{hq_['R_val'][2]:.2f}."
                    + (" hp chosen on val (--pr_hp_select): " + "; ".join(
                        f"{x['hp']:g}: R {x['R']}, val recall {x['val_recall']:.3f} x precision {x['val_precision']:.3f} "
-                       f"(FA/min {x['val_fa_min']:.2f})" for x in hq_["hp_select"]) + f" -> {hq_['hp_chosen']:g}."
+                       f"(FA/min {x['val_fa_min']:.2f}, F {x['score']:.3f})" for x in hq_["hp_select"]) + f" -> {hq_['hp_chosen']:g}."
                       if hq_.get("hp_select") else ""), "",
                    "| chosen rule (in order) | val event precision | val onsets | videos |", "|---|---|---|---|"] + [
                 f"| {r_['rule']} | {r_['val_precision']:.2f} | {r_['val_onsets']} | {r_['videos']} |"
