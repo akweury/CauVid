@@ -616,3 +616,17 @@ Per beam parent, after strict dominance:
 The log line per depth reports the seeds and how many of them would not have made the top by the bound. Off by
 default (0). Smoke test (toy, 5 children): depth 2 reserved 23 seeds, 11 of them new; depth 3: 0 (parents already
 precise). The lead-scene variant is `domSs` in `main_budgets.sh` (strict + 10 seeds). Results pending.
+
+#### Trace results (rho 0.9, strict + `--pr_child_seeds 10`; `sumo_conf2_90/sync/20261210-112518_trace_lead` eps 0.1, `-112907_trace_lead` eps 0.3)
+
+| eps | P1 rank among undominated | P1 seed? / candidate / kept | P5 shortcut | candidates / kept | search s |
+|---|---|---|---|---|---|
+| 0.1 | 411 / 675 | **seed / yes / yes** | seed, pruned as near copy of `must_yield & near & ped.any:hw` | 8321 / 584 | 96 |
+| 0.3 | **633 / 675** (near the bottom) | **seed / yes / yes** (P2 kept too) | seed, kept | 9922 / 714 | 103 |
+
+- The true rule is a cluster seed at both noise levels. This holds even at eps 0.3, where 632 children rank above it
+  by the bound. The shortcut "near & pedestrian headway" is the other seed: both competing explanations reach the
+  pool, as intended. At eps 0.3 both are kept for the audit / interventions.
+- Search time does not change (96-103 s, as strict alone); the pool grows a little (555 -> 584 kept at eps 0.1).
+- Pending: end-to-end (`seed90`), and the lead scene (`domSs`, on the machine with the full `sumo_lead_l0` split:
+  felis has no `step_dataset_output/atoms/split.json` for it, so test had 0 videos).
