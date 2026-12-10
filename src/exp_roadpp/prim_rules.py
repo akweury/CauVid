@@ -1290,7 +1290,7 @@ class Bits:
     """One split: positives (K + 1, P) bool, columns grouped by onset; negatives (K + 1, N8) packed; atom K = true."""
 
     def __init__(self, X, onset_key, w):
-        y = np.array([k is not None for k in onset_key])
+        y = np.array([k is not None for k in onset_key], dtype=bool)
         keys = [k for k in onset_key if k is not None]
         order = sorted(range(len(keys)), key=lambda i: keys[i])
         pos = X[y][np.asarray(order, dtype=np.int64)]
@@ -2757,6 +2757,10 @@ def main():
             print(f"[Prim] {s}: {sum(len(ps) for _e, ps in srcs)} videos, {len(X)} rows "
                   f"({sum(k is not None for k in keys)} positive), {n_on} onsets; {time.time() - t0:.0f} s")
     w = NEG_STRIDE / args.pr_neg_keep
+    for s_, d_ in data.items():     # (2026-12-10) a split without positive rows: say why instead of an IndexError
+        if not any(k is not None for k in d_["keys"]):
+            raise SystemExit(f"[Prim] {s_}: no positive rows ({len(d_['X'])} rows, {d_['onsets_all']} onsets of "
+                             f"{args.pr_head}); check the split's videos (paths) and the head")
     bits = {s: Bits(d["X"], d["keys"], w) for s, d in data.items()}
     t_ex = time.time() - t0
     trace_t, tr_rows = None, None
