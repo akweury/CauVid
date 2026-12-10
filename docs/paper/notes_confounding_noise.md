@@ -993,3 +993,21 @@ Flipped @0.25, P / R / FA/min:
 - Smoke test (toy): all hp give the same R; the tie goes to 0.95.
 - Expected: eps 0.1 -> hp 0.9 (unchanged); eps 0.3 -> hp 0.85, R = the true rule, rho 0.9 recall ~0.66 instead of
   0.08 (H1's flipped ceiling 0.89 / 0.70 / 0.22).
+
+### Speed (2026-12-10)
+
+- Stage times of one conf2 run (rho 0.9, eps 0.1): extraction 11 s, **search 96 s**, compression / invention
+  109 s, timing corrector 42 s, audit 9 s; total about 270 s.
+- **Search cache (`--pr_search_cache True`, default).**
+  - The candidates are stored under `<output root>/_search_cache/<sha1>.pkl`. The key is the train bits (positive
+    and negative rows), the atom names, the atom families and the search flags.
+  - Sweeps that change only downstream flags (interventions, audit, hp, compression targets) skip the search. An
+    exp and its `_flip` variant share the train split, so they share the cache too.
+  - Not used with `--pr_trace`. The toy test gives identical kept rules from the cache.
+- **Scripts.** `conf_noise.sh` and `main_budgets.sh` now run a rolling pool (`PAR` jobs at a time, default 8) instead
+  of batches of 4.
+  - conf_noise: `WORKERS` 24 (8 x 24 = 192 of felis' 256 threads).
+  - main_budgets: `WORKERS` 16 (was 8).
+  - Override with e.g. `PAR=6 WORKERS=32`.
+- Not done (decided): caching the per-frame atom matrices within a run. There are 14 full-frame passes, val read
+  about 7 times. That is a larger saving, but riskier: different stages use different worker initargs.

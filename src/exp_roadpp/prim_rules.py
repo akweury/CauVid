@@ -2460,6 +2460,9 @@ def main():
                              "that precision, <= --pr_hp_max rules, then a merge of rules that differ only in cuts / "
                              "windows when the merged rule stays at that precision; the completion uses the same bar)")
     parser.add_argument("--pr_hp_prec", type=float, default=0.9)
+    parser.add_argument("--pr_search_cache", type=str, default="True",
+                        help="(2026-12-10) reuse the search's candidates (<output root>/_search_cache/<hash>.pkl) when the "
+                             "train bits, atom names and search flags are unchanged")
     parser.add_argument("--pr_hp_videos", type=int, default=3, help="videos a precise rule detects an onset in")
     parser.add_argument("--pr_hp_select", type=str, default="",
                         help="(2026-12-10) e.g. 0.9,0.85,0.8,0.75: build the precise R per hp and keep the one with the "
@@ -2845,7 +2848,34 @@ def main():
                                            len(fk_)) for n in names[:bits["train"].K]], dtype=np.int64)
         print(f"[Prim] children: at most {args.pr_child_family} of one atom family ({len(fk_)} families) among the "
               f"{args.pr_children} per parent", flush=True)
-    rules = search(bits["train"], args, trace=trace_t, fam=fam_ids)
+    # (2026-12-10) search cache: the candidates depend only on the train bits, the atom names and the search flags.
+    # Sweeps that change only downstream flags (interventions, audit, hp, compression) reuse them (~1/3 of a run).
+    # Keyed by a hash of the data itself, so any change of rows / atoms / noise gives a new key. Not with --pr_trace
+    # (the trace records the search as it runs).
+    s_cache = None
+    if args.pr_search_cache == "True" and not trace_t:
+        import hashlib
+        tb_ = bits["train"]
+        h_ = hashlib.sha1()
+        h_.update(np.packbits(tb_.P, axis=1).tobytes())
+        h_.update(np.ascontiguousarray(tb_.Nb).tobytes())
+        h_.update(repr((tb_.P.shape, tb_.Nb.shape, float(tb_.w), names)).encode())
+        h_.update(repr({k: v for k, v in sorted(vars(args).items())
+                        if k in ("pr_beam", "pr_children", "pr_max_len", "pr_min_onsets", "pr_child_dominate",
+                                 "pr_child_dom_mode", "pr_child_seeds", "pr_child_seed_t", "pr_child_seed_gain",
+                                 "pr_child_family", "pr_child_cover", "pr_child_floor")}).encode())
+        h_.update(repr(None if fam_ids is None else fam_ids.tolist()).encode())
+        s_dir = Path(args.output_dir).parent / "_search_cache"     # shared: the key is the data (an exp and its
+        # _flip variant have the same train split, so they share the search)
+        s_dir.mkdir(parents=True, exist_ok=True)
+        s_cache = s_dir / f"{h_.hexdigest()}.pkl"
+    rules = _cache_get(s_cache) if s_cache is not None else None
+    if rules is not None:
+        print(f"[Prim] search: {len(rules)} candidates from the cache {s_cache.name} (--pr_search_cache)", flush=True)
+    else:
+        rules = search(bits["train"], args, trace=trace_t, fam=fam_ids)
+        if s_cache is not None:
+            _cache_put(s_cache, rules)
     exc_rep = None
     if args.pr_exceptions == "True":
         t_x = time.time()

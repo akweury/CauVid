@@ -19,10 +19,12 @@
 # on sumo_lead_l0 (ego + one vehicle) and sumo_ego_l0 (ego alone), AV-Brake, min lead 0 and 0.5 s.
 #   screen -dmS budgets bash -c "bash scripts/main_budgets.sh; exec bash"
 #   EXPS="sumo_lead_l0" VARIANTS="c150" bash scripts/main_budgets.sh        (a subset)
-# 4 jobs at a time (8 workers each). Summary: sumo_lead_l0/sync/<time>_main_budgets/summary.md
+# PAR jobs at a time (WORKERS each; default 8 x 16). Summary: sumo_lead_l0/sync/<time>_main_budgets/summary.md
 OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
 EXPS=${EXPS:-"sumo_lead_l0 sumo_ego_l0"}
 VARIANTS=${VARIANTS:-"c40 c150"}
+WORKERS=${WORKERS:-16}           # --pr_workers per job (was 8)
+PAR=${PAR:-8}                    # jobs at a time (was batches of 4)
 mkdir -p logs
 log() { echo "[mb] $* ($(date '+%F %T'))"; }
 flags() {      # flags <variant> <min lead frames>
@@ -45,7 +47,7 @@ flags() {      # flags <variant> <min lead frames>
   esac
 }
 prim() {        # prim <tag> <exp> [args]
-  ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $2 --machine dgx-jing --pr_workers 8 --pr_head AV-Brake \
+  ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $2 --machine dgx-jing --pr_workers $WORKERS --pr_head AV-Brake \
       --pr_timing True --pr_scorecard False "${@:3}" > "logs/mb_$1.log" 2>&1 || log "$1 FAILED (logs/mb_$1.log)"
   log "$1 done"
 }
@@ -56,7 +58,7 @@ n=0
 for j in "${JOBS[@]}"; do
   IFS=: read -r E v ML <<< "$j"
   prim "${E}_${v}_ml$ML" $E $(flags $v $ML) --pr_min_lead $ML & sleep 3
-  n=$((n + 1)); [ $((n % 4)) -eq 0 ] && wait
+  while [ "$(jobs -rp | wc -l)" -ge "$PAR" ]; do wait -n; done   # a rolling pool (2026-12-10)
 done
 wait
 OUT=$OUT_ROOT/sumo_lead_l0/sync/$(date '+%Y%m%d-%H%M%S')_main_budgets
