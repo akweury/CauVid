@@ -51,6 +51,7 @@ DEFAULTS = {
     "confound_role": None,      # per video (params): train / ind / flip
     "confound_do": None,        # per video (params): True / False forces the distractor (an intervention), None: drawn
     "confound_kind": "stop",    # stop: pair 1 (must stop vs a sidewalk pedestrian); pedped: B1 (2026-12-10)
+    "pedped_t": (-6.0, -3.0),   # B1: s before the ego reaches the stop line that pedc steps onto the crossing
 }
 # controlled confounding, pair 1: the cause C = the ego must stop at the junction (all-way stop, or the side road of a
 # priority junction; the ego drives straight, no other traffic); the distractor D = one pedestrian walking along a
@@ -81,6 +82,27 @@ def distractor_item(rng, p, spec, ego_route, pid="ped"):
     stages = "".join(f'<walk from="{edge}" to="{edge}" arrivalPos="{second if k % 2 == 0 else first:.1f}"/>'
                      for k in range(8))                     # ~8 x 7 s back and forth
     return t0, f'<person id="{pid}" depart="{t0:.1f}" departPos="{first:.1f}">{stages}</person>'
+
+
+def pedc_item(rng, p, spec, ego_route):
+    """B1's cause (2026-12-10): pedestrian "pedc" crossing the ego's approach or exit arm, already on the crossing
+    3-6 s before the ego reaches the stop line, so that the ego sees it start to cross (the injected R1). The first
+    B1 run used ped_item(kind="cross"): on the main road the crossing has no priority, the pedestrian waited for the
+    ego to pass, and R1 fired in 1 of 155 cause videos. So: a person type that does not yield to vehicles
+    (ped_bold, jmIgnoreFoeProb 1), starting 1-3 m before the crossing. (depart time, xml)."""
+    arms = (spec or scenario.DEFAULT_SPEC)["arms"]
+    a_in, a_out = ego_route[0][:-2], ego_route[1][2:]
+    sp = (spec or scenario.DEFAULT_SPEC).get("speed", scenario.SPEED)
+    t_arr = p["warmup"] + arms[a_in]["length"] / max(sp, 1.0)          # the ego near the stop line
+    arm = a_in if rng.random() < 0.5 else a_out
+    L = max(30.0, arms[arm]["length"] - 20.0)
+    if rng.random() < 0.5:          # from the incoming edge's sidewalk end (at the junction) over to the other side
+        frm, dpos, to, apos = f"{arm}2C", L - rng.uniform(1, 3), f"C2{arm}", rng.uniform(3, 15)
+    else:
+        frm, dpos, to, apos = f"C2{arm}", rng.uniform(1, 3), f"{arm}2C", L - rng.uniform(3, 15)
+    t0 = t_arr + rng.uniform(*p["pedped_t"]) - 1.5                   # ~1.5 s to walk onto the crossing
+    return t0, (f'<person id="pedc" type="ped_bold" depart="{t0:.1f}" departPos="{dpos:.1f}"><walk from="{frm}" '
+                f'to="{to}" arrivalPos="{apos:.1f}"/></person>')
 
 
 PED_SCENES = ("cross", "side", "turn", "mix")
@@ -330,7 +352,8 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         pedped = p.get("confound_kind") == "pedped"
         if pedped:              # B1: the cause is a crossing pedestrian, drawn (before the distractor) with p = 0.5
             cause = rng.random() < 0.5
-            item_c = ped_item(rng, p, spec, ego_route, "cross", pid="pedc")    # drawn either way: same draws per arm
+            item_c = pedc_item(rng, p, spec, ego_route)     # drawn either way: the same draws in both do arms
+            types.append('<vType id="ped_bold" vClass="pedestrian" jmIgnoreFoeProb="1" jmIgnoreFoeSpeed="100"/>')
             if cause:
                 items.append(item_c)
         else:
