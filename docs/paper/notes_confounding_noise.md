@@ -1029,3 +1029,39 @@ Flipped @0.25, P / R / FA/min:
 - **Switched to F-beta, beta 0.5 (`--pr_hp_beta`; precision counts twice), code 2026-12-10.** Recomputed from the val
   numbers above, it chooses 0.9 (rho 1, eps 0.1), **0.85** (rho 1, eps 0.3: R x P chose 0.75), 0.9 (rho 0.9, eps
   0.1), **0.85** (rho 0.9, eps 0.3: R = the true rule alone, val 0.740 / 0.879). Rerun `_hps2`.
+
+#### 20e results with F0.5 (`..._conf_noise_hps2`, 20261210-164553): frozen
+
+Flipped @0.25, P / R / FA/min:
+
+| rho / eps | hp chosen | hps2 | req3 (hp 0.9 fixed) | GBM | intervention |
+|---|---|---|---|---|---|
+| 1 / 0 | 0.9 | 1.000 / 0.994 / 0.00 | same | 1.000 / 1.000 / 0.00 | 2 pairs |
+| 1 / 0.1 | 0.9 | 0.951 / 0.917 / 0.13 | same | 0.791 / 0.917 / 0.66 | 2 pairs |
+| 1 / 0.3 | 0.85 | 0.863 / 0.619 / 0.27 | 0.923 / 0.643 / 0.14 | 0.607 / 0.387 / 0.67 | 2 pairs |
+| 0.9 / 0 | 0.9 | 1.000 / 0.994 / 0.00 | same | 0.960 / 1.000 / 0.11 | **none** |
+| 0.9 / 0.1 | 0.9 | 0.969 / 0.917 / 0.08 | same | 0.787 / 0.923 / 0.67 | 2 pairs |
+| 0.9 / 0.3 | 0.85 | **0.893 / 0.696 / 0.22** | 0.778 / 0.083 / 0.06 | 0.615 / 0.339 / 0.59 | 2 pairs |
+
+- F0.5 chose exactly as predicted. At rho 0.9, eps 0.3 R is the true rule alone, and the result equals the true
+  rule's own ceiling (H1: 0.89 / 0.70 / 0.22). At rho 1, eps 0.3 it is slightly worse than the fixed 0.9
+  (FA/min 0.27 vs 0.14: R adds `AV-Mov & a_req_stop>=2.9 & near`, a non-pedestrian rule). There is no collapse
+  anywhere, and the GBM is beaten on every setting except the clean rho 0.9, eps 0 one, where both are near
+  perfect.
+- Wall time of the 12 runs: about 8 min (search cache + rolling pool of 8) vs about 14 min before.
+
+### FROZEN SETTINGS (2026-12-10, agreed with the user) for every new confounding environment (B1-B4)
+
+Defaults of prim_rules (search):
+- strict dominance + representative slots (`--pr_child_seeds 10`);
+- entity interventions, atom-family scope, brakes first;
+- disagreement analysis: class signatures, competitors >= 0.5 share, binomial sides, co-occurrence 0.3;
+- search cache.
+
+Explicit flags:
+```
+--pr_int <do dataset> --pr_int_k 2 --pr_int_on_request True --pr_r_mode precise
+--pr_hp_select 0.9,0.85,0.8,0.75   (F0.5, --pr_hp_beta 0.5 default)
+[--pr_int_agent <distractor id> --pr_int_class <its agent class>] [--pr_audit_ref <refs>] [--pr_hyp <hyps>]
+```
+No tuning on B1-B4. Failures there are diagnosed first, and only generic changes are allowed, re-checked on conf2.
