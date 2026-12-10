@@ -204,3 +204,17 @@ Small-run acceptance criteria (scene only, not the method):
 1. distractor-only videos (train False/True at rho 0.9, flip False/True): 0 brakes;
 2. cause + distractor videos: distractor Wait2X before most brakes (target >= 0.6);
 3. cause brakes as in B1 (about 45% of the cause videos, cause box >= 0.9).
+
+### 10a. B1b small run 1 (`sumo_confpw_t`, 300 videos, rho 0.9, `pedwait_t` 1-4 s)
+
+- Criteria 1 and 3 pass. Distractor-only videos have 0 brakes. The cause gives 43 brakes in 111 videos, with the
+  cause box before 0.98 of them.
+- **Criterion 2 fails.** Distractor `Wait2X` is in [o-2 s, o-0.5 s] for only 0.02 of the brakes. In that window the
+  distractor is walking (`MovAway` 0.69) or not in view (0.27). Its first `Wait2X` comes a median 3.2 s *after* the
+  brake, and in 31 of 43 brakes it never waits at all (it reaches the corner after the ego has passed, so it just
+  crosses).
+- It reaches the corner about 3 s later than planned: the walking speed is below 1.3 m/s, and stepping onto the
+  walking area takes time.
+- Change (scene parameter only): `pedwait_t` = 4.5-7.5 s before the ego reaches the stop line. Re-check all three
+  criteria, especially criterion 1: arriving earlier risks the distractor crossing in front of a still-distant ego
+  and triggering R1 itself.

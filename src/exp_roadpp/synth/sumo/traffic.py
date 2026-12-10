@@ -52,7 +52,9 @@ DEFAULTS = {
     "confound_do": None,        # per video (params): True / False forces the distractor (an intervention), None: drawn
     "confound_kind": "stop",    # stop: pair 1 (must stop vs a sidewalk pedestrian); pedped: B1; pedwait: B1b (2026-12-10)
     "pedped_t": (-6.0, -3.0),   # B1: s before the ego reaches the stop line that pedc steps onto the crossing
-    "pedwait_t": (1.0, 4.0),    # B1b: s before the ego reaches the stop line that pedd reaches the corner (waits)
+    "pedwait_t": (4.5, 7.5),    # B1b: s before the ego reaches the stop line that pedd should reach the corner
+                                # (planned; 2026-12-10 small run with (1, 4): it actually waited ~3 s later than
+                                # planned - median first Wait2X 3.2 s after the brake - so the plan is 3.5 s earlier)
 }
 # controlled confounding, pair 1: the cause C = the ego must stop at the junction (all-way stop, or the side road of a
 # priority junction; the ego drives straight, no other traffic); the distractor D = one pedestrian walking along a
