@@ -980,3 +980,16 @@ Flipped @0.25, P / R / FA/min:
     The ban is needed only for atoms that would otherwise re-introduce the shortcut. Keep it as is (safe), but
     report it.
 - Still open: eps 0.3 recall at rho 0.9 (hp 0.9 too strict, A2).
+
+### 20e. A2: the precision threshold of precise R chosen on val (`--pr_hp_select`, code 2026-12-10)
+
+- Problem: at eps 0.3 the true rule's val event precision is 0.89, below the fixed `--pr_hp_prec 0.9`. Precise R
+  keeps only narrow variants of the true rule: rho 0.9 flipped recall 0.08.
+- Fix: `--pr_hp_select 0.9,0.85,0.8,0.75` builds the precise R (greedy cover + merge) once per hp and keeps the one
+  with the highest **val recall x event precision**. Ties go to the higher hp, so precision comes first when recall
+  does not gain. The candidates' val events are computed once; each hp re-runs only the cover and the merge.
+- Off by default (empty: the fixed `--pr_hp_prec`); decide the default after the runs. The report shows every hp
+  tried and the choice.
+- Smoke test (toy): all hp give the same R; the tie goes to 0.95.
+- Expected: eps 0.1 -> hp 0.9 (unchanged); eps 0.3 -> hp 0.85, R = the true rule, rho 0.9 recall ~0.66 instead of
+  0.08 (H1's flipped ceiling 0.89 / 0.70 / 0.22).
