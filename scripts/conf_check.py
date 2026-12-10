@@ -27,6 +27,8 @@ def main():
     acts = labels.get("action_labels") or []
     wait = acts.index("Wait2X") if "Wait2X" in acts else None     # B1b: the distractor waiting at the crossing
     st = defaultdict(lambda: defaultdict(float))
+    acts_hist = defaultdict(lambda: defaultdict(int))      # distractor action labels in [o-2s, o-0.5s] per key
+    offs = defaultdict(list)                               # first distractor Wait2X - onset (s), cause+distractor
     n = 0
     for f in sorted((ds / "meta" / "results").glob("sumo_*.json")):
         r = json.loads(f.read_text())
@@ -45,6 +47,16 @@ def main():
                for k in range(T)]
         cbox = [cid is not None and any(a.get("tube_uid", "").endswith(f"-{cid}")
                                         for a in frames[str(k + 1)]["annos"].values()) for k in range(T)]
+        dacts = [sorted({acts[i] for a in frames[str(k + 1)]["annos"].values()
+                         if a.get("tube_uid", "").endswith(f"-{did}") for i in (a.get("action_ids") or [])
+                         if i < len(acts)}) for k in range(T)]
+        if r.get("confound", {}).get("cause") and c["distractor"]:      # (2026-12-10) what the distractor does
+            for k in range(T):
+                if wait is not None and wait in [acts.index(x) for x in dacts[k]]:
+                    first_wait = k
+                    break
+            else:
+                first_wait = None
         dwait = [wait is not None and any(a.get("tube_uid", "").endswith(f"-{did}") and wait in (a.get("action_ids") or [])
                                           for a in frames[str(k + 1)]["annos"].values()) for k in range(T)]
         av = [brake in frames[str(k + 1)].get("av_action_ids", []) for k in range(T)]
@@ -66,6 +78,11 @@ def main():
             s["onsets_ped_seen"] += seen
             s["onsets_cause_seen"] += any(cbox[max(0, o - 20):max(0, o - 5)])
             s["onsets_dist_wait"] += any(dwait[max(0, o - 20):max(0, o - 5)])
+            for k in range(max(0, o - 20), max(0, o - 5)):
+                for x in (dacts[k] or ["(no box)"]):
+                    acts_hist[key][x] += 1
+            if c["distractor"] and r.get("confound", {}).get("cause"):
+                offs[key].append(None if first_wait is None else (first_wait - o) / 10.0)
             if c["distractor"] and not seen and o < len(wf):
                 fr = wf[o]
                 p, e = (fr.get("ped") or {}).get(did), (fr.get("veh") or {}).get("ego")
@@ -92,6 +109,22 @@ def main():
               f"{s['unseen_dist'] / un:5.1f} m, {s['unseen_ahead'] / un:.2f}, {int(s['unseen_no_ped_in_sim'])}"
               + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else "")
               + (f" | {s['onsets_dist_wait'] / max(s['onsets'], 1):.2f}" if wait is not None else ""))
+    _report_extra(acts_hist, offs)
+
+
+def _report_extra(acts_hist, offs):
+    print("\ndistractor action labels in [o-2s, o-0.5s] (frames), per (role, cause, distractor):")
+    for key in sorted(acts_hist):
+        h = acts_hist[key]
+        tot = max(sum(h.values()), 1)
+        print(f"  {key}: " + ", ".join(f"{k} {v / tot:.2f}" for k, v in sorted(h.items(), key=lambda x: -x[1])))
+    print("first distractor Wait2X relative to each brake onset (s; None = never in the clip), cause + distractor:")
+    for key in sorted(offs):
+        xs = [x for x in offs[key] if x is not None]
+        xs.sort()
+        med = xs[len(xs) // 2] if xs else None
+        print(f"  {key}: {len(offs[key])} brakes, {len(offs[key]) - len(xs)} without any Wait2X; median "
+              f"{med if med is None else round(med, 1)}, range {xs[0] if xs else None} .. {xs[-1] if xs else None}")
 
 
 if __name__ == "__main__":
