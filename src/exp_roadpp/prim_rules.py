@@ -2248,8 +2248,8 @@ def main():
     parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
     parser.add_argument("--pr_int_seed", type=int, default=-1, help=">= 0: the pairs shuffled with this seed first")
     parser.add_argument("--pr_int_prec", type=float, default=0.7)
-    parser.add_argument("--pr_int_mode", type=str, default="prec", choices=["prec", "pair", "family", "entity"],
-                        help="prec: drop rules with event precision < --pr_int_prec on the interventional videos; "
+    parser.add_argument("--pr_int_mode", type=str, default="entity", choices=["prec", "pair", "family", "entity"],
+                        help="(default entity since 2026-12-10: stem scope, 2 pairs with brakes match 10 family pairs) prec: drop rules with event precision < --pr_int_prec on the interventional videos; "
                              "pair (2026-12-09): the paired contrast, drop rules whose alarms follow do(distractor) "
                              "while the brakes do not (see --pr_int_pairs)")
     parser.add_argument("--pr_int_agent", type=str, default="ped",
@@ -2258,7 +2258,7 @@ def main():
                         help="entity mode: pairs with a brake needed before the distractor is called no cause")
     parser.add_argument("--pr_int_max_changed", type=int, default=0,
                         help="entity mode: informative pairs whose brakes may change (0: none)")
-    parser.add_argument("--pr_int_brakes_first", type=str, default="False",
+    parser.add_argument("--pr_int_brakes_first", type=str, default="True",
                         help="True: the pairs with a brake of the head come first (before --pr_int_k)")
     parser.add_argument("--pr_int_atom_p", type=float, default=0.05,
                         help="family mode: an atom follows the distractor if a two-sided sign test over the pairs "

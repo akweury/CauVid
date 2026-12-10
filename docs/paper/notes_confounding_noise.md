@@ -524,3 +524,6 @@ Candidate fixes (observational; to compare with traces):
 1. Relaxed dominance (`--pr_child_dominate 0.95`, onsets + bound): at rho 1 it left 9 children.
 2. Strict dominance + at most 1 child per atom family (`--pr_child_family 1`): fewer cut / window copies.
 3. Strict dominance + `--pr_children 700` (> 675): a test of whether the budget alone is the problem (slow).
+
+**Defaults since 2026-12-10:** `--pr_int_mode entity`, `--pr_int_ban_scope stem`, `--pr_int_brakes_first True`
+(only active with `--pr_int <do dataset>`). Older runs passed `--pr_int_mode family` explicitly, so they reproduce.
