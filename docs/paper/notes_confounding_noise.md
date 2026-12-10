@@ -741,3 +741,20 @@ seeds 10.
   variant `nodom`.
 - `main_budgets.sh` variants `dom` / `domS` / `domSf1` / `domS700` now pass `--pr_child_seeds 0` (and `dom` passes
   `--pr_child_dom_mode relaxed`), so they keep their meaning.
+
+Lead scene, domSf1 / domS700 (`sumo_lead_l0/sync/20261210-124042_main_budgets`), R + timing P / R / FA/min:
+
+| min lead / budget | domSf1 | domS700 | domSs (default) |
+|---|---|---|---|
+| ml0 / 0.25 | 0.927 / 0.874 / 0.31 | 0.922 / 0.952 / 0.36 | 0.925 / 0.948 / 0.34 |
+| ml0 / 0.5 | 0.886 / 0.904 / 0.52 | 0.826 / 0.965 / **0.90** | 0.895 / 0.957 / 0.50 |
+| ml0 / 1 | 0.882 / 0.904 / 0.54 | 0.820 / 0.970 / 0.94 | 0.886 / 0.970 / 0.55 |
+| ml5 / 0.25 | 0.900 / 0.774 / 0.38 | 0.904 / **0.857** / 0.40 | 0.906 / 0.791 / 0.36 |
+| ml5 / 0.5 | 0.822 / 0.865 / 0.82 | 0.864 / 0.930 / 0.65 | 0.877 / 0.861 / 0.54 |
+| ml5 / 1 | 0.799 / 0.865 / 0.96 | 0.841 / 0.943 / 0.78 | 0.846 / 0.887 / 0.71 |
+
+- The family cap regresses: ml0 recall 0.87-0.90. That confirms it is not the choice.
+- 700 children: best ml5 recall (0.857 at 0.25, but at FA 0.40), and ml0 at 0.5 / 1 doubles the FA (0.90 vs 0.50).
+  More candidates means more compression choices, and val picked looser targets (0.5 / 0.45).
+- The seeds stay the balanced default. The ml5 recall gap at loose budgets (0.861 / 0.887 vs 0.93 / 0.94) is the
+  known lead-ml5 weakness, not caused by the seeds (strict alone: 0.891 / 0.913).
