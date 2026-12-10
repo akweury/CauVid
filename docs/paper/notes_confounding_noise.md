@@ -549,3 +549,20 @@ Each at t = 0.95 / 0.9 / 0.8 / 0.6, with: the number of clusters, the singletons
 traced rule's cluster (size, seed or member, rank in it). Code: `child_clusters` in `prim_rules.py`.
 
 Pending: run on sumo_conf2_90 eps 0.1 (P1 / P2 under "near") and on sumo_conf2_100 for comparison.
+
+### The three search fixes, traced (rho 0.9, eps 0.1; `sumo_conf2_90/sync/20261210-0942..0950_trace_lead`)
+
+| fix | undominated children of "near [0-5)" | P1 rank among them | P1 candidate / kept | candidates / kept pool | search s |
+|---|---|---|---|---|---|
+| strict (before) | 675 | 411, not chosen | no / no | 9423 / 555 | - |
+| relaxed `--pr_child_dominate 0.95` | **58** | 53, chosen | yes / **yes** | 3127 / 315 | 65 |
+| strict + `--pr_child_family 1` | 675 | 411, chosen (family cap) | yes / **yes** | 6287 / 538 | 96 |
+| strict + `--pr_children 700` | 675 | 411, chosen | yes / **yes** | 14228 / 1238 | 103 |
+
+- **All three put the true rule into the pool, and it is kept.** P2 ([0-20)) is kept under relaxed. Under the
+  others it is pruned as a near copy of `must_yield & near [0-20) & AV-Mov` (same val P 0.93).
+- 700 children costs little here (search 103 s vs 96 s), but the pool doubles (1238 kept).
+- The shortcut P5 becomes a candidate too, and is pruned as a near copy of `must_yield & near & ped...` (higher
+  bound). The near-copy pruning prefers the conjunction with the cause.
+- Pending: the end-to-end runs (entity interventions k 2, precise R) per fix on rho 0.9, eps 0.1-0.3, and the lead
+  scene regression check (`main_budgets.sh` variants `domSf1`, `domS700`; relaxed `dom` passed on 2026-12-09).
