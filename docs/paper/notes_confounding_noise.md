@@ -758,3 +758,36 @@ Lead scene, domSf1 / domS700 (`sumo_lead_l0/sync/20261210-124042_main_budgets`),
   More candidates means more compression choices, and val picked looser targets (0.5 / 0.45).
 - The seeds stay the balanced default. The ml5 recall gap at loose budgets (0.861 / 0.887 vs 0.93 / 0.94) is the
   known lead-ml5 weakness, not caused by the seeds (strict alone: 0.891 / 0.913).
+
+### 19a. First results of the disagreement diagnosis (2026-12-10)
+
+Runs: `sumo_conf2_100/sync/20261210-124042_conf_noise_dis`, `sumo_conf2_90/sync/20261210-124043_conf_noise_dis`
+(strict + seeds, no interventions). The clean comparison is the pair with the **same window**: H1
+`must_yield & near [0-5)` vs H3 `near [0-5) & ped.count>=1`.
+
+| rho / eps | val: H1 alone tp/fp | ped alone tp/fp | both | case | expected | ok? |
+|---|---|---|---|---|---|---|
+| 1 / 0 | 58/0 | 0/0 | 124/0 | 1b nested -> do(ped) | intervene | yes |
+| 1 / 0.1 | 51/8 | **12/0** | 112/0 | **3 complementary -> keep both (OR)** | intervene (horse B) | **no** |
+| 1 / 0.3 | 43/18 | 32/0 | 92/0 | 4 unstable (train: H1 refuted) -> do(ped) | intervene | yes |
+| 0.9 / 0 | 72/0 | 0/4 | 110/0 | 4 unstable (train support too small) -> do(ped) | ped refuted, no intervention | too cautious |
+| 0.9 / 0.1 | 63/8 | 10/4 | 100/0 | 4 unstable (bootstrap 0.57) -> do(ped) | ped refuted | too cautious |
+| 0.9 / 0.3 | 54/17 | 29/3 | 81/1 | 4 unstable (train: H1 refuted) -> do(ped) | ? | safe |
+
+Good: **the true rule is never eliminated.** Where the train data alone would refute it (eps 0.3: horse version B),
+val disagrees, and the case becomes "unstable -> intervene".
+
+Three problems:
+1. **Frame-level exclusive regions break across windows.** For example H1 [5-10) vs H3 [0-5): "both" is 0/0. The
+   two never alarm on the same frame because their windows are shifted, so every event counts as "A only" and
+   "B only", and the verdict "3 complementary" is an artifact. Fix: compare per event (onset detected by A only /
+   B only / both; false episodes of A that no B alarm overlaps, and vice versa).
+2. **"Complementary" is too easily granted: the blind spot.** At rho 1, eps 0.1, the pedestrian alone is right 12
+   times: these are stops whose sign was missed, with the pedestrian present. 124 of its 136 true events are
+   shared with H1. Its "independent" evidence is thin, and it is exactly the perception-noise residue. Proposal:
+   case 3 needs independent support. B's exclusive true events must be a substantial share of all of its true
+   events (e.g. >= 30%) and >= support. Otherwise "B rests on co-occurrence with A" -> intervene.
+3. **Train support counted in rows (>= 20) vs val in episodes (>= 3).** At rho 0.9, eps 0 the pedestrian alone has
+   0 / 4 on val (refuted), but only 12 negative train rows, so train says "no evidence" and the case becomes
+   "unstable". Fix: count train evidence per onset / episode as well, or let "no train evidence" not overrule a
+   clear val verdict.
