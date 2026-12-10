@@ -3362,32 +3362,36 @@ def main():
             ytr_ = np.array([k is not None for k in data["train"]["keys"]], dtype=bool)
             Xtr_ = data["train"]["X"]
 
-            def side(c, sup_min):        # c: (tp, fp) -> None (no exclusive alarms) / "holds" / "fails"
-                sup = c[0] + c[1]
-                if sup < sup_min:
+            from scipy.stats import binom as _binom
+
+            def side(c, sup_min):        # c: (tp, fp) -> None / "holds" / "fails" / "unclear" (2026-12-10: binomial)
+                n_, tp_ = int(c[0] + c[1]), int(c[0])
+                if n_ == 0:
                     return None
-                return "holds" if c[0] / sup >= args.pr_min_prec else "fails"
+                if _binom.cdf(tp_, n_, args.pr_min_prec) < args.pr_audit_alpha:
+                    return "fails"               # significantly below --pr_min_prec (0 of 4: 0.3^4 = 0.008)
+                if n_ < sup_min:
+                    return None                  # a few exclusive alarms, not refuting: negligible
+                return "holds" if tp_ / n_ >= args.pr_min_prec else "unclear"
 
             def verdict(ca, cb, sup_min, both_tp=0):
                 sa, sb = side(ca, sup_min), side(cb, sup_min)
-                if sa == "holds" and sb == "holds":     # (2026-12-10) each needs evidence of its own
-                    dep_a = ca[0] < args.pr_audit_indep * (ca[0] + both_tp)
-                    dep_b = cb[0] < args.pr_audit_indep * (cb[0] + both_tp)
-                    if dep_a or dep_b:
-                        return "5 co-occurrence: " + ("A and B rest" if dep_a and dep_b else
-                                                      "B rests" if dep_b else "A rests") + " on the other"
+                if sa == "fails" and sb == "fails":
+                    return "0 neither alone"
+                if sa == "fails" or sb == "fails":
+                    return "2 refuted: " + ("A" if sa == "fails" else "B")
+                if "unclear" in (sa, sb):
+                    return "4 unstable (" + ("A" if sa == "unclear" else "B") + " alone is unclear)"
                 if sa is None and sb is None:
                     return "1 indistinguishable"
                 if sa is None or sb is None:
-                    h_ = sb if sa is None else sa
-                    if h_ == "holds":
-                        return "1b nested: " + ("B" if sa is None else "A") + " covers the other"
-                    return "2 refuted: " + ("A" if sa == "fails" else "B")
-                if sa == "holds" and sb == "holds":
-                    return "3 complementary"
-                if sa == "fails" and sb == "fails":
-                    return "0 neither alone"
-                return "2 refuted: " + ("A" if sa == "fails" else "B")
+                    return "1b nested: " + ("B" if sa is None else "A") + " covers the other"
+                dep_a = ca[0] < args.pr_audit_indep * (ca[0] + both_tp)     # both hold: each needs its own evidence
+                dep_b = cb[0] < args.pr_audit_indep * (cb[0] + both_tp)
+                if dep_a or dep_b:
+                    return "5 co-occurrence: " + ("A and B rest" if dep_a and dep_b else
+                                                  "B rests" if dep_b else "A rests") + " on the other"
+                return "3 complementary"
 
             def pair_diag(ta, tb_, na, nb):
                 ma = [Xv[:, list(ta)].all(1) for Xv, _o, _a in vfr]
@@ -3413,9 +3417,10 @@ def main():
                 v_tr = verdict((1, 0) if sa_t == "holds" else (0, 1) if sa_t == "fails" else (0, 0),
                                (1, 0) if sb_t == "holds" else (0, 1) if sb_t == "fails" else (0, 0), 1)
                 case = v_val
-                tr_conflict = v_tr != v_val and v_tr[0] in "23"   # (2026-12-10) too little train evidence: no veto
-                if v_val[0] in "23" and (tr_conflict or (agree == agree and agree < 1 - args.pr_audit_alpha)):
-                    case = "4 unstable (" + ("train: " + v_tr if tr_conflict else f"bootstrap {agree:.2f}") + ")"
+                # (2026-12-10) the train rows (per frame, subsampled negatives) are reported, no veto; the bootstrap
+                # checks only "complementary" (a refutation is a binomial test already)
+                if v_val[0] == "3" and agree == agree and agree < 1 - args.pr_audit_alpha:
+                    case = f"4 unstable (bootstrap {agree:.2f})"
                 sa_, sb_ = {stem_(a) for a in ta}, {stem_(a) for a in tb_}
                 da, db = sorted(sa_ - sb_), sorted(sb_ - sa_)
                 ga, gb = {grp_(x) for x in da}, {grp_(x) for x in db}
@@ -5224,8 +5229,9 @@ def main():
             md += ["", "### Disagreement diagnosis: competing explanations, where they alarm alone (diagnosis only)", "",
                    f"Per pair A / B, per EVENT (2026-12-10): val onsets detected by A only / B only / both, and false "
                    f"episodes of A with no B alarm within 2 s (and vice versa; 'both': A's shared ones) -> tp/fp "
-                   f"(precision); train rows (positive / negative, weighted precision; a train verdict only vetoes when it "
-                   f"is decided). Case 5 co-occurrence: both hold alone, but one has < {args.pr_audit_indep:g} of its "
+                   f"(precision); train rows (positive / negative, weighted precision; reported only). A side 'fails' if "
+                   f"its precision is significantly below {args.pr_min_prec} (binomial, alpha {args.pr_audit_alpha}); the "
+                   f"bootstrap checks only 'complementary'. Case 5 co-occurrence: both hold alone, but one has < {args.pr_audit_indep:g} of its "
                    f"detections alone (it rests on the other: intervene). An exclusive region "
                    f"'holds' at precision >= {args.pr_min_prec} with >= {args.pr_audit_support} episodes (train: >= "
                    f"{args.pr_audit_train_support} rows). Cases: 1 indistinguishable, 1b nested (one never alarms alone: "

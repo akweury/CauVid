@@ -829,3 +829,14 @@ Next fix:
   not significantly below; otherwise "unclear";
 - the bootstrap is used only for "holds" verdicts;
 - drop the frame-level train veto, or make it per event.
+
+**Fix (code 2026-12-10):**
+- A side "fails" if its precision is significantly below `--pr_min_prec`: binomial, P(X <= tp | n, 0.7) <
+  `--pr_audit_alpha`. A failing side refutes the rule (case 2) even with few episodes (0 / 3 suffices).
+- Otherwise a side is "holds" (point >= 0.7, n >= support), "unclear" (-> 4 unstable), or None (n < support:
+  negligible).
+- The bootstrap checks only "complementary".
+- The train rows are reported, with no veto.
+
+Applied to the 19b counts (by hand), this gives the expected verdicts: rho 0.9 eps 0 -> 2 (pedestrian refuted,
+0 / 4: p = 0.008); rho 1 eps 0.3 -> 4 (H1 alone 39 / 18, 0.68: unclear); the rest as before. Rerun pending (`_dis3`).
