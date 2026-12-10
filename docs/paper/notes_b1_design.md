@@ -229,3 +229,12 @@ Small-run acceptance criteria (scene only, not the method):
 Change: the distractor comes earlier (`pedwait_t` 6-10 s) with a wary person type, `ped_wary` (`jmTimegapMinor 20`,
 `impatience 0`), so that it waits at the corner until the ego has passed. Not sure SUMO applies `jmTimegapMinor` to
 persons. If not, it crosses in front of the distant ego and triggers R1, which criterion 1 shows.
+
+### 10c. B1b small run 3 (`ped_wary`, `pedwait_t` 6-10 s, 5-10 m walk)
+
+- Distractor-only videos: 0 brakes. The wary type works: the distractor does not cross in front.
+- Wait2X before the brakes 0.21; first Wait2X median -0.2 s; 24 of 47 brakes have no Wait2X. In the window the
+  distractor is mostly still walking to the corner (`MovAway` 0.68).
+- Change (run 4): it starts 0.5-1.5 m from the corner, arriving 5-8 s before the ego reaches the stop line but
+  not earlier than 1 s after the ego departs (with no vehicle on the road it would cross at once). Then it waits
+  until the ego has passed, so Wait2X should cover the whole brake window.

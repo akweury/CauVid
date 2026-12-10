@@ -52,10 +52,11 @@ DEFAULTS = {
     "confound_do": None,        # per video (params): True / False forces the distractor (an intervention), None: drawn
     "confound_kind": "stop",    # stop: pair 1 (must stop vs a sidewalk pedestrian); pedped: B1; pedwait: B1b (2026-12-10)
     "pedped_t": (-6.0, -3.0),   # B1: s before the ego reaches the stop line that pedc steps onto the crossing
-    "pedwait_t": (6.0, 10.0),   # B1b: s before the ego reaches the stop line that pedd should reach the corner
+    "pedwait_t": (5.0, 8.0),    # B1b: s before the ego reaches the stop line that pedd should reach the corner
                                 # (planned). Small runs 2026-12-10: (1, 4) -> Wait2X before 0.02 of the brakes, it came
                                 # ~3 s late; (4.5, 7.5) -> 0.12, the ego's arrival varies too much for a schedule. Now
-                                # it comes early and waits (ped_wary: jmTimegapMinor 20 s) until the ego has passed.
+                                # it comes early and waits (ped_wary: jmTimegapMinor 20 s) until the ego has passed;
+                                # (6, 10) + a 5-10 m walk -> 0.21; run 4: it starts 0.5-1.5 m from the corner.
 }
 # controlled confounding, pair 1: the cause C = the ego must stop at the junction (all-way stop, or the side road of a
 # priority junction; the ego drives straight, no other traffic); the distractor D = one pedestrian walking along a
@@ -120,8 +121,9 @@ def waiter_item(rng, p, spec, ego_route, pid="pedd"):
     sp = (spec or scenario.DEFAULT_SPEC).get("speed", scenario.SPEED)
     t_arr = p["warmup"] + arms[a_in]["length"] / max(sp, 1.0)          # the ego near the stop line
     L = max(30.0, arms[a_in]["length"] - 20.0)
-    walk = rng.uniform(5.0, 10.0)                                      # m to the corner (~1.3 m/s)
-    t0 = t_arr - rng.uniform(*p["pedwait_t"]) - walk / 1.3
+    walk = rng.uniform(0.5, 1.5)                    # m to the corner: (run 3) a 5-10 m walk made the arrival vary
+    t0 = max(p["warmup"] + 1.0, t_arr - rng.uniform(*p["pedwait_t"])) - walk / 1.3   # after the ego departs: with
+    # no vehicle approaching it would cross at once instead of waiting
     return t0, (f'<person id="{pid}" type="ped_wary" depart="{t0:.1f}" departPos="{L - walk:.1f}"><walk from="{a_in}2C" '
                 f'to="C2{a_in}" arrivalPos="{rng.uniform(3, 15):.1f}"/></person>')
 
