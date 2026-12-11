@@ -2544,6 +2544,12 @@ def main():
                              "greedily by the val onsets R misses that they detect, each with marginal val event "
                              "precision >= --pr_min_prec and >= --pr_min_val_onsets new onsets")
     parser.add_argument("--pr_complete_max", type=int, default=20, help="rules the completion adds at most")
+    parser.add_argument("--pr_counterex", type=int, default=-1,
+                        help="(2026-12-11, confounding benchmark) keep only this many counterexample videos (cause "
+                             "without distractor or distractor without cause, by meta/results confound) in train + val "
+                             "together, drawn with --pr_counterex_seed; -1: all. The x-axis of the counterexample "
+                             "curve (rho 0.9 data, val / test / do-pairs otherwise unchanged)")
+    parser.add_argument("--pr_counterex_seed", type=int, default=0)
     parser.add_argument("--pr_obj_drop", type=str, default="",
                         help="(2026-12-10, B1) perception noise on agents: 'suffix:eps[,suffix:eps]' - per video, with "
                              "probability eps every box of the tubes ending in -suffix is deleted (a missed detection; "
@@ -2700,6 +2706,32 @@ def main():
     split = load_split(args.output_dir, dataset)
     paths = {s: [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split[s])[:args.pr_videos or None]
                  if (dataset / "gt" / f"{v}_gt.json").exists()] for s in ("train", "val", "test")}
+    cx_info = None
+    if args.pr_counterex >= 0:      # (2026-12-11) the counterexample curve: thin out the decorrelated videos
+        def _conf(p_):
+            r_ = dataset / "meta" / "results" / (Path(p_).name[:-len("_gt.json")] + ".json")
+            c_ = json.loads(r_.read_text()).get("confound") if r_.exists() else None
+            return c_
+        pool_, n_conf = [], 0
+        for s_ in ("train", "val"):
+            for p_ in paths[s_]:
+                c_ = _conf(p_)
+                if c_ is not None:
+                    n_conf += 1
+                    if bool(c_["cause"]) != bool(c_["distractor"]):
+                        pool_.append(p_)
+        if not n_conf:
+            raise SystemExit("--pr_counterex: no confound records in meta/results (not a confounding benchmark)")
+        keep_ = set(random.Random(args.pr_counterex_seed).sample(pool_, min(args.pr_counterex, len(pool_))))
+        drop_ = set(pool_) - keep_
+        cx_info = {"available": len(pool_), "kept": len(keep_), "seed": args.pr_counterex_seed,
+                   "kept_train": sum(p_ in keep_ for p_ in paths["train"]),
+                   "kept_val": sum(p_ in keep_ for p_ in paths["val"])}
+        for s_ in ("train", "val"):
+            paths[s_] = [p_ for p_ in paths[s_] if p_ not in drop_]
+        print(f"[Prim] --pr_counterex {args.pr_counterex}: {len(keep_)} of {len(pool_)} counterexample videos kept "
+              f"(train {cx_info['kept_train']}, val {cx_info['kept_val']}); train {len(paths['train'])}, val "
+              f"{len(paths['val'])} videos", flush=True)
     ego_labels = [a for a in labels_json["av_action_labels"] if a != args.pr_head]
     # the label vocabulary per group (labels seen on a group in >= MIN_LABEL_FRAMES frames of 300 train videos)
     _init(labels_json, {}, ego_labels, args.pr_head, args.pr_neg_keep, [])
@@ -5131,7 +5163,10 @@ def main():
            + f"; onsets after >= {AGENT_SEEN} visible frames; events per agent track, FA/min per agent-minute of "
            f"visible time." if ah is not None else "Ego head.")
           + (f" An alarm episode counts for an onset only if it began at most {MAX_EARLY / FPS:g} s before it "
-             f"(--pr_max_early)." if MAX_EARLY else "")
+             f"(--pr_max_early)." if MAX_EARLY else ""
+          + (f" **Counterexamples (--pr_counterex): {cx_info['kept']} of {cx_info['available']} decorrelated videos "
+             f"kept (train {cx_info['kept_train']}, val {cx_info['kept_val']}; seed {cx_info['seed']}).**"
+             if cx_info else ""))
           + (f" An alarm detects an onset only if it comes >= {MIN_LEAD / FPS:g} s before it (--pr_min_lead; the "
              f"last {MIN_LEAD / FPS:g} s before an onset are ignored)." if MIN_LEAD else ""), "",
           (f"Extra atoms (p4, concept_lag {args.pr_extra}): {len(extra['atoms'])} windowed scene / concept quantities "
@@ -5795,7 +5830,7 @@ def main():
               f"{out}/cascade_spec.json", flush=True)
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
-                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "gbm_int": gbm_int_info, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
+                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
                    "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}

@@ -459,3 +459,31 @@ Coverage:
 
 Order proposed: V1 -> V2 -> V4 -> M1 -> V3 -> M2 -> A1. V1 first: a vehicle-only case closes the biggest gap and is
 the hardest for atom-family bans. V2 second: no injected correlation, answers "is the benchmark contrived?".
+
+## 11. Is rho = 1 a rare extreme? Counterexamples instead of rho (discussion 2026-12-11)
+
+User: rho = 1 is an extreme case that rarely happens. Answer:
+- What matters is not rho but the number of **counterexamples** in the training data (cause without distractor,
+  distractor without cause). With rare events, a real rho of 0.9 can leave 0-5 counterexamples, which for a
+  learner is rho = 1. Some pairs are near rho = 1 in reality anyway (lead car and adjacent lane brake together in
+  congestion / before a red light: a common cause).
+- V1 at rho 0.9 had 228 clean counterexamples in 2040 train videos: enough for rules and GBM. B1b at rho 0.9 without
+  interventions still had flipped FA 0.13-0.16: harder counterexamples.
+- So rho = 1 is the worst-case stress test; the realistic quantity is the counterexample count.
+
+Proposal: a curve per environment, x = counterexamples kept in train (0, 5, 10, 20, 50, all), y = flipped FA /
+recall at a budget; lines: no-int rules, GBM, ours (k = 2). Expected: all fooled at small n, interventions rescue,
+convergence at large n; the break point says when interventions are needed. No new simulation: subsample the
+counterexample videos of the rho 0.9 data (a prim_rules option), val / test / do-pairs unchanged.
+
+### 11a. `--pr_counterex N` (code 2026-12-11)
+
+- Counterexample videos = cause without distractor or distractor without cause (`meta/results/<vid>.json`
+  confound record). Of those in train + val together, N are kept (drawn with `--pr_counterex_seed`), the rest are
+  dropped from train / val; test and do-pairs unchanged. -1 = all (off).
+- Report: md header line, JSON `counterex` {available, kept, kept_train, kept_val, seed}; log line.
+- The search cache key follows the train bits, so each N gets its own entry.
+- Smoke (toy with fake confound records): 24 counterexamples in train + val, N = 3 -> train 150 -> 133, val
+  45 -> 41 videos.
+- First curve: V1 rho 0.9, eps 0, N = 0 / 5 / 10 / 20 / 50 (all = the `_frozen` / `_noint` rho 0.9 runs), with and
+  without interventions; one seed first, 3 seeds once the shape is clear.

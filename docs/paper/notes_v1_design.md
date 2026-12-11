@@ -96,3 +96,23 @@ Causes and fixes:
 | 5 neither C nor D | 0 brakes in 121 videos |
 
 Next: the full benchmark (conf_bench, rho 1 / 0.9), do-pairs, CS, frozen method, no-int ablation, baselines.
+
+## Baseline: old defaults, no interventions (`sumo_confv_{100,90}/sync/20261211-162451_conf_bench`)
+
+eps 0 (no perception noise). P / R / FA/min at every budget (0.25-1.5 identical):
+
+| rho | test | R (rule) | R + timing | GBM (val thr.) |
+|---|---|---|---|---|
+| 1 | independent | `veh.any:hw>=2.4 & veh.largest:Brake@[0-5)` | 0.660 / 1.000 / 0.77 | 0.545 / 0.529 / 0.67 |
+| 1 | **flipped** | same | 0.485 / 1.000 / **1.59** | **0.000 / 0.000 / 1.53** |
+| 0.9 | independent | `veh.lead:Brake@{[0-5),[5-10)}` (the true rule) | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 |
+| 0.9 | flipped | same | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 |
+
+- **rho 1: both are fooled.** The rules take "the largest vehicle brakes" (the truck is the largest whenever it is
+  there). It is a *binding* shortcut: without the truck, `largest` binds the lead car, so the rule still detects
+  every brake (recall 1.0), but every truck-only brake is a false alarm (flipped FA 1.59). The GBM is fooled
+  completely: flipped recall 0 at its val threshold (and at its test threshold up to budget 1).
+- **rho 0.9: no confounding left.** The 10% decorrelated train videos (C without D, D without C: 116 + 112) are
+  enough for both: the rules find `veh.lead:Brake`, the GBM is perfect too. V1's confounding is all or nothing
+  between rho 1 and 0.9 (unlike B1b). A dial between (0.95, 0.98, 0.99) would show where it breaks.
+- Next (running on gallus, `v1all`): frozen settings with interventions, no-int, GBM / former baselines, CS.
