@@ -487,3 +487,8 @@ counterexample videos of the rho 0.9 data (a prim_rules option), val / test / do
   45 -> 41 videos.
 - First curve: V1 rho 0.9, eps 0, N = 0 / 5 / 10 / 20 / 50 (all = the `_frozen` / `_noint` rho 0.9 runs), with and
   without interventions; one seed first, 3 seeds once the shape is clear.
+- (2026-12-11, user: are rho 0.99 / 0.95 meaningful, given rho 0.9 is already easy?) Yes, but no new simulation:
+  thinning the rho 0.9 data to N counterexamples is statistically the same as simulating rho ~ 1 - N / 2040 (V1:
+  0.99 ~ N 20, 0.975 ~ N 50, 0.95 ~ N 100). The x-axis of the paper: N (what decides learnability; rho alone
+  hides the data size), with the effective rho annotated. The report now gives the effective train rho
+  (P(D|C), P(not D|not C) after thinning). Add N = 100 to the curve.

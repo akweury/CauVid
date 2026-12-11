@@ -2729,9 +2729,18 @@ def main():
                    "kept_val": sum(p_ in keep_ for p_ in paths["val"])}
         for s_ in ("train", "val"):
             paths[s_] = [p_ for p_ in paths[s_] if p_ not in drop_]
+        cd_ = Counter()                     # the effective rho of the thinned train split: P(D | C), P(not D | not C)
+        for p_ in paths["train"]:
+            c_ = _conf(p_)
+            if c_ is not None:
+                cd_[(bool(c_["cause"]), bool(c_["distractor"]))] += 1
+        pdc = cd_[(True, True)] / max(cd_[(True, True)] + cd_[(True, False)], 1)
+        pnn = cd_[(False, False)] / max(cd_[(False, False)] + cd_[(False, True)], 1)
+        cx_info.update(rho_eff=round((pdc + pnn) / 2, 4), p_d_given_c=round(pdc, 4), p_nd_given_nc=round(pnn, 4))
         print(f"[Prim] --pr_counterex {args.pr_counterex}: {len(keep_)} of {len(pool_)} counterexample videos kept "
               f"(train {cx_info['kept_train']}, val {cx_info['kept_val']}); train {len(paths['train'])}, val "
-              f"{len(paths['val'])} videos", flush=True)
+              f"{len(paths['val'])} videos; effective train rho {cx_info['rho_eff']:.3f} (P(D|C) {pdc:.3f}, "
+              f"P(not D|not C) {pnn:.3f})", flush=True)
     ego_labels = [a for a in labels_json["av_action_labels"] if a != args.pr_head]
     # the label vocabulary per group (labels seen on a group in >= MIN_LABEL_FRAMES frames of 300 train videos)
     _init(labels_json, {}, ego_labels, args.pr_head, args.pr_neg_keep, [])
@@ -5165,7 +5174,8 @@ def main():
           + (f" An alarm episode counts for an onset only if it began at most {MAX_EARLY / FPS:g} s before it "
              f"(--pr_max_early)." if MAX_EARLY else ""
           + (f" **Counterexamples (--pr_counterex): {cx_info['kept']} of {cx_info['available']} decorrelated videos "
-             f"kept (train {cx_info['kept_train']}, val {cx_info['kept_val']}; seed {cx_info['seed']}).**"
+             f"kept (train {cx_info['kept_train']}, val {cx_info['kept_val']}; seed {cx_info['seed']}); effective "
+             f"train rho {cx_info['rho_eff']:.3f}.**"
              if cx_info else ""))
           + (f" An alarm detects an onset only if it comes >= {MIN_LEAD / FPS:g} s before it (--pr_min_lead; the "
              f"last {MIN_LEAD / FPS:g} s before an onset are ignored)." if MIN_LEAD else ""), "",
