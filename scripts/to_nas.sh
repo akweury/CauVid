@@ -13,9 +13,11 @@ NAS=${NAS:?set NAS to the shared folder}
 DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$EXP
 OUT=/storage-01/ml-jsha/CauVid_output/roadpp/$EXP
 DST=$NAS/cauvid_transfer
-mkdir -p "$DST/data/$EXP" "$DST/output/$EXP"
+mkdir -p "$DST/data" "$DST/output/$EXP"
 echo "[nas] sizes:"; du -sh "$DATA" "$OUT" 2>/dev/null || true
-rsync -a --info=progress2 --exclude render/ "$DATA/" "$DST/data/$EXP/"
+# (2026-12-11) an exp may have no dataset of its own (the _flip exps reuse it: only their split / atoms differ) or no
+# output yet (the _do datasets): copy what exists
+[ -d "$DATA" ] && rsync -a --info=progress2 --exclude render/ "$DATA/" "$DST/data/$EXP/" || echo "[nas] no dataset dir $DATA"
 for d in step_dataset_output runs rule_lab baselines; do
   [ -e "$OUT/$d" ] && rsync -a --info=progress2 "$OUT/$d" "$DST/output/$EXP/"
 done
@@ -26,4 +28,6 @@ if [ "$FULL" = full ]; then
       rsync -a "$c" "$DST/concept_truth_cache/$(basename "$(dirname "$c")")/"
   done
 fi
+SC=/storage-01/ml-jsha/CauVid_output/roadpp/_search_cache       # (2026-12-11) keyed by the data: safe to share
+[ -d "$SC" ] && mkdir -p "$DST/output/_search_cache" && rsync -a "$SC/" "$DST/output/_search_cache/"
 echo "[nas] done: $DST ($(du -sh "$DST" | cut -f1))"
