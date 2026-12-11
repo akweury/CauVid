@@ -48,7 +48,7 @@ Columns:
 | B1 | ✅ | ✅ | ✅ 0 / 40 changed | ⚠️ 0.00 (rho 1 and 0.9, every eps): not confounded at the events | ✅ | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14 |
 | B1b | ✅ | ✅ | ✅ 2 / 46 changed | ⚠️ 0.02-0.07 (rho 1 and 0.9): weak at the events | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 10-17 |
 | V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | ✅ 1.00 (rho 1), 0.00-0.79 (rho 0.9) | ✅ binding passes: P 1.00, FA 0 (rho 1) | ✅ fooled with noise (FA 1.61) | ✅ rho 1 fooled (flipped R 0.00, FA 1.53); rho 0.9 perfect | ✅ ban recovers; data does not | ✅ none fooled; ban recovers | `notes_v1_design.md` |
-| V1g | 🔄 code, routes checked | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1g_design.md` |
+| V1g | 🔄 full generation | ✅ small run 3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1g_design.md` |
 | V2 | 🔄 design | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v2_design.md` |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
@@ -69,6 +69,8 @@ Columns:
 | V1 | 1 / 0.3 | 1.000 / 0.694 / 0.00 | 0.391 / 0.694 / 1.61 | 0.011 / 0.013 / 1.74 | 0.624 / 0.694 / 0.64 | 0.379 / 0.662 / 1.63 | 0.134 / 0.172 / 1.72 | 0.686 / 0.694 / 0.47 |
 
 ## Log
+
+- 2026-12-11: V1g small runs 1-3: close / far gaps tuned (3.0-3.8 s / 5.8-7.0 s, R3 gate 50 m); run 3 passes (truck Brake before 0.97 of the brakes, far-lead brakes about 5%); full grid 60 / 80 / 100 next.
 
 - 2026-12-11: V1 counterexample curve at eps 0.1: method flat (P 1.00, FA 0) up to eff. rho 0.992; the GBM never recovers (FA 0.66-1.51 up to eff. rho 0.956); no-int not monotone. From N 50 the method adds a weak "near junction" rule (FA 0.20 at N 100): to fix.
 

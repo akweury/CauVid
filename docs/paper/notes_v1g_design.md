@@ -98,3 +98,18 @@ view). The R3 gate stays 45 m. Small run 2 next.
 Criterion 5: at about 29 m, car following still brakes the ego about 0.5 s after the lead. The lead's own Brake label
 has the same timing (same trigger), so the *true* rule is limited too, not only the shortcut. Fix: close 3.0-3.8 s
 (about 33-42 m), R3 gate 50 m, far 5.8-7.0 s (about 63-77 m, inside the 80 m view). Small run 3 next.
+
+## Small run 3 (`sumo_confg_t3`; close 3.0-3.8 s, far 5.8-7.0 s, R3 gate 50 m): passes
+
+| criterion | result |
+|---|---|
+| 1 trigger | 1.00: pass |
+| 2 lead brakes & close -> ego brake | 1.00 in every role: pass |
+| 3 lead brakes & far -> no ego brake | train 0.06 (3 / 53), ind 1 / 7, flip 0. The gap at the trigger was > 50 m in these videos, so they are car-following brakes after the far lead slowed down (E label false): accepted as label noise of about 5% |
+| 4 lead does not brake -> no brake | 0: pass |
+| 5 truck Brake in [o-2 s, o-0.5 s] (E + D) | train 0.97, ind 0.78; first truck Brake a median 0.9 s before (range -1.8 .. -0.5 s), as V1: pass |
+| 6 gap at the trigger | close 33-35 m (all <= 50), far 63-71 m (<= 50 m in 0.00-0.05): pass |
+| 7 D-only: truck brakes without an ego brake | 60 / 60: as designed |
+
+The reference distance literal is now `veh.lead:z<50` (default Z_CUTS; close ~33-42 m, far ~63-77 m), not `hw<4`.
+Next: the full grid `sumo_confg_{60,80,100}` (conf_bench), do-pairs, frozen / no-int / baselines, `--pr_trace`.
