@@ -70,6 +70,8 @@ Columns:
 
 ## Log
 
+- 2026-12-11: V1 counterexample curve at eps 0.1: method flat (P 1.00, FA 0) up to eff. rho 0.992; the GBM never recovers (FA 0.66-1.51 up to eff. rho 0.956); no-int not monotone. From N 50 the method adds a weak "near junction" rule (FA 0.20 at N 100): to fix.
+
 - 2026-12-11: V1g (graded V1, `--confound_kind vehvehg`, `--confound_ps`) written; route-level probabilities checked; small run next.
 
 - 2026-12-11: V2 design draft (red light vs oncoming cars stopping; split signal program for counterexamples); new scene criterion 6 (no cue without an event) from the B1 / B1b lesson.

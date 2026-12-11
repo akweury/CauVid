@@ -174,3 +174,58 @@ Counterexample curve (eps 0, rho 0.9 data thinned, `_cx<N>` with interventions, 
 perfect at every N, with or without interventions (the `centre` tie again), so **at eps 0 the curve only measures the
 GBM**: flipped P / R / FA: N 0: 0.256 / 0.363 / 1.65; 5: 0.486 / 1.000 / 1.58; 10: 0.766 / 1.000 / 0.46; 20: 0.870
 / 0.898 / 0.20; 50: 0.902 / 0.987 / 0.16. Next: the curve at eps 0.1, where the no-int rules fail.
+
+### Counterexample curve at eps 0.1 (`sumo_confv_90`, thinned; `_cx1_<N>` with interventions, `_cxn1_<N>` without; gallus 2026-12-11)
+
+Flipped test, budget 0.25, P / R / FA/min (the GBM is the same in both, it does not use interventions):
+
+| N | eff. rho | method | no-int | GBM | no-int R |
+|---|---|---|---|---|---|
+| 0 | 1.000 | **1.000 / 0.904 / 0.00** | 0.483 / 0.911 / 1.45 | 0.086 / 0.096 / 1.51 | `veh.any:size_steady & veh.largest:Brake@[0-20)` |
+| 5 | 0.999 | **1.000 / 0.904 / 0.00** | 0.514 / 0.911 / 1.28 | 0.474 / 0.911 / 1.51 | `veh.any:size_steady & veh.any:Brake` |
+| 10 | 0.996 | **1.000 / 0.904 / 0.00** | 0.917 / 0.911 / 0.12 | 0.610 / 0.911 / 0.87 | `veh.any:Brake & veh.largest:size_steady` |
+| 20 | 0.992 | **1.000 / 0.904 / 0.00** | 0.917 / 0.911 / 0.12 | 0.486 / 0.911 / 1.44 | `veh.any:Brake@[0-20) & veh.largest:size_steady` |
+| 50 | 0.978 | 0.979 / 0.911 / 0.03 | 0.688 / 0.898 / 0.61 | 0.673 / 0.911 / 0.66 | `veh.any:closing>0.076 & veh.any:Brake@[0-5)`; `veh.largest:v_obj<11 & veh.largest:Brake@[0-5)` |
+| 100 | 0.956 | 0.872 / 0.911 / 0.20 | 0.535 / 0.879 / 1.14 | 0.615 / 0.911 / 0.85 | as N 50 + `bk:dist_junction<83` |
+
+Method's R: `veh.centre:Brake` (N 0: unwindowed; else `@[0-5)`). From N 50 on, a second rule is added:
+`ego:speed>0.05 & bk:dist_junction<100@[0-20)` ("moving near a junction").
+
+Findings:
+1. **With interventions, the method is flat and perfect up to eff. rho 0.992** (P 1.00, FA 0). The recall of 0.90 is
+   the noise ceiling (the lead car missing in 10% of the videos).
+2. **The GBM never recovers at eps 0.1 within this range** (FA 0.66-1.51 for every N <= 100, eff. rho >= 0.956). At
+   eps 0 it recovered by N 20 (FA 0.20). Noise on the cause makes the truck worth more to it.
+3. **No-int rules: not monotone.** They are fooled at N 0-5 (FA 1.3-1.5), fine at N 10-20 (FA 0.12), and worse
+   again at N 50-100 (FA 0.61 / 1.14).
+   - They always pick `veh.any:Brake` (lead OR truck). In the noisy videos (lead car not perceived) they also pick a
+     truck rule (`veh.largest:Brake & ...`).
+   - One seed per point. The non-monotone part may be variance or the hp choice on val; seeds needed.
+4. **The method's weak point: the "near junction" rule.** From N 50 on, R adds
+   `ego:speed>0.05 & bk:dist_junction<100`, which explains the noisy videos' brakes by nothing about the scene.
+   - It costs FA 0.03 / 0.20, and it is the same rule that gave the frozen rho 0.9 eps 0.1 run its FA 0.28 (worse
+     than no-int there).
+   - This contradicts "few concise rules; imprecision is blamed on missing predicates, not patched with weak rules"
+     (`concise-rules-imperfect-predicates`). The precise cover accepts it on its val precision.
+   - To fix: require a rule to name a scene agent or event, or test that it is stable across the val envs
+     (`--pr_envs`), or count it as a missing-information onset instead.
+
+#### The "near junction" rule (`ego:speed>0.05 & bk:dist_junction<100@[0-20)`): not a val-overfit, a confounded proxy (2026-12-11)
+
+User's question: why would "moving and entering 100 m of the junction -> brake" be wrong? It is not wrong as a rule
+type. The test is whether it holds. In V1 the ego drives straight on a priority main road, and no junction mechanism
+brakes it.
+- It is not the winner's curse: 14 candidates, 53 / 54 val onsets.
+- Adding it costs R FA on the *independent* test too: 0 -> 0.18; flipped 0 -> 0.34.
+- The new FAs fall almost only in videos without a brake: ind 16 videos (13 without an onset), flip 36 (34 without).
+  There are more on flip, where D-only videos are more frequent. So the rule's firing correlates with the truck's
+  brake (D) by some mechanism, unverified; a guess is clip timing or the ego's speed profile.
+- Why val cannot catch it: after `--pr_counterex` thinning, val has the same confounding as train (by design). Any
+  proxy of D passes val. More val splits, a larger val or a smaller train do not change this (the user's objection
+  to the "split val in two" proposal, which is withdrawn).
+- Why the interventions do not catch it: the entity intervention re-reads the do arm with the truck's boxes deleted
+  and bans the atoms that change. This rule uses ego / bk atoms, which do not change, so it is never tested.
+  A D-proxy that does not read the distractor's own boxes is a gap of the entity mode.
+- Next: `scripts/fp_by_cell.py` on the server (FA per (cause, distractor) cell, N 20 vs N 100) confirms the cell.
+  Then find the mechanism, and test the rule's *firing* in the re-simulated do arms (do(truck) present vs absent),
+  not only the truck's atoms.
