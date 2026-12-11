@@ -676,3 +676,34 @@ Plan:
      (13a).
 4. Synonyms with equal TP / FP are already kept as ties (strict dominance). They must stay a class (the
    representative slots), because they can differ under interventions.
+
+### 13d. Symmetry of suspicion, and many shortcuts (user, 2026-12-11, on V2)
+
+User: if the model suspects "the oncoming car stops -> I stop" as a shortcut, should it not equally suspect "red ->
+I stop"? And with hundreds or thousands of shortcuts, is that where the method fails?
+
+1. **Yes, the suspicion is symmetric.** From observational data, red and the oncoming stop are indistinguishable at
+   rho 1. The disagreement analysis flags the *pair*, not one side. Only intervention outcomes break the symmetry:
+   - do(remove the oncoming car): the ego still brakes, so the oncoming stop is no cause;
+   - do(light green): the ego does not brake, so red is a cause.
+   No prior says which one is the shortcut.
+2. **Honest gap of the current pipeline:** the do-pairs exist only for the designed distractor
+   (`--pr_int_agent vehd`); the method's request picks a *class* (veh), but the benchmark decides which entity can
+   be intervened on. To be fair, both sides must be offered: do-pairs on every candidate entity / class (V2: the
+   oncoming car and the light; the simulator has `remove_vehicle` and `tl_green`), and the method must choose the
+   target from the tied set (13a: requests from the equivalence set).
+3. **Many shortcuts: the cost scales with entity groups, not with rules.**
+   - Observational data already removes refuted shortcuts (B1 / B1b: CS 0). Only the tied ones need interventions.
+   - One do(entity) tests every rule that reads that entity's atoms at once. Thousands of shortcut rules over K
+     entity groups need at most K interventions.
+   - With group testing (do() on half of the groups at once) about log2 K, if one group is causal and effects are
+     additive.
+4. **Where it really fails** (to state in the paper):
+   - (a) tied explanations whose entity cannot be intervened on (in the real world: lights, weather);
+   - (b) shortcuts that are not tied to any entity, e.g. selection or clip-timing proxies (the V1 "near junction"
+     rule). Entity interventions never test them;
+   - (c) interactions (the cause needs several groups together), where group testing needs more interventions;
+   - (d) more tied groups than the intervention budget.
+   In those cases the method should output the tied set with its certificate, not a single rule (13a).
+5. Experiment idea (scalability, the user's paper B): K distractor groups (K = 1, 2, 5, 10, 20) tied with the cause;
+   interventions needed (adaptive / group testing) vs K, and accuracy at a fixed budget.

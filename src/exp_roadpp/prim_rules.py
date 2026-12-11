@@ -545,6 +545,17 @@ def truth_cols(vid, T):
 
 
 BK_NOISE = float(os.environ.get("PR_BK_NOISE", 0) or 0)   # --pr_bk_noise (the workers read the environment)
+
+
+def tl_missed(vid):
+    """--pr_tl_noise (2026-12-11, V2): the ego's red light is missed by perception for the whole video with prob. eps
+    (env PR_TL_NOISE; drawn per source video, do-pair arms as their source): the signal head's Red / Amber labels read
+    Green (_video_rows) and bk: red -> green (bk_cols). Deterministic per video, the same for every model and split."""
+    eps = float(os.environ.get("PR_TL_NOISE", 0) or 0)
+    if eps <= 0:
+        return False
+    src_ = re.sub(r"__ped[01]$", "", vid)
+    return np.random.default_rng(zlib.crc32(f"tlnoise:{src_}".encode())).random() < eps
 BK_STATE = ["bk:must_yield", "bk:has_priority", "bk:ped_priority", "bk:turn_next", "bk:turn_left", "bk:turn_right",
             "bk:in_junction"]
 # the continuous navigation / odometry quantities (concept_loop.QUANT names -> atom stems); their cut points are the
@@ -594,6 +605,8 @@ def bk_cols(vid, T):
         allway, prio, main = q("jc_allway") > 0.5, q("jc_priority") > 0.5, q("ego_main_road") > 0.5
         side = q("ego_main_road") < 0.5
         red, green = q("tl_red") > 0.5, q("tl_green") > 0.5
+        if tl_missed(vid):                          # --pr_tl_noise: the red light perceived as green
+            red, green = np.zeros_like(red), green | red
         stop_c = allway | (prio & side)             # the junction control says: stop (no light)
         go_c = prio & main
         eps = BK_NOISE
@@ -1140,6 +1153,15 @@ def _video_rows(path):
                 for fr_ in data["frames"].values():
                     fr_["annos"] = {k: a for k, a in (fr_.get("annos") or {}).items()
                                     if not str(a.get("tube_uid", "")).endswith(end_)}
+    if tl_missed(vid):              # --pr_tl_noise (2026-12-11, V2): the signal head's Red / Amber read Green
+        ac_ = label_names(_G["labels"], "action")
+        red_ = {ac_.index(x) for x in ("Red", "Amber") if x in ac_}
+        if red_ and "Green" in ac_:
+            g_ = ac_.index("Green")
+            for fr_ in data["frames"].values():
+                for a_ in (fr_.get("annos") or {}).values():
+                    if str(a_.get("tube_uid", "")).endswith("-__tl__"):
+                        a_["action_ids"] = [g_ if i_ in red_ else i_ for i_ in a_.get("action_ids") or []]
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
     add_headway(vid, T, agents)
@@ -2559,6 +2581,10 @@ def main():
                              "video with this probability the control is perceived wrong for the whole video - a "
                              "stop junction as main road (bk:must_yield off, has_priority on) or the main road as a "
                              "stop junction; deterministic per video, the same for the rules, the GBM and every split")
+    parser.add_argument("--pr_tl_noise", type=float, default=0.0,
+                        help="(2026-12-11, V2) perception noise on the cause: per video with this probability the ego's "
+                             "red light is missed for the whole video (the signal head's Red / Amber labels read Green, "
+                             "bk:must_yield from the light off, bk:has_priority on); deterministic per source video")
     parser.add_argument("--pr_trace", type=str, default="",
                         help="json {rules: [{name, rule: [atoms]}]}: where each rule drops out (search beam / "
                              "children, keep test, near-copy pruning); a section of the report")
@@ -2679,6 +2705,7 @@ def main():
     BK_NOISE = args.pr_bk_noise
     os.environ["PR_BK_NOISE"] = str(BK_NOISE)           # the workers (bk_cols)
     os.environ["PR_OBJ_DROP"] = args.pr_obj_drop        # the workers (_video_rows)
+    os.environ["PR_TL_NOISE"] = str(args.pr_tl_noise)   # the workers (_video_rows, bk_cols)
     MIN_HISTORY = args.pr_event_lead if args.pr_min_history < 0 else args.pr_min_history
     os.environ["PR_MIN_HISTORY"] = str(MIN_HISTORY)      # the workers (process_full)
     if args.pr_complete == "auto":

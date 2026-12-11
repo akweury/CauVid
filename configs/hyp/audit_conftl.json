@@ -1,0 +1,11 @@
+{"true": [
+  {"name": "H1 red & moving", "rule": ["tl.largest:Red", "ego:AV-Mov"]},
+  {"name": "H1 red onset [0-20) & moving", "rule": ["tl.largest:Red@[0-20)", "ego:AV-Mov"]},
+  {"name": "H1 must yield & moving", "rule": ["bk:must_yield", "ego:AV-Mov"]}],
+ "shortcut": [
+  {"name": "S oncoming (any) brakes & moving", "rule": ["veh.any:Brake@[0-20)", "ego:AV-Mov"]},
+  {"name": "S oncoming (centre) brakes & moving", "rule": ["veh.centre:Brake@[0-20)", "ego:AV-Mov"]},
+  {"name": "S oncoming (largest) brakes & moving", "rule": ["veh.largest:Brake@[0-20)", "ego:AV-Mov"]}],
+ "other": [
+  {"name": "A a vehicle in view & moving", "rule": ["veh.count>=1", "ego:AV-Mov"]},
+  {"name": "S oncoming brakes & red", "rule": ["veh.any:Brake@[0-20)", "tl.largest:Red", "ego:AV-Mov"]}]}

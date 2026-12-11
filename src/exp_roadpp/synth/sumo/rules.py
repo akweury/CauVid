@@ -69,6 +69,11 @@ V1 = {"to_end_m": (45.0, 65.0), "min_to_end_m": 25.0, "min_ego_pos_m": 25.0, "ma
 # has precision ~p_close. The lead car departs close (~25-35 m) or far (~55-75 m, `traffic.DEFAULTS["v1g"]`); the
 # trigger allows gaps up to max_gap_m. The truck is in every video and brakes only if its type id ends in "B".
 V1G = {"r3_max_gap_m": 50.0, "max_gap_m": 95.0}       # (small run 2: 45 m with close leads at ~29 m)
+# V2 script (2026-12-11, confound_kind "tlveh"): the junction's signal is all green (no amber) from the first step;
+# once per video, when the ego is tlv_d0 m (its <param>, `traffic.tlv_items`) before its stop line, its links turn red
+# if tlv_c and the oncoming arm's links turn red if tlv_d (the rest stay green); the state is then held (the program
+# no longer switches). The ego and the oncoming car "vehd" stop by SUMO's own driver model; lane changes off.
+TLV = {"params": ("tlv_c", "tlv_d", "tlv_d0")}
 R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
       "min_speed": 2.0, "speed_drop": 4.0, "decel": 3.0}
 
@@ -219,7 +224,8 @@ class RuleEngine:
         self.extra = set(extra_rules)
         self.script = script            # "vehveh" / "vehvehg": the V1 / V1g scene script (`_vehveh`)
         self.lc_off = set()             # V1: vehicles whose lane changes are switched off
-        self.v1 = None                  # V1: the script's trigger (time, gap, who braked)
+        self.v1 = None                  # V1: the script's trigger (time, gap, who braked); V2: the lights' switch
+        self.tlv = None                 # V2: (tls, the ego's params) once read
         if env is not None and env not in R3_SHIFT["envs"]:
             raise ValueError(f"shift environment {env!r}, known: {SHIFT_ENVS}")
         self.env = env
@@ -253,13 +259,15 @@ class RuleEngine:
         self._execute(t, world)
         if self.script in ("vehveh", "vehvehg"):
             self._vehveh(t, world)
+        elif self.script == "tlveh":
+            self._tlveh(t, world)
         ego = world["veh"].get("ego")
         if self.env is not None and ego:
             self._lead_brakes(t, world, ego)
         seen = observe.visible(observe.Camera(ego), observe.scene_agents(world, "ego")) if ego else {}
         ahead = {vid for vid in seen if vid in world["veh"]
                  and abs((world["veh"][vid]["angle"] - ego["angle"] + 180.0) % 360.0 - 180.0) < 45.0}
-        if self.script not in ("vehveh", "vehvehg"):     # V1: no hazard stops (they braked the ego without C or D)
+        if self.script not in ("vehveh", "vehvehg", "tlveh"):     # V1 / V2: no hazard stops (braked without C, D)
             self._r2(t, world, ahead)
         if ego and "R5" in self.extra:
             self._r5(t, world, ego, seen)
@@ -382,6 +390,45 @@ class RuleEngine:
                 v = world["veh"][vid]
                 target = max(v["speed"] - drop, 0.0)
                 tv.slowDown(vid, target, max(0.5, (v["speed"] - target) / V1["decel"]))
+
+    # -------------- V2 (confound_kind tlveh): the ego's and the oncoming arm's lights --------------
+    def _tlveh(self, t, world):
+        tl = self.traci.trafficlight
+        tv = self.traci.vehicle
+        if self.tlv is None:                        # first step: all green (before the oncoming car may arrive)
+            tls = tl.getIDList()[0]
+            tl.setRedYellowGreenState(tls, "G" * len(tl.getRedYellowGreenState(tls)))
+            self.tlv = {"tls": tls}
+        for vid in ("ego", "vehd"):
+            if vid in world["veh"] and vid not in self.lc_off:
+                tv.setLaneChangeMode(vid, 0)
+                self.lc_off.add(vid)
+        ego = world["veh"].get("ego")
+        if self.v1 is not None or not ego or ego["road"].startswith(":") or not ego["road"].endswith("2C"):
+            return
+        if "c" not in self.tlv:
+            par = {k: tv.getParameter("ego", k) for k in TLV["params"]}
+            if not par["tlv_d0"]:
+                raise RuntimeError("tlveh: the ego has no tlv_* params (traffic.write_routes)")
+            self.tlv.update(c=par["tlv_c"] == "1", d=par["tlv_d"] == "1", d0=float(par["tlv_d0"]),
+                            route=list(tv.getRoute("ego")))
+        to_end = ego["lane_len"] - ego["lane_pos"]
+        if to_end > self.tlv["d0"]:
+            return
+        ego_in = ego["road"]
+        opp_in = self.tlv["route"][1][2:] + "2C"           # the ego goes straight: its exit arm is the oncoming arm
+        tls = self.tlv["tls"]
+        state = list(tl.getRedYellowGreenState(tls))
+        for i, lk in enumerate(tl.getControlledLinks(tls)):
+            e_ = lk[0][0].rsplit("_", 1)[0] if lk else None
+            if (e_ == ego_in and self.tlv["c"]) or (e_ == opp_in and self.tlv["d"]):
+                state[i] = "r"
+        tl.setRedYellowGreenState(tls, "".join(state))
+        d = world["veh"].get("vehd")
+        self.v1 = {"t": round(t, 1), "to_end": round(to_end, 1), "cause": self.tlv["c"], "dist": self.tlv["d"],
+                   "vehd": d is not None,
+                   "vehd_to_end": (round(d["lane_len"] - d["lane_pos"], 1) if d and d["road"] == opp_in else None),
+                   "vehd_road": d["road"] if d else None}
 
     # -------------- shift benchmark: the cue of R3 and spontaneous lead brakes --------------
     def _shift_drivers(self, world):

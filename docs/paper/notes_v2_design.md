@@ -75,3 +75,49 @@ What V2 tests, compared with E1 and V1:
 - `prim_rules.py`: `--pr_tl_noise` (open choice 1).
 - `conf_check.py`: criterion 6; cue label `Brake`, cause label `Red`.
 - configs: `sumo_conftl_{100,90}[_flip].json`, `configs/hyp/audit_conftl.json`, `trace_conftl.json`.
+
+## Decisions (user, 2026-12-11)
+
+- One oncoming car (not 1-2).
+- No amber: the ego's and the oncoming link switch straight between green and red.
+- Noise on the cause: yes, `--pr_tl_noise eps` (a missed red for the whole video: the TL box's Red label and
+  `bk:must_yield` both read green).
+- do-pairs on **both** sides: do(remove the oncoming car) and do(light green for the ego). The method picks the
+  target from the tied set (notes_experiments_plan sec. 13d).
+- P_s / R_s dial (as V1g): **yes** (`--confound_ps`; default P_s = R_s). R_s = P(D | C): with R_s < 1 the ego has red
+  while the oncoming side has green (a lagging split phase); P_s = P(C | D): with P_s < 1 the oncoming side has red while
+  the ego has green. (1, 1) = the perfect shortcut (only interventions separate it); (0.8, 0.8) / (0.6, 0.6) = the
+  partial-shortcut regime of notes_experiments_plan sec. 13. Plan: (1, 1) and 0.9 first, then 0.8 / 0.6.
+
+## Implementation (2026-12-11)
+
+- `traffic.py`: `CONF_KINDS` / `DET_KINDS` + `tlveh`, `SCRIPT_KINDS`; `set_scene`: traffic_light only, 2 lanes, arms
+  12-16 s (>= 130 m); `DEFAULTS["tlv"]` (d0 45-65 m, lead_m 8-22 m, min_dd 25 m, p_cause 0.5, speed factor 0.9);
+  `tlv_items` (the oncoming car `vehd`, a Car, deterministic driver, from the ego's exit arm, departure planned from
+  the edge lengths so that it is dd = max(d0 - lead_m, 25) m before its stop line at the switch: SUMO's drivers brake
+  late, at ~v^2 / 2b, so the one closer to its stop line brakes first, ~0.7-2 s before the ego). C, d0, lead_m, D
+  drawn in this order from the seed; the engine reads C, D, d0 from the ego's `<param>`s (tlv_c, tlv_d, tlv_d0).
+  The P(D | C), P(D | not C) of the dial: `confound_probs_g` with P(E) = p_cause.
+- do-pairs: `confound_do` (distractor: arm 1 the car present and its light red, arm 0 the car gone) and
+  `confound_do_cause` (cause: arm 1 the ego red, arm 0 green; forced after D was drawn from the source's C, so D is
+  the same in both arms). `run.py --do_from ... --do_target distractor|cause`; the arms keep the names `__ped1` /
+  `__ped0`, so `prim_rules --pr_int` reads both (cause side: `--pr_int_agent __tl__`; the signal head's tube id).
+- `rules.py`: `TLV`, `RuleEngine._tlveh`: all links "G" from the first step (before the oncoming car arrives); when
+  the ego is d0 before its stop line, its approach's links -> "r" if C, the oncoming approach's -> "r" if D; held
+  (no release). R2 off. Record in `meta.confound.v1`: t, ego / oncoming m to the stop line, C, D.
+- `run.py`: clip mode `depart` only for tlveh (the red is held: a junction clip would wait 150 s); the switch then
+  falls ~3-13 s into the clip, the ego's brake ~1-3 s later.
+- `prim_rules.py --pr_tl_noise eps`: per source video with prob. eps the red is missed for the whole video (the
+  signal head's Red / Amber -> Green in the boxes; bk red -> green, so `bk:must_yield` off, `bk:has_priority` on).
+- `scripts/conf_check.py`: a V2 table per (role, C, D): triggered, ego brake, TL Red in [o-2 s, o], oncoming Brake
+  in [o-2 s, o-0.5 s], distances at the switch, and the oncoming Brake onset - ego onset offsets.
+- Configs: `sumo_conftl_{100,90,80,60}[_flip].json`, `configs/hyp/audit_conftl.json`, `trace_conftl.json` (only
+  one vehicle in view: veh.any / centre / largest are all the oncoming car).
+- Local route-file check (no SUMO): train (1, 1) -> P(D | C) 1.000, P(C | D) 1.000; (0.6, 0.6) -> R_s 0.605, P_s
+  0.587; ind ~0.5; flip as specified. do(distractor) arms differ only in the oncoming car's line; do(cause) arms only
+  in tlv_c.
+
+Risk to check in the small run: the camera's MAX_RANGE is 80 m. At the oncoming car's brake onset the two cars are
+~65-85 m apart (ego ~30-40 m + junction ~15-20 m + oncoming ~21 m), so its Brake may start out of view; the window
+[o-2 s, o-0.5 s] should still see it (~55-75 m). If criterion 4 fails: smaller lead_m or a lower decel of the
+oncoming car (it then brakes earlier, but farther away).

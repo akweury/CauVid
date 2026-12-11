@@ -192,8 +192,8 @@ def generate_one(job):
         meta.update(env=env, lead_brakes=sim["lead_brakes"])
     if info.get("confound"):
         meta["confound"] = info["confound"]
-        if sim.get("v1") is not None or info["confound"].get("kind") in traffic.VEH_KINDS:
-            meta["confound"]["v1"] = sim.get("v1")      # V1: when the lead car / truck braked (None: never)
+        if sim.get("v1") is not None or info["confound"].get("kind") in traffic.SCRIPT_KINDS:
+            meta["confound"]["v1"] = sim.get("v1")      # V1: when the lead car / truck braked; V2: the lights' switch
     return _write_video(out, vid, frames, num_frames, sim["firings"], labels_json, meta)
 
 
@@ -542,19 +542,22 @@ def do_one(job):
     """One source video of the confounding benchmark -> two re-simulations with its seed, routes, map and clip window:
     <vid>__ped1 with the distractor pedestrian forced on, <vid>__ped0 forced off (traffic `confound_do`; the
     pedestrian's position is drawn in both, so they differ only in its presence). The ego's brakes come from the
-    simulation: the interventional outcome, not an assumption. Returns the pair's record."""
-    src, out, vid, result, net_file, spec, labels_json = job
+    simulation: the interventional outcome, not an assumption. Returns the pair's record. job[7] (V2, --do_target):
+    "cause" forces the ego's light instead (arm 1 red, arm 0 green; the same arm names)."""
+    src, out, vid, result, net_file, spec, labels_json = job[:7]
+    target = job[7] if len(job) > 7 else "distractor"
+    do_key = "confound_do_cause" if target == "cause" else "confound_do"
     try:
         start = int(round(result["clip"]["start_s"] / simulate.DT))
         window = (start, start + result["frames"])
         rec = {"vid": vid, "cause": result["confound"]["cause"], "source_distractor": result["confound"]["distractor"],
-               "status": "ok", "onsets": {}}
+               "status": "ok", "onsets": {}, "target": target}
         ego = {}
         for arm in (1, 0):
             rng = random.Random(result["seed"])
             route_file = out / "sumo" / f"{vid}__ped{arm}.rou.xml"
             info = traffic.write_routes(route_file, rng, spec=traffic.with_edge_lengths(spec, net_file), clip_s=simulate.CLIP_FRAMES * simulate.DT,
-                                        params={**(_conf_params(result) or {}), "confound_do": bool(arm)})
+                                        params={**(_conf_params(result) or {}), do_key: bool(arm)})
             sim = simulate.simulate(net_file, route_file, result["seed"], rng, info["ego_depart"],
                                     result["clip"]["mode"], simulate.CLIP_FRAMES, (), force_window=window)
             frames = sim["frames"]
@@ -598,6 +601,8 @@ def do_dataset(args, src, out):
                       gen_args.get("confound_kind"), gen_args.get("confound_ps"))
     if gen_args.get("confound") is None:
         raise SystemExit(f"[SUMO] --do_from {src.name}: not a confounding benchmark (no --confound)")
+    if args.do_target == "cause" and gen_args.get("confound_kind") != "tlveh":
+        raise SystemExit("--do_target cause: V2 only (--confound_kind tlveh: the ego's light forced red / green)")
     vids = sorted(json.loads(Path(args.do_split_file).read_text())["splits"][args.do_split])
     random.Random(17).shuffle(vids)
     maps = json.loads((src / "meta" / "maps.json").read_text())
@@ -614,8 +619,9 @@ def do_dataset(args, src, out):
         if per_class[c_] >= args.do_max:
             continue
         per_class[c_] += 1
-        jobs.append((src, out, vid, result, src / "sumo" / maps["maps"][m]["net"], maps["maps"][m]["spec"], labels_json))
-    print(f"[SUMO] do(distractor) pairs of {len(jobs)} videos of {src.name} ({args.do_split}; must stop "
+        jobs.append((src, out, vid, result, src / "sumo" / maps["maps"][m]["net"], maps["maps"][m]["spec"], labels_json,
+                     args.do_target))
+    print(f"[SUMO] do({args.do_target}) pairs of {len(jobs)} videos of {src.name} ({args.do_split}; must stop "
           f"{per_class[True]}, not {per_class[False]}) -> {out}")
     with Pool(args.workers) as pool:
         recs = list(tqdm_iter(pool.imap_unordered(do_one, jobs), len(jobs)))
@@ -627,7 +633,7 @@ def do_dataset(args, src, out):
         {**{k: v for k, v in maps.items() if k != "videos"},
          "videos": {f"{v}__ped{a}": maps["videos"][v] for v in ok for a in (1, 0)}}))
     (out / "meta" / "do_pairs.json").write_text(json.dumps(
-        {"source": src.name, "split": args.do_split, "pairs": ok,
+        {"source": src.name, "split": args.do_split, "target": args.do_target, "pairs": ok,
          "failed": Counter(r["status"] for r in recs if r and r.get("status") != "ok")}, indent=1, default=str))
     arms = sorted(ok, key=lambda v: ok[v]["order"])
     (out / "meta" / "do_split.json").write_text(json.dumps(
@@ -895,6 +901,10 @@ def main():
     parser.add_argument("--do_split_file", default=None, help="a split json ({'splits': {...}}) of the videos to use")
     parser.add_argument("--do_split", default="train")
     parser.add_argument("--do_max", type=int, default=100, help="pairs per cause class (must stop / not) at most")
+    parser.add_argument("--do_target", default="distractor", choices=["distractor", "cause"],
+                        help="(2026-12-11, V2) what the pairs intervene on: the distractor (arms __ped1 / __ped0: present "
+                             "/ gone) or the cause (tlveh: the ego's light red / green; the same arm names, so prim_rules "
+                             "--pr_int reads them as before, with --pr_int_agent __tl__)")
     parser.add_argument("--cut_s", type=float, default=20.0)
     parser.add_argument("--cut_overlap_s", type=float, default=CUT_OVERLAP_S)
     parser.add_argument("--num", type=int, default=3000, help="simulations at most (with --targets: stop earlier "
@@ -920,7 +930,7 @@ def main():
                              "crossing pedestrian pedc, the distractor a sidewalk pedestrian pedd (same class); pedwait: B1b, the "
                              "distractor waits at the crossing (Wait2X) in the same window as the cause's crossing")
     parser.add_argument("--confound_ps", type=float, default=None,
-                        help="(2026-12-11, V1g: --confound_kind vehvehg) the shortcut's precision P_s = P(ego brake event "
+                        help="(2026-12-11, V1g: --confound_kind vehvehg; V2: tlveh) the shortcut's precision P_s = P(ego brake event "
                              "| the truck brakes) in train; --confound is its recall R_s = P(the truck brakes | event). "
                              "Default P_s = R_s; (1, 1) = V1's rho 1")
     parser.add_argument("--confound", type=float, default=None,
@@ -989,6 +999,8 @@ def main():
     version = GRID_VERSION if grid else SHIFT_VERSION if args.shift else VERSION
     clip_frames = _clip_frames(args)
     modes = ("depart",) if grid else simulate.CLIP_MODES          # long clips start at the departure
+    if args.confound is not None and args.confound_kind == "tlveh":
+        modes = ("depart",)     # V2: the red is held (no release): the clip from the departure, the switch mid-clip
     if args.split_only:
         index = json.loads((out / "meta" / "maps.json").read_text())
         _write_map_split(out, index["maps"], index["videos"])

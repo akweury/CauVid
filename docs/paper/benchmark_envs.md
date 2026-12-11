@@ -49,7 +49,7 @@ Columns:
 | B1b | ✅ | ✅ | ✅ 2 / 46 changed | ⚠️ 0.02-0.07 (rho 1 and 0.9): weak at the events | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 10-17 |
 | V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | ✅ 1.00 (rho 1), 0.00-0.79 (rho 0.9) | ✅ binding passes: P 1.00, FA 0 (rho 1) | ✅ fooled with noise (FA 1.61) | ✅ rho 1 fooled (flipped R 0.00, FA 1.53); rho 0.9 perfect | ✅ ban recovers; data does not | ✅ none fooled; ban recovers | `notes_v1_design.md` |
 | V1g | 🔄 full generation | ✅ small run 3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1g_design.md` |
-| V2 | 🔄 design | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v2_design.md` |
+| V2 | 🔄 generator written, small run pending | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v2_design.md` |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | M1 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
@@ -77,6 +77,7 @@ Columns:
 - 2026-12-11: V1g (graded V1, `--confound_kind vehvehg`, `--confound_ps`) written; route-level probabilities checked; small run next.
 
 - 2026-12-11: V2 design draft (red light vs oncoming cars stopping; split signal program for counterexamples); new scene criterion 6 (no cue without an event) from the B1 / B1b lesson.
+- 2026-12-11: V2 generator written (`--confound_kind tlveh`): one oncoming car, no amber, P_s / R_s dial (`--confound_ps`), noise on the cause `prim_rules --pr_tl_noise`, do-pairs on both sides (`run.py --do_target distractor|cause`); configs `sumo_conftl_{100,90,80,60}[_flip]`, `audit_conftl.json`, `trace_conftl.json`. Route-file check passes; small run `sumo_conftl_t` pending.
 
 - 2026-12-11: B1 `_cs2` (it had run; I checked the wrong folders): strongest-shortcut CS 0.00 everywhere; the reference shortcut `ped.count>=1` is refuted by the data (alone tp/fp 69/501). With B1b (0.02-0.07), only E1 (0.49-0.66) and V1 (1.00) are confounded at the event level.
 

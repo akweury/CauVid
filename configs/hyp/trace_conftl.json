@@ -1,0 +1,19 @@
+{"source": "2026-12-11 V2 (sumo_conftl_<R_s>, --confound_kind tlveh): one signalised junction, the ego straight, one oncoming car vehd (straight), no other traffic, no amber. When the ego is 45-65 m before its stop line its light turns red (C, p 0.5) and the oncoming arm's light turns red (D) with P(D|C)=R_s, P(C|D)=P_s in train; held. SUMO's own drivers stop (late, at ~v^2/2b); the oncoming car is planned 8-22 m closer to its stop line, so its Brake comes before the ego's. Only one vehicle in view: veh.any / centre / largest all name the oncoming car (no lead). The noise on the cause: prim_rules --pr_tl_noise (a missed red).",
+ "rules": [
+  {"name": "P1 H1 red & moving", "rule": ["tl.largest:Red", "ego:AV-Mov"]},
+  {"name": "P2 H1 red onset [0-20) & moving", "rule": ["tl.largest:Red@[0-20)", "ego:AV-Mov"]},
+  {"name": "P3 H1 must yield & moving", "rule": ["bk:must_yield", "ego:AV-Mov"]},
+  {"name": "P4 S oncoming (any) brakes & moving", "rule": ["veh.any:Brake@[0-20)", "ego:AV-Mov"]},
+  {"name": "P5 S oncoming (centre) brakes & moving", "rule": ["veh.centre:Brake@[0-20)", "ego:AV-Mov"]},
+  {"name": "P6 S oncoming (largest) brakes & moving", "rule": ["veh.largest:Brake@[0-20)", "ego:AV-Mov"]},
+  {"name": "P7 S oncoming brakes & red", "rule": ["veh.any:Brake@[0-20)", "tl.largest:Red", "ego:AV-Mov"]},
+  {"name": "P8 A a vehicle in view", "rule": ["veh.count>=1", "ego:AV-Mov"]}
+ ],
+ "hypotheses": [
+  {"name": "H1 cause: red", "rule": ["tl.largest:Red", "ego:AV-Mov"]},
+  {"name": "H1b cause: must yield (bk)", "rule": ["bk:must_yield", "ego:AV-Mov"]},
+  {"name": "H2 red OR oncoming brakes", "any_of": [["tl.largest:Red", "ego:AV-Mov"], ["veh.any:Brake@[0-20)", "ego:AV-Mov"]]},
+  {"name": "H3 oncoming brakes", "rule": ["veh.any:Brake@[0-20)", "ego:AV-Mov"]},
+  {"name": "H3b oncoming brakes & red", "rule": ["veh.any:Brake@[0-20)", "tl.largest:Red", "ego:AV-Mov"]}
+ ]
+}
