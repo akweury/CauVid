@@ -245,7 +245,7 @@ audits (the highest CS over the shortcut references):
 | B1 confp | 1 / 0.9 | 0.00 | 0.00 | 0.00 | shortcut alone ~100 / 540 false episodes |
 | E2 B1b confpw | 1 / 0.9 | 0.00 | 0.00 | 0.00 | shortcut alone ~50 / 300 false episodes; `Wait2X & moving` co-detects 81%, but alone 3 / 289 |
 
-**Correction of section 1:** B1b is *not* strongly confounded at the event level. The waiting distractor is there
+**Correction of section 1 (itself corrected on 2026-12-11, see `notes_b1_design.md` sec. 17: the `_noint` ablation shows B1b IS confounded; the simple refs below underestimate it):** B1b is *not* strongly confounded at the event level. The waiting distractor is there
 before 92% of the brakes (high c), but it also waits in many moments without a brake:
 - cause videos where the clip misses the crossing (about 55%);
 - the seconds before and after the brake.
@@ -264,3 +264,86 @@ P(cue | event) high **and** P(cue | no event) low. That means triggering the cue
 e.g. the distractor steps to the curb when the cause steps onto the crossing in the ego's view), and a cause whose
 brake always follows (the R1 brake when the crossing is in view, p 0.9). That gives the second dial: P(cue | no
 event).
+
+## 7. Scope: which real-world case do the experiments cover, how common and how important? (discussion 2026-12-11)
+
+**Covered:** an *observable, separable entity* co-occurs with the cause in the training data (object-level
+spurious co-occurrence), and the world can be re-simulated without it.
+
+| aspect | our setting | in reality | easier / harder |
+|---|---|---|---|
+| strength of the correlation | rho = 1 / 0.9 (worst case) | usually partial (rho 0.5-0.8) | ours is harder |
+| number of confounders | one, strong | many weak, diffuse cues | ours is much easier |
+| kind of confounder | a discrete entity, removable | also scene-level (weather, place, time), outcome proxies, common effects | ours covers one kind |
+| perception | clean labels, noise only on the cause (eps) | noisy detection of everything, annotation artefacts | ours is easier |
+| cause | one, (nearly) deterministic | several, stochastic, interacting | ours is easier |
+| interventions | re-simulation available | often unavailable | ours is easier |
+
+So it is the **worst case of correlation strength inside the structurally simplest family**. It is not the hardest
+real case, and it covers one kind of shortcut.
+
+Other kinds of shortcut, not covered yet:
+1. **Causal confusion / outcome proxies**: the ego's own state (speed already dropping), others reacting to the
+   ego. A known, central problem in driving imitation learning (de Haan et al. 2019, "Causal confusion in imitation
+   learning"). The disagreement analysis already flags "no agent differs" there, but there is no entity to
+   intervene on.
+2. **Scene-level confounders** (weather, time of day, location / city bias): very common in real datasets (domain
+   shift). Interventions would be scene-attribute changes, not entity removal.
+3. **Common effects of an upstream cause** (pedestrian intention -> looking at the road *and* crossing): predictive
+   even under the observational distribution; only interventions separate them.
+4. **Perception-induced shortcuts**: detector errors or annotation artefacts that correlate with the label.
+
+**How common and how important is the covered case?**
+- With large, varied data, perfect object-level confounding is rare.
+- **With rare events and little data it is likely by chance.** With only 10-30 examples of a rare manoeuvre, some
+  non-causal object or attribute co-occurs with all of them, simply by chance. That is exactly the
+  limited-data / rare-event setting of direction 1, and the safety-critical long tail. Accidental perfect
+  confounding is then a frequent failure, not a corner case.
+- Importance: a shortcut that holds on all the training examples fails exactly on the rare decorrelated test case,
+  which in driving is the safety-relevant one.
+
+**Experiments to strengthen the scope claim:**
+- (a) **How often does accidental confounding arise?** Sample k = 10 / 30 / 100 events of a head from realistic data
+  (SUMO normal traffic; ROAD++ labels) and measure how often a non-causal atom is as precise as the cause on the
+  sample but not on the full data. This quantifies "how common" empirically and motivates the paper.
+- (b) Partial confounding and several weak distractors (rho 0.5-0.9; 2-3 distractor classes).
+- (c) Outcome proxies / causal confusion (ego-state atoms): state as a limitation, or extend with interventions on
+  the ego's past (a different intervention type).
+- (d) A scene-level confounder via class interventions (e.g. weather in a simulator) if time allows.
+- Paper scope sentence: "object-level spurious co-occurrence, the dominant failure when learning rules from few
+  examples of rare events"; the other kinds go into limitations / future work.
+
+## 8. Decision (user, 2026-12-11): targeted B1-family experiments first, SUMO v8 as the final mixed check
+
+- No weather / scene-level and no perception-shortcut experiments.
+- **Final check:** the original mixed SUMO v8 data (normal traffic with the injected rules R1-R5) as one mixed
+  experiment at the end.
+- **Before that:** several targeted, single-factor variants around B1 (like B1 / B1b), each accepted only by the
+  method-free checks (scene checks + confounding strength). The goal: see how far the method goes, one factor at a
+  time.
+
+Proposed B1 family (each one changes one factor against B1b):
+
+| id | factor | design | what it tests |
+|---|---|---|---|
+| B1c | **strong timed confounding** | the distractor's cue (steps to the curb / starts walking towards the road) is *triggered by the event*, via TraCI: about 1 s before the cause steps onto the crossing in the ego's view, and only then | CS near 1, same class; the shortcut is even earlier than the cause |
+| B1d | lead-time dial | the cue's lead before the event: fixed 1 s / uniform 0-4 s / uniform 0-8 s | strength vs lead variance |
+| B1e | false-cue dial | P(cue without an event) = 0 / 0.1 / 0.3 | strength vs observational refutability |
+| B1f | two distractors | a waiting pedestrian + a cyclist with the same timing | budget pooled by class (2 targets x k) |
+| B1g | binding | the distractor close to the ego, the cause far: `ped.any:close & ped.any:xing` mixes two persons | selectors vs single-variable binding (paper B link) |
+
+Before B1c: make the confounding strength independent of hand-written shortcut refs ("strongest shortcut": the best
+rule over all atoms except those describing the cause, found by deleting the cause's boxes and re-reading).
+
+### 6a. Strongest-shortcut confounding strength (code 2026-12-11)
+
+- `--pr_audit` + `--pr_cs_cause_agent <tube suffix>` (the cause's boxes deleted from the val videos, which are then
+  re-read) and / or `--pr_cs_exclude <stems>` (the cause's atom stems set false).
+- Every candidate rule is scored on the val videos without the cause. The `--pr_cs_top` (200) best by val
+  detections x precision are paired with the first true reference, and CS is computed as in sec. 6.
+- The highest CS is the environment's confounding strength. It is a lower bound: the candidates are the search pool.
+- Report section "Strongest shortcut"; JSON `audit.cs_strongest`.
+- Smoke test (toy): removing the R3 car `c1` gives a best shortcut `ped.any:h>0.01` with CS 0.00. Excluding only the
+  stem `veh.any:Brake` gives CS 1.00 through `veh.centre:Brake`: the cause seen through another selector.
+  **Lesson: stem exclusion must list every atom that describes the cause; entity deletion is safer.** For E1 (no
+  cause entity): `bk:must_yield,bk:has_priority`.

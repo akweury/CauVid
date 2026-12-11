@@ -413,3 +413,26 @@ P / R / FA/min:
      without `--pr_int` (tag `_noint`).
   3. The scene took 5 design iterations (timing, wary type, edge lengths, deterministic ego, exit-arm cause). They
      are scene fixes judged by scene statistics only, never by the method's results.
+
+## 17. B1b ablation without interventions (`sumo_confpw_{100,90}/sync/20261211-0947xx_conf_noise_noint`)
+
+The frozen flags without `--pr_int` (precise R, hp select, audit on). Flipped @0.25, P / R / FA/min:
+
+| rho / eps | no interventions | frozen (2 do-pairs) | GBM |
+|---|---|---|---|
+| 1 / 0 | 1.000 / 0.478 / 0.00 | **1.000 / 0.899 / 0.00** | 0.993 / 0.912 / 0.00 |
+| 1 / 0.1 | 0.484 / 0.780 / **0.56** | **1.000 / 0.799 / 0.00** | 0.674 / 0.805 / 0.27 |
+| 1 / 0.3 | 0.602 / 0.648 / **0.29** | **1.000 / 0.629 / 0.00** | 0.990 / 0.629 / 0.00 |
+| 0.9 / 0 | 1.000 / 0.819 / 0.00 | 0.966 / 0.887 / 0.02 | 0.766 / 0.994 / 0.22 |
+| 0.9 / 0.1 | 0.800 / 0.775 / **0.13** | **1.000 / 0.750 / 0.00** | 0.907 / 0.812 / 0.06 |
+| 0.9 / 0.3 | 0.711 / 0.569 / **0.16** | **0.980 / 0.613 / 0.01** | 0.983 / 0.656 / 0.01 |
+
+- **The interventions are what removes the shortcut.** Without them, R carries the distractor's rules in 5 of 6
+  settings: `ped.largest:Wait2X@[20-40) & ped.any:z<50 & !MovTow` (val P 0.94, 101 onsets), and several
+  `... & !ped.any:Mov*` rules (= a pedestrian standing still: the waiting distractor). Flipped FA/min rises to
+  0.13-0.56. With 2 do-pairs: 0.00-0.02.
+- The audit (step 2) requested do(ped) in every no-intervention run too (9-51 pairs). The diagnosis was right.
+- **Correction of `notes_experiments_plan.md` sec. 6:** CS = 0 for B1b came from the hand-written shortcut refs
+  (`Wait2X & moving`, `pedestrian in view & moving`), which are imprecise alone. Conjunctions with timing / geometry
+  atoms are precise (0.94). B1b *is* confounded at the event level, just not by the simple refs. The
+  "strongest shortcut" CS (search over all atoms except the cause's) is therefore necessary, not optional.

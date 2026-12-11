@@ -2459,6 +2459,12 @@ def main():
     parser.add_argument("--pr_audit_min_share", type=float, default=0.5,
                         help="disagreement diagnosis: an explanation competes if it detects >= this share of the val onsets "
                              "of the group's widest explanation (similar amount of data); only competitors are paired")
+    parser.add_argument("--pr_cs_cause_agent", type=str, default="",
+                        help="(2026-12-11) strongest-shortcut confounding strength: the cause's tube suffix (e.g. pedc); "
+                             "its boxes are deleted from the val videos before the candidates are scored")
+    parser.add_argument("--pr_cs_exclude", type=str, default="",
+                        help="... or / and the cause's atom stems set false (e.g. bk:must_yield,bk:has_priority)")
+    parser.add_argument("--pr_cs_top", type=int, default=200, help="candidates paired with the true reference")
     parser.add_argument("--pr_audit_train_support", type=int, default=20,
                         help="disagreement diagnosis: train rows an exclusive region needs for the train verdict")
     parser.add_argument("--pr_audit_support", type=int, default=3,
@@ -3333,8 +3339,87 @@ def main():
                 conf_rows.append({"true": d_["A"], "shortcut": d_["B"], "c": c_, "q": q_, "s_alone": v_["B_only"][:2],
                                   "p": p_, "cs": c_ * min(q_, 1.0) * p_})
             conf_rows.sort(key=lambda r_: -r_["cs"])
+            # (2026-12-11) the STRONGEST shortcut: hand-written shortcut refs underestimate the confounding (B1b: the
+            # refs gave CS 0, yet without interventions R took Wait2X conjunctions of val P 0.94). Every candidate
+            # rule is evaluated on the val videos with the cause removed (--pr_cs_cause_agent: its boxes deleted and
+            # the video re-read; --pr_cs_exclude: the cause's atom stems set false, e.g. bk:must_yield), so a rule
+            # can only fire through the rest of the scene; its CS against the first true reference is computed and
+            # the highest one reported (a lower bound of the truly strongest shortcut: the candidates are the pool).
+            cs_strong = []
+            t_true = next((r_ for r_ in refs if r_["kind"] == "true" and r_.get("t") is not None), None)
+            if t_true is not None and (args.pr_cs_cause_agent or args.pr_cs_exclude):
+                t_cs = time.time()
+                excl_ = [x.strip() for x in args.pr_cs_exclude.split(",") if x.strip()]
+                K0_ = len(names) - len(neg_of)
+                ex_pos = np.array([any(names[j].split("@")[0] == e or names[j].split("@")[0].startswith(e)
+                                       for e in excl_) for j in range(K0_)], dtype=bool) if excl_ else None
+                if args.pr_cs_cause_agent:
+                    dr_c = (Path(truth["cache_dir"]).parent if truth is not None and truth.get("cache_dir")
+                            else args.output_dir) / f"cs_drop_{args.exp}_{args.pr_cs_cause_agent}"
+                    (dr_c / "gt").mkdir(parents=True, exist_ok=True)
+                    cpaths = []
+                    for f_ in paths["val"]:
+                        d_ = json.loads(Path(f_).read_text())
+                        for fr_ in d_["data"]["frames"].values():
+                            fr_["annos"] = {b_: a_ for b_, a_ in (fr_.get("annos") or {}).items()
+                                            if not str(a_.get("tube_uid", "")).endswith(f"-{args.pr_cs_cause_agent}")}
+                        o_ = dr_c / "gt" / Path(f_).name
+                        o_.write_text(json.dumps(d_))
+                        cpaths.append(str(o_))
+                    (dr_c / "gt" / "label.json").write_text((Path(paths["val"][0]).parent / "label.json").read_text())
+                    if truth is not None and truth.get("world_dir"):
+                        tenv_c = json.loads(os.environ.get("PR_TRUTH_ENVS") or "{}")
+                        tenv_c.setdefault(str(dataset), {k: truth[k] for k in ("world_dir", "dataset", "cache_dir")})
+                        tenv_c[str(dr_c)] = tenv_c[str(dataset)]        # the same world, only the boxes differ
+                        os.environ["PR_TRUTH_ENVS"] = json.dumps(tenv_c)
+                    xc_ = []
+                    with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                             initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep,
+                                                       names, (), extra, inv, names_prim, truth, bk, ac)) as ex_c:
+                        for _v, Xf, _Bf, _o, _a in fmap(ex_c, process_full, cpaths):
+                            xc_.append(Xf)
+                else:
+                    xc_ = [Xv[:, :K0_].copy() for Xv, _o, _a in vfr]
+                if len(xc_) == len(vfr):
+                    xcs = []
+                    for Xf in xc_:
+                        Xf = Xf.copy()
+                        if ex_pos is not None:
+                            Xf[:, ex_pos] = False
+                        xcs.append(np.concatenate([Xf, ~Xf[:, neg_src], np.ones((len(Xf), 1), bool)], axis=1))
+                    tot_ = np.zeros((len(R), 3), np.int64)
+                    for vi, (Xv, o_, a_) in enumerate(vfr):
+                        tp_, fp_, det_ = rule_events(xcs[vi], R, o_, np.asarray(a_, bool), args.pr_episode_gap,
+                                                     args.pr_event_lead)
+                        tot_ += np.stack([tp_, fp_, det_], 1)
+                    prc_c = tot_[:, 0] / np.maximum(tot_[:, 0] + tot_[:, 1], 1)
+                    top_ = np.argsort(-(tot_[:, 2] * prc_c), kind="stable")[:args.pr_cs_top]
+                    for ci in top_:
+                        if tot_[ci, 2] == 0:
+                            continue
+                        rr_ = list(rules[ci])
+                        pv_ = np.zeros((3, 2), np.int64)
+                        for vi, (Xv, o_, a_) in enumerate(vfr):
+                            mt_ = Xv[:, list(t_true["t"])].all(1)
+                            mc_ = xcs[vi][:, rr_].all(1)
+                            pv_ += pair_events(mt_, mc_, o_, np.asarray(a_, bool), args.pr_episode_gap,
+                                               args.pr_event_lead)
+                        det_t = pv_[0][0] + pv_[2][0]
+                        c_ = pv_[2][0] / max(det_t, 1)
+                        q_ = (pv_[1][0] + pv_[2][0]) / max(det_t, 1)
+                        nS = int(pv_[1][0] + pv_[1][1])
+                        p_ = 1.0 if nS == 0 else float(_bn.cdf(pv_[1][0], nS, args.pr_min_prec))
+                        cs_strong.append({"shortcut": text(rules[ci]), "c": c_, "q": q_, "s_alone": [int(pv_[1][0]),
+                                          int(pv_[1][1])], "p": p_, "cs": c_ * min(q_, 1.0) * p_,
+                                          "val_prec_without_cause": float(prc_c[ci]), "val_det": int(tot_[ci, 2])})
+                    cs_strong.sort(key=lambda r_: -r_["cs"])
+                    print(f"[Prim] strongest shortcut (cause removed: {args.pr_cs_cause_agent or ''} "
+                          f"{args.pr_cs_exclude}): CS {cs_strong[0]['cs'] if cs_strong else 0:.2f} "
+                          f"({cs_strong[0]['shortcut'] if cs_strong else '-'}); {len(top_)} candidates scored; "
+                          f"{time.time() - t_cs:.0f} s", flush=True)
             return {"refs": refs, "pool": {"candidates": len(rules), "kept": len(kept)}, "groups": grp_rep,
-                    "confounding": conf_rows, "disagree": dis_rep,
+                    "confounding": conf_rows, "cs_strongest": cs_strong[:10],
+                    "cs_true_ref": t_true["name"] if t_true else None, "disagree": dis_rep,
                     "funnel": {"groups": len(groups), "rashomon": n_rash, "out": n_out, "screened": n_scr,
                                "ambiguous": n_amb}, "folds": args.pr_audit_folds, "boot": args.pr_audit_boot,
                     "time_s": time.time() - t_a}
@@ -5372,6 +5457,18 @@ def main():
             for r_ in audit_rep["confounding"]:
                 md.append(f"| `{r_['true']}` | `{r_['shortcut']}` | {r_['c']:.2f} | {r_['q']:.2f} | "
                           f"{r_['s_alone'][0]}/{r_['s_alone'][1]} | {r_['p']:.3f} | **{r_['cs']:.2f}** |")
+        if audit_rep.get("cs_strongest"):      # (2026-12-11) the strongest shortcut
+            md += ["", f"### Strongest shortcut (cause removed: {args.pr_cs_cause_agent or '-'} / "
+                       f"{args.pr_cs_exclude or '-'}; true reference: {audit_rep.get('cs_true_ref')})", "",
+                   "Every candidate rule evaluated on the val videos with the cause removed (it can fire only through "
+                   f"the rest of the scene); the {args.pr_cs_top} best by val detections x precision paired with the "
+                   "true reference as above. The highest CS is the confounding strength of the environment (a lower "
+                   "bound: the candidates are the pool).", "",
+                   "| shortcut (cause removed) | val P / detections without the cause | c | q | alone tp/fp | p | CS |",
+                   "|---|---|---|---|---|---|---|"]
+            for r_ in audit_rep["cs_strongest"][:8]:
+                md.append(f"| `{r_['shortcut']}` | {r_['val_prec_without_cause']:.2f} / {r_['val_det']} | {r_['c']:.2f} | "
+                          f"{r_['q']:.2f} | {r_['s_alone'][0]}/{r_['s_alone'][1]} | {r_['p']:.3f} | **{r_['cs']:.2f}** |")
         if audit_rep.get("disagree"):    # (2026-12-10) the disagreement diagnosis
             md += ["", "### Disagreement diagnosis: competing explanations, where they alarm alone (diagnosis only)", "",
                    f"Per pair A / B, per EVENT (2026-12-10): val onsets detected by A only / B only / both, and false "
