@@ -192,6 +192,8 @@ def generate_one(job):
         meta.update(env=env, lead_brakes=sim["lead_brakes"])
     if info.get("confound"):
         meta["confound"] = info["confound"]
+        if sim.get("v1") is not None or info["confound"].get("kind") == "vehveh":
+            meta["confound"]["v1"] = sim.get("v1")      # V1: when the lead car / truck braked (None: never)
     return _write_video(out, vid, frames, num_frames, sim["firings"], labels_json, meta)
 
 
@@ -913,7 +915,7 @@ def main():
     parser.add_argument("--leads", type=str, default=None,
                         help="scripted scene (2026-12-07): vehicles ahead of the ego on its first edge, \"n\" or \"lo-hi\" "
                              "(ids lead, lead2, ...; no other traffic, no pedestrians)")
-    parser.add_argument("--confound_kind", type=str, default="stop", choices=["stop", "pedped", "pedwait"],
+    parser.add_argument("--confound_kind", type=str, default="stop", choices=list(traffic.CONF_KINDS),
                         help="(2026-12-10) stop: the cause is the junction control (pair 1); pedped: B1, the cause is a "
                              "crossing pedestrian pedc, the distractor a sidewalk pedestrian pedd (same class); pedwait: B1b, the "
                              "distractor waits at the crossing (Wait2X) in the same window as the cause's crossing")

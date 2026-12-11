@@ -52,6 +52,12 @@ R4 = {"p": 1.0, "free_turns": "scenario.TURN_WEIGHTS"}
 # ("hidden at the trigger", logged) need memory, the visible ones do not. (sumo_grid_v2's R5 braked
 # only for hidden pedestrians, which the rule language cannot say: it has no negation.)
 # Ego only: every driver's view at every step would be too slow (R1 / R3 views are computed on triggers).
+# V1 script (2026-12-11, confound_kind "vehveh"): not an injected rule but the scene's body events. Once per video,
+# when the ego is >= ego_pos_m into its approach edge and the lead car "vehc" is gap_m ahead of it in its lane (and
+# >= min_to_end_m before the junction), the lead car brakes (drop m/s at decel) if it is the cause (type id ends in
+# "B"), and the truck "vehd" in the adjacent lane brakes at the same moment if present (the distractor). The ego
+# brakes by R3 (it sees the lead car's brake onset); the truck is never in its lane. Draws keyed per video.
+V1 = {"ego_pos_m": (15.0, 40.0), "gap_m": (8.0, 50.0), "min_to_end_m": 25.0, "drop": (4.0, 7.0), "decel": 3.5}
 R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
       "min_speed": 2.0, "speed_drop": 4.0, "decel": 3.0}
 
@@ -190,7 +196,7 @@ def is_mov(v):
 
 
 class RuleEngine:
-    def __init__(self, traci, rng, extra_rules=(), env=None, keyed=False):
+    def __init__(self, traci, rng, extra_rules=(), env=None, keyed=False, script=None):
         """extra_rules: rules beyond R1-R3, e.g. ("R5",) on grids (R4 lives in the routes). env: the shift
         benchmark's environment of the video (R3_SHIFT["envs"]), None otherwise."""
         self.traci = traci
@@ -200,6 +206,9 @@ class RuleEngine:
         self.keyed = keyed
         self.key_seed = zlib.crc32(repr(rng.getstate()).encode())
         self.extra = set(extra_rules)
+        self.script = script            # "vehveh": the V1 scene script (`_vehveh`)
+        self.lc_off = set()             # V1: vehicles whose lane changes are switched off
+        self.v1 = None                  # V1: the script's trigger (time, gap, who braked)
         if env is not None and env not in R3_SHIFT["envs"]:
             raise ValueError(f"shift environment {env!r}, known: {SHIFT_ENVS}")
         self.env = env
@@ -231,6 +240,8 @@ class RuleEngine:
             self._cues(t, world, brake_new)
         self._triggers(t, world, crossing_new, brake_new)
         self._execute(t, world)
+        if self.script == "vehveh":
+            self._vehveh(t, world)
         ego = world["veh"].get("ego")
         if self.env is not None and ego:
             self._lead_brakes(t, world, ego)
@@ -326,6 +337,30 @@ class RuleEngine:
             if entry["executed"]:
                 target = max(v["speed"] - spec["speed_drop"], 0.0)
                 self.traci.vehicle.slowDown(entry["agent"], target, max(0.5, (v["speed"] - target) / spec["decel"]))
+
+    # -------------- V1 (confound_kind vehveh): the lead car's and the truck's brake --------------
+    def _vehveh(self, t, world):
+        tv = self.traci.vehicle
+        for vid in ("ego", "vehc", "vehd"):
+            if vid in world["veh"] and vid not in self.lc_off:
+                tv.setLaneChangeMode(vid, 0)            # nobody leaves its lane: the truck never becomes a lead
+                self.lc_off.add(vid)
+        ego, c = world["veh"].get("ego"), world["veh"].get("vehc")
+        if self.v1 is not None or not ego or not c or c["road"] != ego["road"] or ego["road"].startswith(":"):
+            return
+        r_ = random.Random(f"{self.key_seed}|V1")
+        s0, drop = r_.uniform(*V1["ego_pos_m"]), r_.uniform(*V1["drop"])
+        gap = c["lane_pos"] - ego["lane_pos"]
+        if (ego["lane_pos"] < s0 or not V1["gap_m"][0] <= gap <= V1["gap_m"][1]
+                or c["lane_len"] - c["lane_pos"] < V1["min_to_end_m"]):
+            return
+        cause = tv.getTypeID("vehc").endswith("B")
+        self.v1 = {"t": round(t, 1), "gap": round(gap, 1), "cause": cause, "truck": "vehd" in world["veh"]}
+        for vid, on in (("vehc", cause), ("vehd", self.v1["truck"])):
+            if on:
+                v = world["veh"][vid]
+                target = max(v["speed"] - drop, 0.0)
+                tv.slowDown(vid, target, max(0.5, (v["speed"] - target) / V1["decel"]))
 
     # -------------- shift benchmark: the cue of R3 and spontaneous lead brakes --------------
     def _shift_drivers(self, world):

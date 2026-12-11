@@ -51,7 +51,9 @@ DEFAULTS = {
     "confound": None,           # controlled confounding (2026-12-08): rho = P(distractor | cause) in the train videos
     "confound_role": None,      # per video (params): train / ind / flip
     "confound_do": None,        # per video (params): True / False forces the distractor (an intervention), None: drawn
-    "confound_kind": "stop",    # stop: pair 1 (must stop vs a sidewalk pedestrian); pedped: B1; pedwait: B1b (2026-12-10)
+    "confound_kind": "stop",    # stop: pair 1 (must stop vs a sidewalk pedestrian); pedped: B1; pedwait: B1b (2026-12-10);
+                                # vehveh: V1 (2026-12-11, lead car brakes vs a truck braking in the adjacent lane)
+    "vehveh_gap_s": (1.5, 3.0), # V1: s the lead car "vehc" (and the truck "vehd") depart before the ego
     "pedped_t": (-6.0, -3.0),   # B1: s before the ego reaches the stop line that pedc steps onto the crossing
     "pedwait_t": (5.0, 8.0),    # B1b: s before the ego reaches the stop line that pedd should reach the corner
                                 # (planned). Small runs 2026-12-10: (1, 4) -> Wait2X before 0.02 of the brakes, it came
@@ -157,6 +159,41 @@ def waiter_item(rng, p, spec, ego_route, pid="pedd"):
                 f'to="C2{a_in}" arrivalPos="{rng.uniform(3, 15):.1f}"/></person>')
 
 
+CONF_KINDS = ("stop", "pedped", "pedwait", "vehveh")
+DET_KINDS = ("pedped", "pedwait", "vehveh")     # do-pairs need a deterministic ego and keyed rule draws
+
+
+def _vtype_det(type_id, cls, speed_factor=0.9):
+    """(2026-12-11, V1) a vType without random draws (no rng consumed) and with deterministic driving (sigma 0,
+    speedDev 0): the cause and the distractor vehicles of V1 behave the same in both arms of a do-pair."""
+    vclass, _share, length, width, height, vmax, accel, decel = VEHICLE_CLASSES[cls]
+    attrs = {"id": type_id, "vClass": vclass, "length": length, "width": width, "height": height, "maxSpeed": vmax,
+             "accel": accel, "decel": decel, "sigma": 0, "tau": 1.2, "minGap": 2.5, "speedFactor": speed_factor,
+             "speedDev": 0}
+    return "<vType " + " ".join(f"{k}={quoteattr(str(v))}" for k, v in attrs.items()) + "/>"
+
+
+def vehc_item(rng, p, ego_route, brakes):
+    """V1's cause (2026-12-11): the lead car "vehc" in the ego's lane (lane 1), 1.5-3 s ahead; it is in every video,
+    it brakes once (the rule engine's V1 script, `rules.V1`) only if `brakes` - its type id ends in "B" then (the
+    engine reads it). The ego follows it and brakes by R3. (vType xml, (depart time, xml))."""
+    t0 = p["warmup"] - rng.uniform(*p["vehveh_gap_s"])
+    tid = f"Car__vehc{'B' if brakes else 'N'}"
+    return _vtype_det(tid, "Car"), (t0, f'<vehicle id="vehc" type="{tid}" depart="{t0:.1f}" departLane="1" '
+                                         f'departSpeed="max"><route edges="{ego_route[0]} {ego_route[1]}"/></vehicle>')
+
+
+def vehd_item(rng, p, ego_route, t_lead, pid="vehd"):
+    """V1's distractor (2026-12-11): a truck "vehd" in the lane left of the ego's (lane 2), departing with the lead
+    car (+-0.5 s), so it drives next to it; when present it brakes at the moment the lead car would (the engine's V1
+    script), whether the lead car does or not. It never enters the ego's lane (lane changes off), so it is no cause
+    of an ego brake. (vType xml, (depart time, xml))."""
+    t0 = t_lead + rng.uniform(-0.5, 0.5)
+    return _vtype_det("LarVeh__vehd", "LarVeh"), (t0, f'<vehicle id="{pid}" type="LarVeh__vehd" depart="{t0:.1f}" '
+                                                     f'departLane="2" departSpeed="max"><route edges="{ego_route[0]} '
+                                                     f'{ego_route[1]}"/></vehicle>')
+
+
 PED_SCENES = ("cross", "side", "turn", "mix")
 BIKE_SCENES = ("along", "cross", "hook", "mix")
 LEAD_CLASSES = ("Car", "MedVeh", "LarVeh", "Bus")
@@ -179,13 +216,15 @@ def set_scene(leads=None, cross=None, lead_only=False, ped=None, bike=None, bike
     if bike_class and bike_class not in ("Cyc", "Mobike"):
         raise ValueError(f"--bike_class {bike_class!r}: Cyc or Mobike")
     DEFAULTS["confound"] = None if confound is None else float(confound)
-    if confound_kind and confound_kind not in ("stop", "pedped", "pedwait"):
-        raise ValueError(f"--confound_kind {confound_kind!r}: stop, pedped or pedwait")
+    if confound_kind and confound_kind not in CONF_KINDS:
+        raise ValueError(f"--confound_kind {confound_kind!r}: one of {CONF_KINDS}")
     DEFAULTS["confound_kind"] = confound_kind or "stop"
     if confound is not None:            # the confounding pair: all-way stop / priority junctions, four arms
-        scenario.CONTROLS = ({"priority": 1.0} if DEFAULTS["confound_kind"] in ("pedped", "pedwait") else
+        scenario.CONTROLS = ({"priority": 1.0} if DEFAULTS["confound_kind"] in ("pedped", "pedwait", "vehveh") else
                              {"priority": 0.5, "allway_stop": 0.5})       # B1: the ego on the main road, no stops
         scenario.P_THREE_ARMS = 0.0
+        if DEFAULTS["confound_kind"] == "vehveh":      # V1: the truck drives in the lane left of the ego's
+            scenario.LANES = {2: 0.6, 3: 0.4}
     DEFAULTS["bike_scene"] = bike or None
     DEFAULTS["bike_class"] = bike_class or "Cyc"
     if (max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0 or DEFAULTS["ped_scene"] or DEFAULTS["bike_scene"]
@@ -351,7 +390,7 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         if sp_.get("control") == "priority" and sp_.get("main"):
             on_main = [r for r in straight if r[0][:-2] in sp_["main"]]
             on_side = [r for r in straight if r[0][:-2] not in sp_["main"]]
-            pedped_ = p.get("confound_kind") in ("pedped", "pedwait")
+            pedped_ = p.get("confound_kind") in DET_KINDS
             pool_ = (on_main if pedped_ or rng.random() < 0.5 else on_side) or straight
         else:
             pool_ = straight
@@ -363,13 +402,17 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     else:
         ego_route = rng.choice(ego_routes(all_routes, p.get("ego_straight")))
     types.append(_vtype("Car__ego", "Car", rng))
-    if p.get("confound") is not None and p.get("confound_kind") in ("pedped", "pedwait"):
+    if p.get("confound") is not None and p.get("confound_kind") in DET_KINDS:
         # (2026-12-10) do-pairs of B1 / B1b: an extra person shifts SUMO's random number stream, so the ego's
         # dawdling (sigma) and its drawn speed factor (speedDev) differed between the arms: in 13 of 44 B1 pairs
         # with a brake the brake count changed (conf2: 0 of 100; its stop brakes do not depend on timing). The
         # ego drives deterministically here (the values are still drawn, so the rng sequence is unchanged).
         types[-1] = re.sub(r'sigma="[^"]*"', 'sigma="0"', types[-1]).replace("/>", ' speedDev="0"/>')
+        if p.get("confound_kind") == "vehveh":      # V1: the ego as fast as the lead car (no closing in by speed)
+            types[-1] = re.sub(r'speedFactor="[^"]*"', 'speedFactor="0.9"', types[-1])
     lane = "best" if p.get("lead_only") or scripted(p) else "random"
+    if p.get("confound") is not None and p.get("confound_kind") == "vehveh":
+        lane = "1"                                  # V1: the ego in the right lane, behind the lead car
     items.append((p["warmup"], f'<vehicle id="ego" type="Car__ego" depart="{p["warmup"]:.1f}" departLane="{lane}" '
                                 f'departSpeed="max"><route edges="{ego_route[0]} {ego_route[1]}"/></vehicle>'))
     leads = p.get("leads") or (0, 0)
@@ -408,7 +451,13 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
     if p.get("confound") is not None:
         sp_ = spec or scenario.DEFAULT_SPEC
         pedped = p.get("confound_kind") in ("pedped", "pedwait")      # B1 / B1b: the cause is pedc
-        if pedped:              # B1: the cause is a crossing pedestrian, drawn (before the distractor) with p = 0.5
+        vehveh = p.get("confound_kind") == "vehveh"                    # V1: the cause is the lead car's brake
+        if vehveh:
+            cause = rng.random() < 0.5
+            vt_c, item_c = vehc_item(rng, p, ego_route, cause)
+            types.append(vt_c)
+            items.append(item_c)
+        elif pedped:              # B1: the cause is a crossing pedestrian, drawn (before the distractor) with p = 0.5
             cause = rng.random() < 0.5
             item_c = pedc_item(rng, p, spec, ego_route)     # drawn either way: the same draws in both do arms
             types.append('<vType id="ped_bold" vClass="pedestrian" jmIgnoreFoeProb="1" jmIgnoreFoeSpeed="100" '
@@ -418,8 +467,14 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         else:
             cause = sp_.get("control") == "allway_stop" or (sp_.get("control") == "priority" and bool(sp_.get("main"))
                                                              and ego_route[0][:-2] not in sp_["main"])
-        did_ = "pedd" if pedped else "ped"
+        did_ = "pedd" if pedped else "vehd" if vehveh else "ped"
         d_item = waiter_item if p.get("confound_kind") == "pedwait" else distractor_item
+        if vehveh:
+            def d_item(rng_, p_, spec_, ego_route_, pid_, _t=item_c[0]):
+                vt_d, it_d = vehd_item(rng_, p_, ego_route_, _t, pid_)
+                if vt_d not in types:
+                    types.append(vt_d)
+                return it_d
         if p.get("confound_kind") == "pedwait":     # a pedestrian that crosses only with a 20 s gap: it waits
             types.append('<vType id="ped_wary" vClass="pedestrian" jmTimegapMinor="20" impatience="0"/>')
         role = p.get("confound_role") or "train"

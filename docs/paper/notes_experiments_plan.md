@@ -411,3 +411,51 @@ use the do-pairs.
   epochs (`--pr_former_epochs`).
 - Difference from the AtomFormer: no per-agent tokens (the prim atoms are already aggregated by selectors).
 - Smoke (toy, 3 epochs): 659 atoms -> 8 tokens x 161 bases, 4 s; AP 0.48 (GBM 0.68 on the toy).
+
+## 10. Ten single-factor environments: the design table (discussion 2026-12-11)
+
+User (2026-12-11): set up 10 environments (E1, B1, B1b exist), spread over the simulator's classes (car, truck, bus,
+motorbike, bicycle, pedestrian, traffic light) and over kinds of cause, so the paper can show at a glance that the
+benchmark is broad and diverse. Before this: all environments had pedestrian distractors (a gap a reviewer would
+point at); B1c (stronger timing of B1b) becomes a dial of B1b, not an environment of its own.
+
+Facts that shape the design:
+- Atom classes (`prim_rules.GROUPS`): veh = Car / MedVeh / LarVeh (truck) / Bus; cyc = Cyc / Mobike; ped; tl.
+  Subclasses inside a group are not atoms: bus vs car differ only through size atoms (h, hw, ...).
+- Selectors: veh / cyc: any, centre, largest, lead (nearest in the ego's lane); ped: any, centre, largest; tl: largest.
+- Generator: traffic lights, R1 (pedestrian crossing), R2 (hazard lights), R3 (lead vehicle brakes), R5 (waiting
+  pedestrian); keyed draws + deterministic ego for do-pairs (B1). No bus stops / parking (a TraCI stop on a lane
+  instead).
+- Every environment: head AV-Brake (ego), rho 1 / 0.9, eps 0 / 0.1 / 0.3 on the cause, independent + flipped test,
+  do-pairs on the distractor, accepted only by scene checks + strongest-shortcut CS (method-free).
+
+| id | cause | distractor | class relation | the shortcut differs from the cause by | where the confounding comes from | plausible shortcut? | what it tests | status |
+|---|---|---|---|---|---|---|---|---|
+| E1 | junction control (must yield; bk, not an agent) | pedestrian on the sidewalk | different (bk vs ped) | agent class | injected rho | no | the simplest case: class-level ban suffices | done |
+| B1 | pedestrian crossing (ped) | pedestrian pacing at the curb (ped) | same group | action family (xing vs Mov) | injected rho | weak | ban scope must be the atom family, not the class | done |
+| B1b | pedestrian crossing (ped) | pedestrian waiting at the curb, timed with the event (ped) | same group | action family + earlier in time | injected, timed | **yes** | interventions are necessary (no-int R takes Wait2X, flipped FA 0.13-0.56) | done |
+| V1 | lead vehicle brakes (R3; car) | truck in the adjacent lane brakes at the same time (veh) | same group, **same family** (Brake) | role / selector (lead vs any) | injected rho | yes | binding: deleting the truck changes `veh.any:Brake` too; the true rule must survive via `veh.lead:Brake` | new |
+| V2 | red traffic light (tl) | oncoming vehicles stopping (veh) | different (tl vs veh) | agent class | **natural common cause** (the signal phase), no injection | yes | confounding the simulator produces by itself, not designed in | new |
+| V3 | cyclist entering the ego's lane (Cyc) | motorbike passing in the adjacent lane (Mobike) | same group (cyc), different subclass | role / position + speed | injected rho | yes | the cyc group; a subclass inside one group | new |
+| V4 | pedestrian stepping out from behind a stopped bus (ped, **occluded** at the brake) | the stopped bus (Bus, visible) | different (ped vs veh) | visibility over time: the cause is seen only earlier | natural (the bus occludes) + injected rho | **yes** | memory: the cause is in the past, the shortcut in the present | new |
+| M1 | two causes: pedestrian crossing OR lead vehicle brakes | waiting pedestrian, correlated with the pedestrian cause only | mixed | action family | injected rho | yes | a disjunctive truth: keep both true rules (complementary, case 3), remove only the shortcut | new |
+| M2 | pedestrian crossing (ped) | two distractors: waiting pedestrian + cyclist at the curb, both timed (ped, cyc) | mixed | class + family | injected, timed | yes | two targets: intervention budget pooled by class (2 targets x k) | new (= old B1f) |
+| A1 | the lead car brakes because a pedestrian crosses in front of it (R1 of another driver) | pedestrian on the other side of the road | different | class + position | injected rho | yes | an **agent head** (Car:Brake, per track) instead of the ego | new, optional |
+
+Dials (not environments; one factor at a time on B1b, x-axis = CS): timing strength (old B1c), lead-time
+variance (old B1d), P(cue without an event) (old B1e).
+
+Coverage:
+
+| dimension | values covered |
+|---|---|
+| classes | ped (E1, B1, B1b, V4, M1, M2, A1), car (V1, M1, A1), truck (V1), bus (V4), bicycle (V3, M2), motorbike (V3), traffic light (V2), non-agent bk (E1) |
+| cause vs distractor | different class (E1, V2, V4, A1), same group, other family (B1, B1b), same family, other role (V1), same group, other subclass (V3), mixed (M1, M2) |
+| origin of the confounding | injected rho (E1, B1, V1, V3, M1, A1), injected + timed (B1b, M2), natural (V2, V4) |
+| temporal relation | simultaneous (V1, V2), shortcut earlier (B1b, M2), cause earlier and hidden (V4) |
+| truth structure | one rule (most), two rules (M1) |
+| interventions | one target (most), two targets (M2) |
+| head | ego (9), agent (A1) |
+
+Order proposed: V1 -> V2 -> V4 -> M1 -> V3 -> M2 -> A1. V1 first: a vehicle-only case closes the biggest gap and is
+the hardest for atom-family bans. V2 second: no injected correlation, answers "is the benchmark contrived?".

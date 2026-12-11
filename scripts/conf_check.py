@@ -4,6 +4,7 @@ pedestrian rules covered only 9 of 131 test brakes.) Standard library only, runs
 
     python3 scripts/conf_check.py /storage-01/ml-jsha/CauVid_Data/synthetic/sumo_conf100 [max videos]
     python3 scripts/conf_check.py .../sumo_confp_100 400 pedd pedc     (B1: distractor id, cause id; 2026-12-10)
+    python3 scripts/conf_check.py .../sumo_confv_100 400 vehd vehc Brake   (V1: + the distractor's cue label; 2026-12-11)
 
 Per (role, cause, distractor): videos; the pedestrian in the simulation (world frames with "ped"); its box in the
 labels (frames with a box of tube <vid>-ped); AV-Brake onsets and the share with the pedestrian's box in the 2 s
@@ -25,7 +26,8 @@ def main():
     labels = json.loads((ds / "gt" / "label.json").read_text())
     brake = labels["av_action_labels"].index("AV-Brake")
     acts = labels.get("action_labels") or []
-    wait = acts.index("Wait2X") if "Wait2X" in acts else None     # B1b: the distractor waiting at the crossing
+    cue_ = sys.argv[5] if len(sys.argv) > 5 else "Wait2X"     # the distractor's cue label (V1: Brake)
+    wait = acts.index(cue_) if cue_ in acts else None     # B1b: the distractor waiting at the crossing
     st = defaultdict(lambda: defaultdict(float))
     acts_hist = defaultdict(lambda: defaultdict(int))      # distractor action labels in [o-2s, o-0.5s] per key
     offs = defaultdict(list)                               # first distractor Wait2X - onset (s), cause+distractor
@@ -64,7 +66,10 @@ def main():
         with gzip.open(ds / "meta" / "world" / f"{r['vid']}.json.gz", "rt") as fh:
             world = json.load(fh)
         wf = world[:T]                      # the clip's frames (+ a margin after it), as the labels
-        in_sim = [(did in (fr.get("ped") or {})) for fr in wf]
+        in_sim = [(did in (fr.get("ped") or {}) or did in (fr.get("veh") or {})) for fr in wf]
+        v1_ = c.get("v1") if c.get("kind") == "vehveh" else None      # V1: did the script trigger the brakes?
+        if c.get("kind") == "vehveh":
+            s["v1_triggered"] += v1_ is not None
         s["frames"] += T
         s["ped_in_sim"] += sum(in_sim)
         s["ped_box"] += sum(box)
@@ -85,7 +90,8 @@ def main():
                 offs[key].append(None if first_wait is None else (first_wait - o) / 10.0)
             if c["distractor"] and not seen and o < len(wf):
                 fr = wf[o]
-                p, e = (fr.get("ped") or {}).get(did), (fr.get("veh") or {}).get("ego")
+                p = (fr.get("ped") or {}).get(did) or (fr.get("veh") or {}).get(did)
+                e = (fr.get("veh") or {}).get("ego")
                 if p and e:
                     dx, dy = p["x"] - e["x"], p["y"] - e["y"]
                     ang = math.radians(e.get("angle", 0.0))
@@ -97,7 +103,7 @@ def main():
                     s["unseen_no_ped_in_sim"] += 1
     print(f"{ds.name}: {n - (n > cap)} videos checked")
     print("role  cause distr | videos  ped in sim (videos)  ped box (videos) | frames: in sim / box | brakes  ped box "
-          "in [o-2s, o-0.5s] | unseen: mean dist, ahead share, not in sim" + (" | cause box before brakes" if cid else "") + (" | distractor Wait2X in [o-2s, o-0.5s]" if wait is not None else ""))
+          "in [o-2s, o-0.5s] | unseen: mean dist, ahead share, not in sim" + (" | cause box before brakes" if cid else "") + (f" | distractor {cue_} in [o-2s, o-0.5s]" if wait is not None else ""))
     for key in sorted(st):
         s = st[key]
         v = max(s["videos"], 1)
@@ -108,7 +114,8 @@ def main():
               f"{s['onsets_ped_seen'] / max(s['onsets'], 1):.2f}                  | "
               f"{s['unseen_dist'] / un:5.1f} m, {s['unseen_ahead'] / un:.2f}, {int(s['unseen_no_ped_in_sim'])}"
               + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else "")
-              + (f" | {s['onsets_dist_wait'] / max(s['onsets'], 1):.2f}" if wait is not None else ""))
+              + (f" | {s['onsets_dist_wait'] / max(s['onsets'], 1):.2f}" if wait is not None else "")
+              + (f" | V1 script triggered {s['v1_triggered'] / v:.2f}" if "v1_triggered" in s else ""))
     _report_extra(acts_hist, offs)
 
 
@@ -118,7 +125,7 @@ def _report_extra(acts_hist, offs):
         h = acts_hist[key]
         tot = max(sum(h.values()), 1)
         print(f"  {key}: " + ", ".join(f"{k} {v / tot:.2f}" for k, v in sorted(h.items(), key=lambda x: -x[1])))
-    print("first distractor Wait2X relative to each brake onset (s; None = never in the clip), cause + distractor:")
+    print(f"first distractor {cue_} relative to each brake onset (s; None = never in the clip), cause + distractor:")
     for key in sorted(offs):
         xs = [x for x in offs[key] if x is not None]
         xs.sort()
