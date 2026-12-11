@@ -3393,7 +3393,15 @@ def main():
                                                      args.pr_event_lead)
                         tot_ += np.stack([tp_, fp_, det_], 1)
                     prc_c = tot_[:, 0] / np.maximum(tot_[:, 0] + tot_[:, 1], 1)
-                    top_ = np.argsort(-(tot_[:, 2] * prc_c), kind="stable")[:args.pr_cs_top]
+                    # (2026-12-11 fix) a shortcut must pass the val keep test WITHOUT the cause (precision >=
+                    # --pr_min_prec, >= 2 detected onsets), else it would never be learned; ranking all rules by
+                    # detections x precision filled the top with broad P~0.45 atoms (B1b: ped.any:z>=14) that all
+                    # failed p, so CS read 0 although R took precise standing-pedestrian conjunctions.
+                    ok_c = (prc_c >= args.pr_min_prec) & (tot_[:, 2] >= 2)
+                    top_ = np.nonzero(ok_c)[0]
+                    top_ = top_[np.argsort(-tot_[top_, 2], kind="stable")][:args.pr_cs_top]
+                    print(f"[Prim] strongest shortcut: {int(ok_c.sum())} of {len(R)} candidates precise without the "
+                          f"cause (P >= {args.pr_min_prec}, >= 2 onsets)", flush=True)
                     for ci in top_:
                         if tot_[ci, 2] == 0:
                             continue
@@ -5461,7 +5469,8 @@ def main():
             md += ["", f"### Strongest shortcut (cause removed: {args.pr_cs_cause_agent or '-'} / "
                        f"{args.pr_cs_exclude or '-'}; true reference: {audit_rep.get('cs_true_ref')})", "",
                    "Every candidate rule evaluated on the val videos with the cause removed (it can fire only through "
-                   f"the rest of the scene); the {args.pr_cs_top} best by val detections x precision paired with the "
+                   f"the rest of the scene); of those still passing the keep test (P >= {args.pr_min_prec}, >= 2 "
+                   f"onsets), the {args.pr_cs_top} with most val detections paired with the "
                    "true reference as above. The highest CS is the confounding strength of the environment (a lower "
                    "bound: the candidates are the pool).", "",
                    "| shortcut (cause removed) | val P / detections without the cause | c | q | alone tp/fp | p | CS |",

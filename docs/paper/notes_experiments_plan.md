@@ -347,3 +347,25 @@ rule over all atoms except those describing the cause, found by deleting the cau
   stem `veh.any:Brake` gives CS 1.00 through `veh.centre:Brake`: the cause seen through another selector.
   **Lesson: stem exclusion must list every atom that describes the cause; entity deletion is safer.** For E1 (no
   cause entity): `bk:must_yield,bk:has_priority`.
+
+#### 6a-1. First server run (`sumo_conf{2,p,pw}_{100,90}/sync/20261211-*_conf_noise_cs`; no interventions)
+
+Strongest-shortcut CS (non-flipped runs; the flipped runs share train / val):
+
+| env | rho 1: eps 0 / 0.1 / 0.3 | rho 0.9: eps 0 / 0.1 / 0.3 | best shortcut |
+|---|---|---|---|
+| E1 conf2 | 0.49 / 0.55 / 0.66 | 0.03 / 0.30 / 0.52 | `bk:t_junction<2.6 & ped.*` (pedestrian in view) |
+| B1 confp | ~0 | ~0 | broad `ped.largest:bottom<0.8`-type atoms, val P ~0.3 |
+| B1b confpw | ~0 | ~0 | broad `ped.any:z>=14@[40-80)`-type atoms, val P ~0.45 |
+
+- E1: the strongest shortcut equals the hand reference (pedestrian in view). The hand refs were already the
+  strongest there.
+- **B1 / B1b = 0 is a bug of the ranking, not a finding.** The top 200 by detections x precision were broad
+  single atoms with P 0.3-0.45 without the cause; all fail p (alone e.g. 18 tp / 172 fp). Yet this very run's R
+  (no interventions) holds standing-pedestrian rules (`!ped.any:Mov* & ped.any:tau<4 & ped.any:z<...`), i.e. precise
+  shortcuts exist; they were not among the 200.
+- **Fix (2026-12-11):** candidates must pass the val keep test without the cause (P >= `--pr_min_prec`, >= 2 detected
+  onsets), then the 200 with most detections are scored. A shortcut that does not pass the keep test alone is never
+  learned, so it cannot confound. Smoke: 641 / 4215 candidates precise without the cause; best `ped.any:Wait2X`
+  (P 0.80) with c 0 -> CS 0 (in the toy the Wait2X onsets are other onsets); the stem-exclusion case still 1.00.
+- Rerun B1 / B1b (E1 is not affected in its outcome, but rerun for consistency).
