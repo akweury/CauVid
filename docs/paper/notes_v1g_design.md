@@ -82,3 +82,19 @@ Causes:
 
 Fix: close_s 2.5-3.3 s (about 28-38 m, like V1's validated 2.5-4.0); far_s 5.3-6.5 s (about 58-72 m, inside the 80 m
 view). The R3 gate stays 45 m. Small run 2 next.
+
+## Small run 2 (`sumo_confg_t2`; close 2.5-3.3 s, far 5.3-6.5 s, gate 45 m)
+
+| criterion | result |
+|---|---|
+| 1 trigger | 1.00: pass |
+| 2 lead brakes & close -> ego brake | 1.00 in every role: pass |
+| 3 lead brakes & far -> no ego brake | train 0.02, ind / flip 0.00: pass |
+| 4 lead does not brake -> no brake | train (F, T) 0 brakes in 62 videos; (F, F) 1 in 128: pass |
+| 5 truck Brake in [o-2 s, o-0.5 s] (E + D) | train 0.43, ind 0.44; first truck Brake a median 0.5 s before (range -1.1 .. -0.2 s): **fail** (target 0.6; V1 0.76, median -0.9 s) |
+| 6 gap at the trigger | close about 29 m, all <= 45; far about 58-66 m, <= 45 m in 0.00-0.05: pass |
+| 7 D-only: truck brakes without an ego brake | 62 / 62: as designed (P_s < 1) |
+
+Criterion 5: at about 29 m, car following still brakes the ego about 0.5 s after the lead. The lead's own Brake label
+has the same timing (same trigger), so the *true* rule is limited too, not only the shortcut. Fix: close 3.0-3.8 s
+(about 33-42 m), R3 gate 50 m, far 5.8-7.0 s (about 63-77 m, inside the 80 m view). Small run 3 next.

@@ -68,7 +68,7 @@ V1 = {"to_end_m": (45.0, 65.0), "min_to_end_m": 25.0, "min_ego_pos_m": 25.0, "ma
 # ego's R3 fires only if the braking lead car is within r3_max_gap_m (lead brakes AND close), so `lead brakes` alone
 # has precision ~p_close. The lead car departs close (~25-35 m) or far (~55-75 m, `traffic.DEFAULTS["v1g"]`); the
 # trigger allows gaps up to max_gap_m. The truck is in every video and brakes only if its type id ends in "B".
-V1G = {"r3_max_gap_m": 45.0, "max_gap_m": 95.0}
+V1G = {"r3_max_gap_m": 50.0, "max_gap_m": 95.0}       # (small run 2: 45 m with close leads at ~29 m)
 R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
       "min_speed": 2.0, "speed_drop": 4.0, "decel": 3.0}
 

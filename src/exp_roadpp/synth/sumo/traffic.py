@@ -55,7 +55,10 @@ DEFAULTS = {
                                 # vehveh: V1 (2026-12-11, lead car brakes vs a truck braking in the adjacent lane)
     "vehveh_gap_s": (2.5, 4.0), # V1: s the lead car "vehc" (and the truck "vehd") depart before the ego (small run 1:
                                 # 1.5-3 s; the ego now keeps tau 2 s, so the lead starts farther ahead)
-    "v1g": {"p_lead_brake": 0.6, "p_close": 0.7, "close_s": (2.5, 3.3), "far_s": (5.3, 6.5)},
+    "v1g": {"p_lead_brake": 0.6, "p_close": 0.7, "close_s": (3.0, 3.8), "far_s": (5.8, 7.0)},
+                                # (small run 2, sumo_confg_t2: close 2.5-3.3 s -> ~29 m, the truck's Brake in
+                                # [o-2 s, o-0.5 s] before only 0.43 of the brakes (median 0.5 s before): car following
+                                # still brakes the ego early; now ~33-42 m, the R3 gate 50 m, far ~63-77 m)
                                 # (small run 1, sumo_confg_t: close 2.0-2.8 s -> ~26 m, car following braked the ego
                                 # ~0.3 s after the lead, before any Brake label could be used; far 4.5-6.0 s -> 14-30%
                                 # of the far leads were <= 45 m at the trigger, so the ego braked by R3 although E was
