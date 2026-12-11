@@ -385,3 +385,31 @@ Old defaults, no interventions. Test @0.25, P / R / FA/min:
   0.62.
 - The pattern is inconsistent: rules weak / GBM strong at rho 1, the reverse at rho 0.9. No clear shortcut signal in
   the baseline alone. Wait for conf_check, the do-pair brake check and the frozen run before reading more into it.
+
+## 16. B1b frozen run: the shortcut is removed without any tuning (`sumo_confpw_{100,90}/sync/20261210-213906_conf_noise_frozen`)
+
+Frozen flags; do-pairs `sumo_confpw_100_do` (2 of 46 pairs with a brake change their count). Flipped @0.25,
+P / R / FA/min:
+
+| rho / eps | R + T frozen | GBM (val thr., no do-pairs) | R |
+|---|---|---|---|
+| 1 / 0 | 1.000 / 0.899 / 0.00 | 0.993 / 0.912 / 0.00 | `XingFmRht@[0-20) & bk:ped_priority`; `xing@[0-20) & dist_junction<34` |
+| 1 / 0.1 | **1.000 / 0.799 / 0.00** | 0.674 / 0.805 / **0.27** | `xing@[0-5)` (+1 small rule) |
+| 1 / 0.3 | 1.000 / 0.629 / 0.00 | 0.990 / 0.629 / 0.00 | `xing@[0-5)` |
+| 0.9 / 0 | **0.966 / 0.887 / 0.02** | 0.766 / 0.994 / **0.22** | `xing & near`, `xing & moving`, +1 tiny |
+| 0.9 / 0.1 | **1.000 / 0.750 / 0.00** | 0.907 / 0.812 / 0.06 | `xing & near`, `xing & moving` |
+| 0.9 / 0.3 | 0.980 / 0.613 / 0.01 | 0.983 / 0.656 / 0.01 | `xing@[5-10)`, `xing & moving` |
+
+- **R is 1-3 rules, all "a pedestrian on the crossing"; no `Wait2X` rule in any setting.** Every setting requested
+  do(ped). The 2 informative pairs had unchanged brakes, so the verdict was no cause, and the distractor's atom
+  families were banned.
+- **Flipped FA/min <= 0.02 everywhere.** The GBM is fooled in 2 of 6 settings (FA/min 0.22-0.27) and ties in the
+  others. Recall: equal or slightly lower (-0.0 to -0.06; -0.11 at rho 0.9 eps 0 vs the GBM's 0.994 at FA 0.22).
+- **This is the first new environment passed with the frozen settings, no tuning.** It is same-class confounding,
+  with the distractor timed to the brake (Wait2X before 92% of the brakes).
+- Caveats:
+  1. The GBM did not get the do-pairs (a fair baseline with the same interventions is still to do).
+  2. It is not yet shown that the interventions, and not precise R alone, removed the shortcut: run the ablation
+     without `--pr_int` (tag `_noint`).
+  3. The scene took 5 design iterations (timing, wary type, edge lengths, deterministic ego, exit-arm cause). They
+     are scene fixes judged by scene statistics only, never by the method's results.
