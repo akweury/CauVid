@@ -55,10 +55,14 @@ DEFAULTS = {
                                 # vehveh: V1 (2026-12-11, lead car brakes vs a truck braking in the adjacent lane)
     "vehveh_gap_s": (2.5, 4.0), # V1: s the lead car "vehc" (and the truck "vehd") depart before the ego (small run 1:
                                 # 1.5-3 s; the ego now keeps tau 2 s, so the lead starts farther ahead)
-    "v1g": {"p_lead_brake": 0.6, "p_close": 0.7, "close_s": (2.0, 2.8), "far_s": (4.5, 6.0)},
+    "v1g": {"p_lead_brake": 0.6, "p_close": 0.7, "close_s": (2.5, 3.3), "far_s": (5.3, 6.5)},
+                                # (small run 1, sumo_confg_t: close 2.0-2.8 s -> ~26 m, car following braked the ego
+                                # ~0.3 s after the lead, before any Brake label could be used; far 4.5-6.0 s -> 14-30%
+                                # of the far leads were <= 45 m at the trigger, so the ego braked by R3 although E was
+                                # drawn false)
                                 # V1g (2026-12-11, graded V1): the lead car brakes with p_lead_brake; it departs close
-                                # (close_s before the ego, ~25-35 m: the ego's R3 fires) with p_close, else far (far_s,
-                                # ~55-75 m: beyond rules.V1G r3_max_gap_m, no ego brake). Event E = brake & close
+                                # (close_s before the ego, ~28-38 m: the ego's R3 fires) with p_close, else far (far_s,
+                                # ~58-72 m: beyond rules.V1G r3_max_gap_m, no ego brake). Event E = brake & close
     "confound_ps": None,        # V1g: P_s = P(E | the truck brakes) in train; rho = R_s = P(the truck brakes | E)
     "pedped_t": (-6.0, -3.0),   # B1: s before the ego reaches the stop line that pedc steps onto the crossing
     "pedwait_t": (5.0, 8.0),    # B1b: s before the ego reaches the stop line that pedd should reach the corner

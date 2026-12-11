@@ -59,3 +59,26 @@ Other checks:
 6. The gap at the trigger: close cells <= 45 m in >= 0.95, far cells > 45 m in >= 0.95.
 7. Cue onsets without an ego brake in 3 s, train: about (1 - P_s) of the truck's brakes (here they are intended:
    P_s < 1).
+
+## Small run 1 (`sumo_confg_t`, 400 videos, R_s = P_s = 0.6; gallus 2026-12-11)
+
+| criterion | result |
+|---|---|
+| 1 trigger | 1.00 in every cell: pass |
+| 2 lead brakes & close -> ego brake | train 0.98, ind / flip 1.00, none in the first 2 s: pass |
+| 3 lead brakes & far -> no ego brake | train 0.23, ind 0.14 of the videos braked: **fail** |
+| 4 lead does not brake -> no brake | 0: pass |
+| 5 truck Brake in [o-2 s, o-0.5 s] (E + D) | **0.00-0.01**; first truck Brake a median 0.3 s before the onset: **fail** |
+| 6 gap at the trigger | close cells <= 45 m: 1.00; far cells: 14-30% <= 45 m: **fail** |
+| 7 shortcut strength | P_s about 77 / (77 + 58) = 0.57, R_s about 77 / 130 = 0.59 (target 0.6): pass |
+
+Causes:
+- Criterion 3 is criterion 6. The ego braked exactly in the far videos whose lead was <= 45 m at the trigger (0.23 /
+  0.14 = the "gap <= r3_max_gap" share), so the brakes are R3 at the real gap: the truth works. The event label E,
+  drawn at the departure, is wrong in those videos.
+- Criterion 5: with a close gap of about 26 m (2.0-2.8 s), car following brakes the ego about 0.3 s after the lead
+  slows, before R3's lag. Neither the truck's nor the lead's Brake label is in the usable window (as in V1 small
+  run 1).
+
+Fix: close_s 2.5-3.3 s (about 28-38 m, like V1's validated 2.5-4.0); far_s 5.3-6.5 s (about 58-72 m, inside the 80 m
+view). The R3 gate stays 45 m. Small run 2 next.
