@@ -156,3 +156,13 @@ Reading:
 Added: `audit_confg.json` shortcut "S lead brakes & truck out of lane"; `trace_confg.json` P10, H4, H4b.
 Next: do-pairs `sumo_confg_{100,80,60}_do`, frozen / noint / GBM-ban / former runs with the trace, R on the truck-gone
 arms.
+
+### Evaluation on the do-pair arms (2026-12-11, prim_rules `--pr_do_eval`)
+
+New: after the test evaluation, R (rules alone) and the GBM / former (at their val thresholds of the fixed budgets)
+are evaluated on both arms of up to `--pr_do_eval_max` (200) pairs: ped1 = the truck present, ped0 = gone (the cause
+unchanged). On by default with `--pr_int`; `--pr_do_eval_from <do dataset>` evaluates a run that did not learn from
+the pairs (the no-int run). Report: `#### R and GBM on the do-pair arms` (P / R / FA per arm, R per source cause);
+`conf_noise.sh` copies it into the summary. Expectation at R_s 1: the no-int R (`... & veh.largest:out_lane`) loses
+its recall in ped0; the GBM (truck brake) loses recall too, the frozen method should keep it. The k = 2 pairs used for
+learning are among the evaluated ones (negligible: 2 of ~200).

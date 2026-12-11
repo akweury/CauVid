@@ -2581,6 +2581,14 @@ def main():
                              "video with this probability the control is perceived wrong for the whole video - a "
                              "stop junction as main road (bk:must_yield off, has_priority on) or the main road as a "
                              "stop junction; deterministic per video, the same for the rules, the GBM and every split")
+    parser.add_argument("--pr_do_eval", type=str, default="auto", choices=["auto", "True", "False"],
+                        help="(2026-12-11) evaluate R and the GBM (its val thresholds) on both arms of every --pr_int "
+                             "do-pair (ped0: the intervened entity gone): a rule bound to the distractor fails there; "
+                             "auto = on with --pr_int")
+    parser.add_argument("--pr_do_eval_max", type=int, default=200, help="do-pairs evaluated at most (0: all)")
+    parser.add_argument("--pr_do_eval_from", type=str, default="",
+                        help="a do-pair dataset to evaluate on only (default --pr_int); e.g. the no-intervention run, "
+                             "whose rules never saw the pairs")
     parser.add_argument("--pr_tl_noise", type=float, default=0.0,
                         help="(2026-12-11, V2) perception noise on the cause: per video with this probability the ego's "
                              "red light is missed for the whole video (the signal head's Red / Amber labels read Green, "
@@ -4975,6 +4983,67 @@ def main():
             tmr["time_s"] = time.time() - t_tm
             inv_rep["timing"] = tmr
             print(f"[Prim] timing corrector: {tmr.get('test', {}).get('timed')}; {tmr['time_s']:.0f} s", flush=True)
+        # (2026-12-11, V1g) R and the GBM on the do-pair arms: "__ped0" = the intervened entity gone (or, --do_target
+        # cause, the cause off), "__ped1" = present. A rule bound to the distractor entity loses its alarms when the
+        # entity is gone, although the cause is unchanged - a shift the flipped test does not make. The same rules,
+        # the GBM at its val thresholds of the fixed budgets; every pair of --pr_int (not only the k used to learn).
+        do_src = args.pr_do_eval_from or args.pr_int         # --pr_do_eval_from: evaluation only, not learned from
+        do_on = args.pr_do_eval == "True" or (args.pr_do_eval == "auto" and bool(do_src))
+        if do_on and do_src and sets.get("R"):
+            t_de = time.time()
+            ds_e = Path(config.synthetic_dataset_path(args.machine, do_src))
+            order_e = json.loads((ds_e / "meta" / "do_split.json").read_text())["splits"]["int"]
+            pairs_e = list(dict.fromkeys(re.sub(r"__ped[01]$", "", v) for v in order_e))[:args.pr_do_eval_max or None]
+            if truth is not None and truth.get("world_dir"):       # the workers read each video's world from its dataset
+                tenv_e = json.loads(os.environ.get("PR_TRUTH_ENVS") or "{}")
+                tenv_e.setdefault(str(dataset), {k: truth[k] for k in ("world_dir", "dataset", "cache_dir")})
+                cd_e = Path(truth["cache_dir"]).parent / f"int_{do_src}"
+                cd_e.mkdir(parents=True, exist_ok=True)
+                tenv_e.setdefault(str(ds_e), {"world_dir": str(ds_e / "meta" / "world"), "dataset": str(ds_e),
+                                              "cache_dir": str(cd_e)})
+                os.environ["PR_TRUTH_ENVS"] = json.dumps(tenv_e)
+            g_ths = [(row["budget"], row["gbm_val"]["theta"]) for row in (tmr.get("budgets") or [])
+                     if (row.get("gbm_val") or {}).get("theta") is not None] if args.pr_timing == "True" and \
+                sets.get("R") else []
+            do_ev = {arm: {"videos": 0, "R": [0] * 5, "gbm": {B: [0] * 5 for B, _t in g_ths},
+                           "R_by_src_cause": {}} for arm in ("ped1", "ped0")}
+            src_c = {}
+            try:
+                dp_ = json.loads((ds_e / "meta" / "do_pairs.json").read_text())
+                src_c = {v: bool(r_.get("cause")) for v, r_ in dp_.get("pairs", {}).items()}
+                do_target = dp_.get("target", "distractor")
+            except (OSError, ValueError):
+                do_target = "distractor"
+            paths_e = [str(ds_e / "gt" / f"{p_}__ped{a_}_gt.json") for p_ in pairs_e for a_ in (1, 0)
+                       if (ds_e / "gt" / f"{p_}__ped{a_}_gt.json").exists()]
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_e:
+                for vid, Xf, Bf, onsets, active in fmap(ex_e, process_full, paths_e):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                    arm = "ped0" if vid.endswith("__ped0") else "ped1"
+                    d_ = do_ev[arm]
+                    d_["videos"] += 1
+                    fs = [fires(r, "test", Xf, Bf) for r in sets["R"]]
+                    u = np.logical_or.reduce(fs) if fs else np.zeros(len(Xf), bool)
+                    c_ = event_counts(u, onsets, active, args.pr_episode_gap, args.pr_event_lead)
+                    d_["R"] = [x + y for x, y in zip(d_["R"], c_)]
+                    k_ = str(src_c.get(re.sub(r"__ped[01]$", "", vid)))
+                    d_["R_by_src_cause"][k_] = [x + y for x, y in zip(d_["R_by_src_cause"].get(k_, [0] * 5), c_)]
+                    if gbm is not None and g_ths:
+                        sc_ = gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1]
+                        for B, th in g_ths:
+                            d_["gbm"][B] = [x + y for x, y in zip(d_["gbm"][B], event_counts(
+                                sc_ >= th, onsets, active, args.pr_episode_gap, args.pr_event_lead))]
+            ev3 = lambda a: {"precision": a[0] / max(a[0] + a[1], 1), "recall": a[2] / max(a[3], 1),
+                             "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9), "onsets": a[3], "detected": a[2]}
+            inv_rep["do_eval"] = {"dataset": do_src, "target": do_target, "learned_from": bool(args.pr_int), "pairs": len(pairs_e),
+                                  "time_s": time.time() - t_de,
+                                  "arms": {arm: {"videos": d_["videos"], "R": ev3(d_["R"]),
+                                                 "R_by_src_cause": {k: ev3(v) for k, v in d_["R_by_src_cause"].items()},
+                                                 "gbm": {str(B): ev3(v) for B, v in d_["gbm"].items()}}
+                                           for arm, d_ in do_ev.items()}}
+            print(f"[Prim] do-arm evaluation ({do_src}, {len(pairs_e)} pairs): " + "; ".join(
+                f"{arm} R P {a['R']['precision']:.3f} / R {a['R']['recall']:.3f} / FA {a['R']['fa_per_min']:.2f}"
+                for arm, a in inv_rep["do_eval"]["arms"].items()), flush=True)
         # scorecards (2026-12-06): integer points over a few literals (R's alarm one of them), alarm at a threshold
         if args.pr_scorecard == "True" and sets.get("R"):
             t_sc = time.time()
@@ -5423,6 +5492,23 @@ def main():
                 md_b.append(f"| {row['budget']:g} | {f_(row.get('timed'))} | {f_(row.get('gbm_val'))} | "
                             f"{f_(row.get('gbm_test'))} |")
             md += md_b + [""]
+            de_ = inv_rep.get("do_eval")
+            if de_:                     # (2026-12-11) the same R and GBM thresholds on the do-pair arms
+                fe_ = lambda a: f"{a['precision']:.3f} / {a['recall']:.3f} / {a['fa_per_min']:.2f}"
+                Bs_ = sorted({B for a in de_["arms"].values() for B in a["gbm"]}, key=float)
+                md += [f"#### R and GBM on the do-pair arms ({de_['dataset']}, do({de_['target']}), {de_['pairs']} "
+                       f"pairs; ped0 = {'the distractor gone' if de_['target'] == 'distractor' else 'the cause off'})",
+                       "", "Rules alone (no timing corrector); the GBM at its val thresholds of the budgets above. A "
+                       "rule bound to the intervened entity loses its detections in ped0 although the cause is "
+                       "unchanged.", "",
+                       "| arm | videos | onsets | R: P / R / FA/min | " + " | ".join(f"GBM budget {B}" for B in Bs_)
+                       + " |", "|---|---|---|---|" + "---|" * len(Bs_)]
+                for arm, a in de_["arms"].items():
+                    md.append(f"| {arm} | {a['videos']} | {a['R']['onsets']} | {fe_(a['R'])} | "
+                              + " | ".join(fe_(a["gbm"][B]) for B in Bs_) + " |")
+                md += ["", "R per source cause (the source video's C): " + "; ".join(
+                    f"{arm} C={k}: {fe_(v)} ({v['onsets']} onsets)" for arm, a in de_["arms"].items()
+                    for k, v in sorted(a["R_by_src_cause"].items())), ""]
             czs = Counter()
             for row in tmr["budgets"]:
                 for c, (n, _d) in (row.get("timed_cause") or {}).items():

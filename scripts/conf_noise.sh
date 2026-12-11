@@ -53,6 +53,9 @@ for R in $RHOS; do
         sed -n '/^### Form A rules/,/^### Form B/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -8
         sed -n '/^### Residual rules/,/^###/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -6
       fi
+      if grep -q "^#### R and GBM on the do-pair arms" "$p"; then   # (2026-12-11) --pr_int: R / GBM on the arms
+        echo; sed -n '/^#### R and GBM on the do-pair arms/,/^R per source cause/p' "$p" | grep -E "^(####|\| (arm|ped)|R per)"
+      fi
       if grep -q "^## Hypothesis rules" "$p"; then      # with --pr_hyp in EXTRA (e.g. the cause vs cause OR confounder)
         echo; echo "hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | test event P / R / FA/min"
         sed -n '/^## Hypothesis rules/,/^## /p' "$p" | grep -E "^\| [A-Z]" | grep -v "^| hypothesis" | cut -d'|' -f2-7
