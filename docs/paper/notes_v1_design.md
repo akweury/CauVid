@@ -46,3 +46,24 @@ What makes V1 hard:
 4. Cause + truck videos: the truck's `Brake` label in [o-2 s, o-0.5 s] before >= 0.6 of the brakes (the timing
    confounding).
 5. Neither C nor D: about 0 brakes.
+
+## Small run 1 (`sumo_confv_t`, 300 videos, rho 0.9; gallus 2026-12-11)
+
+| criterion | result |
+|---|---|
+| 1 script triggered | 0.62-1.00 per cell (train C+D 0.86): **fail** |
+| 2 truck-only brakes | train 7 brakes / 11 videos, flip 5 / 8: **fail** |
+| 3 cause videos brake, lead box before | yes; box 1.00 (uninformative: the lead car is in every video) |
+| 4 truck Brake in [o-2 s, o-0.5 s] (C + D) | 0.49 (train), 0.50 (ind): **fail** |
+| 5 neither C nor D | train 70 brakes / 112 videos: **fail** |
+
+Causes and fixes:
+- **R2 hazard stops**: the lead car (and the truck) turned on hazard lights and stopped (R2, rate_seen 0.15/s on
+  vehicles ahead); the ego braked behind the lead car without C or D. HazLit appears in the truck's labels too.
+  Fix: R2 is off in V1 (`RuleEngine.step`: no `_r2` when script = vehveh).
+- **Car following before R3**: the ego braked right at the lead car's brake (headway too short), so the window
+  before the ego's onset mostly preceded both vehicles' Brake labels. Fix: the ego's tau 2.0 s (as the shift
+  benchmark's ego), the lead car departs 2.5-4 s ahead (was 1.5-3).
+- **Trigger on the ego's position**: often never met on 80 m arms. Fix: trigger when the lead car is 35-55 m into
+  the edge (>= 20 m before the junction) and the ego is on the same edge, >= 5 m in, <= 70 m behind.
+- conf_check: NameError in `_report_extra` (the cue label) fixed.

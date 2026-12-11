@@ -53,7 +53,8 @@ DEFAULTS = {
     "confound_do": None,        # per video (params): True / False forces the distractor (an intervention), None: drawn
     "confound_kind": "stop",    # stop: pair 1 (must stop vs a sidewalk pedestrian); pedped: B1; pedwait: B1b (2026-12-10);
                                 # vehveh: V1 (2026-12-11, lead car brakes vs a truck braking in the adjacent lane)
-    "vehveh_gap_s": (1.5, 3.0), # V1: s the lead car "vehc" (and the truck "vehd") depart before the ego
+    "vehveh_gap_s": (2.5, 4.0), # V1: s the lead car "vehc" (and the truck "vehd") depart before the ego (small run 1:
+                                # 1.5-3 s; the ego now keeps tau 2 s, so the lead starts farther ahead)
     "pedped_t": (-6.0, -3.0),   # B1: s before the ego reaches the stop line that pedc steps onto the crossing
     "pedwait_t": (5.0, 8.0),    # B1b: s before the ego reaches the stop line that pedd should reach the corner
                                 # (planned). Small runs 2026-12-10: (1, 4) -> Wait2X before 0.02 of the brakes, it came
@@ -410,6 +411,9 @@ def write_routes(route_file, rng, params=None, spec=None, clip_s=None):
         types[-1] = re.sub(r'sigma="[^"]*"', 'sigma="0"', types[-1]).replace("/>", ' speedDev="0"/>')
         if p.get("confound_kind") == "vehveh":      # V1: the ego as fast as the lead car (no closing in by speed)
             types[-1] = re.sub(r'speedFactor="[^"]*"', 'speedFactor="0.9"', types[-1])
+            # and a long headway (small run 1: car following braked the ego right at the lead car's brake, before
+            # R3's 0.5-1.5 s lag, so the truck's Brake label preceded only 0.49 of the brakes; as the shift ego)
+            types[-1] = re.sub(r'tau="[^"]*"', 'tau="2.0"', types[-1])
     lane = "best" if p.get("lead_only") or scripted(p) else "random"
     if p.get("confound") is not None and p.get("confound_kind") == "vehveh":
         lane = "1"                                  # V1: the ego in the right lane, behind the lead car

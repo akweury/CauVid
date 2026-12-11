@@ -116,10 +116,10 @@ def main():
               + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else "")
               + (f" | {s['onsets_dist_wait'] / max(s['onsets'], 1):.2f}" if wait is not None else "")
               + (f" | V1 script triggered {s['v1_triggered'] / v:.2f}" if "v1_triggered" in s else ""))
-    _report_extra(acts_hist, offs)
+    _report_extra(acts_hist, offs, cue_)
 
 
-def _report_extra(acts_hist, offs):
+def _report_extra(acts_hist, offs, cue_="Wait2X"):
     print("\ndistractor action labels in [o-2s, o-0.5s] (frames), per (role, cause, distractor):")
     for key in sorted(acts_hist):
         h = acts_hist[key]

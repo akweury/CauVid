@@ -53,11 +53,14 @@ R4 = {"p": 1.0, "free_turns": "scenario.TURN_WEIGHTS"}
 # only for hidden pedestrians, which the rule language cannot say: it has no negation.)
 # Ego only: every driver's view at every step would be too slow (R1 / R3 views are computed on triggers).
 # V1 script (2026-12-11, confound_kind "vehveh"): not an injected rule but the scene's body events. Once per video,
-# when the ego is >= ego_pos_m into its approach edge and the lead car "vehc" is gap_m ahead of it in its lane (and
-# >= min_to_end_m before the junction), the lead car brakes (drop m/s at decel) if it is the cause (type id ends in
-# "B"), and the truck "vehd" in the adjacent lane brakes at the same moment if present (the distractor). The ego
-# brakes by R3 (it sees the lead car's brake onset); the truck is never in its lane. Draws keyed per video.
-V1 = {"ego_pos_m": (15.0, 40.0), "gap_m": (8.0, 50.0), "min_to_end_m": 25.0, "drop": (4.0, 7.0), "decel": 3.5}
+# when the lead car "vehc" is lead_pos_m into the approach edge (>= min_to_end_m before the junction) and the ego is
+# on the same edge (>= min_ego_pos_m in, <= max_gap_m behind), the lead car brakes (drop m/s at decel) if it is the
+# cause (type id ends in "B"), and the truck "vehd" in the adjacent lane brakes at the same moment if present (the
+# distractor). The ego brakes by R3 (it sees the lead car's brake onset); the truck is never in its lane. Draws keyed
+# per video. Small run 1 (sumo_confv_t): R2 hazard stops of the lead car braked the ego in 70 of 112 videos without
+# C or D (R2 is off in V1 now); the trigger on the ego's position fired in 0.62-0.94 of the videos on 80 m arms.
+V1 = {"lead_pos_m": (35.0, 55.0), "min_ego_pos_m": 5.0, "max_gap_m": 70.0, "min_to_end_m": 20.0,
+      "drop": (4.0, 7.0), "decel": 3.5}
 R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
       "min_speed": 2.0, "speed_drop": 4.0, "decel": 3.0}
 
@@ -248,7 +251,8 @@ class RuleEngine:
         seen = observe.visible(observe.Camera(ego), observe.scene_agents(world, "ego")) if ego else {}
         ahead = {vid for vid in seen if vid in world["veh"]
                  and abs((world["veh"][vid]["angle"] - ego["angle"] + 180.0) % 360.0 - 180.0) < 45.0}
-        self._r2(t, world, ahead)
+        if self.script != "vehveh":     # V1: no hazard stops (they braked the ego without C or D)
+            self._r2(t, world, ahead)
         if ego and "R5" in self.extra:
             self._r5(t, world, ego, seen)
         if self.env is not None and not R3_SHIFT["natural_indicators"]:
@@ -349,9 +353,9 @@ class RuleEngine:
         if self.v1 is not None or not ego or not c or c["road"] != ego["road"] or ego["road"].startswith(":"):
             return
         r_ = random.Random(f"{self.key_seed}|V1")
-        s0, drop = r_.uniform(*V1["ego_pos_m"]), r_.uniform(*V1["drop"])
+        p0, drop = r_.uniform(*V1["lead_pos_m"]), r_.uniform(*V1["drop"])
         gap = c["lane_pos"] - ego["lane_pos"]
-        if (ego["lane_pos"] < s0 or not V1["gap_m"][0] <= gap <= V1["gap_m"][1]
+        if (c["lane_pos"] < p0 or ego["lane_pos"] < V1["min_ego_pos_m"] or gap > V1["max_gap_m"]
                 or c["lane_len"] - c["lane_pos"] < V1["min_to_end_m"]):
             return
         cause = tv.getTypeID("vehc").endswith("B")
