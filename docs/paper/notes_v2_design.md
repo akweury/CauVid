@@ -121,3 +121,20 @@ Risk to check in the small run: the camera's MAX_RANGE is 80 m. At the oncoming 
 ~65-85 m apart (ego ~30-40 m + junction ~15-20 m + oncoming ~21 m), so its Brake may start out of view; the window
 [o-2 s, o-0.5 s] should still see it (~55-75 m). If criterion 4 fails: smaller lead_m or a lower decel of the
 oncoming car (it then brakes earlier, but farther away).
+
+## Small run (`sumo_conftl_t`, gallus, rho 1, 320 videos): passes all six criteria
+
+| criterion | result |
+|---|---|
+| 1 script triggers | 1.00 in every cell |
+| 2 D without C: no ego brake | 0 of 17 videos (ind 8, flip 9) |
+| 3 C: ego brake, not in the first 2 s, TL Red before | 1.00 / 0 early / Red in [o-2 s, o] 1.00 (163 brakes) |
+| 4 C + D: oncoming Brake in [o-2 s, o-0.5 s] | 1.00 (train 131, ind 10); oncoming onset - ego onset median -1.4 s (10-90%: -2.1 .. -0.9) |
+| 5 neither: no brake | 0 of 140 videos |
+| 6 train (rho 1): cue onsets without an ego brake in 3 s | 0 / 131 (the D-only test cells: 9 / 9 flip, 8 / 8 ind - the counterexamples, as designed) |
+
+- At the switch: ego 54-56 m, oncoming 39-43 m before their stop lines (the oncoming car closer in 1.00).
+- The oncoming car is in view before the brakes of every C video, also without D (C-only: MovTow 0.68-0.73, the
+  rest no box): its presence is no shortcut; only its Brake is. The 80 m range risk did not materialise (no box
+  0.10-0.15 of the window frames in C + D).
+- Next: full grid rho 1 / 0.9 (diagonal P_s = R_s), then do-pairs on both sides, then 0.8 / 0.6.
