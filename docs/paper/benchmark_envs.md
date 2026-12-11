@@ -48,7 +48,7 @@ Columns:
 | B1 | ✅ | ✅ | ✅ 0 / 40 changed | ⚠️ 0.00 (rho 1 and 0.9, every eps): not confounded at the events | ✅ | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14 |
 | B1b | ✅ | ✅ | ✅ 2 / 46 changed | ⚠️ 0.02-0.07 (rho 1 and 0.9): weak at the events | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 10-17 |
 | V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | ✅ 1.00 (rho 1), 0.00-0.79 (rho 0.9) | ✅ binding passes: P 1.00, FA 0 (rho 1) | ✅ fooled with noise (FA 1.61) | ✅ rho 1 fooled (flipped R 0.00, FA 1.53); rho 0.9 perfect | ✅ ban recovers; data does not | ✅ none fooled; ban recovers | `notes_v1_design.md` |
-| V1g | 🔄 full generation | ✅ small run 3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1g_design.md` |
+| V1g | ✅ (2389 train / 422 val / 325 ind / 384 flip per R_s) | ✅ small run 3 | ⬜ | ⬜ | ⬜ default run: P 0.95-0.99, FA <= 0.07; R_s 1: distance literal bound to the truck (`veh.largest:out_lane`) | ⬜ | ✅ fooled at R_s 1 (flip P 0.54, FA 0.88); 0.8 / 0.6 ok | ⬜ | ⬜ | `notes_v1g_design.md` |
 | V2 | 🔄 full generation (rho 1 / 0.9) | ✅ small run (6 / 6 criteria) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v2_design.md` |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-11: V1g full grid (R_s = P_s 1 / 0.8 / 0.6) conf_bench default runs: rules beat GBM everywhere (flip FA 0.02-0.07 vs 0.19-0.88); GBM fooled only at 1.0; at 1.0 R binds the distance literal to the truck (`veh.lead:Brake & veh.largest:out_lane`), invisible to the flipped test.
 - 2026-12-11: V2 small run `sumo_conftl_t` passes all six scene criteria (oncoming Brake 1.4 s before the ego's brake, 0 / 131 cue onsets without a brake in train); full grid rho 1 / 0.9 next.
 - 2026-12-11: V2 generator written (`--confound_kind tlveh`): one oncoming car, no amber, P_s / R_s dial (`--confound_ps`), noise on the cause `prim_rules --pr_tl_noise`, do-pairs on both sides (`run.py --do_target distractor|cause`); configs `sumo_conftl_{100,90,80,60}[_flip]`, `audit_conftl.json`, `trace_conftl.json`. Route-file check passes; small run `sumo_conftl_t` pending.
 - 2026-12-11: V1g small runs 1-3: close / far gaps tuned (3.0-3.8 s / 5.8-7.0 s, R3 gate 50 m); run 3 passes (truck Brake before 0.97 of the brakes, far-lead brakes about 5%); full grid 60 / 80 / 100 next.

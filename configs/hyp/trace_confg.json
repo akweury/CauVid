@@ -60,6 +60,14 @@
     "veh.any:Brake@[0-20)",
     "ego:AV-Mov"
    ]
+  },
+  {
+   "name": "P10 S lead brakes & truck out of lane",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.largest:out_lane",
+    "ego:AV-Mov"
+   ]
   }
  ],
  "hypotheses": [
@@ -119,6 +127,21 @@
    "rule": [
     "veh.largest:Brake@[0-20)",
     "veh.lead:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H4 lead brakes & truck out of lane (conf_bench rho 1 Form A)",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.largest:out_lane",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H4b truck out of lane alone",
+   "rule": [
+    "veh.largest:out_lane",
     "ego:AV-Mov"
    ]
   }

@@ -113,3 +113,46 @@ has the same timing (same trigger), so the *true* rule is limited too, not only 
 
 The reference distance literal is now `veh.lead:z<50` (default Z_CUTS; close ~33-42 m, far ~63-77 m), not `hw<4`.
 Next: the full grid `sumo_confg_{60,80,100}` (conf_bench), do-pairs, frozen / no-int / baselines, `--pr_trace`.
+
+## Full grid, conf_bench default runs (2026-12-11; `sumo_confg_{100,80,60}/sync/*_conf_bench`)
+
+Default prim_rules (no audit, no interventions, R = form A), 2389 train / 422 val / 325 ind / 384 flip videos per
+dataset. Events, budget 0.25 FA/min, thresholds on val (R + timing vs GBM):
+
+| R_s = P_s | test | R + timing P / R / FA | GBM P / R / FA |
+|---|---|---|---|
+| 1.0 | ind | 0.979 / 1.000 / 0.03 | 0.712 / 0.879 / 0.50 |
+| 1.0 | flip | 0.951 / 1.000 / 0.07 | 0.538 / 0.699 / 0.88 |
+| 0.8 | ind | 0.993 / 0.993 / 0.01 | 0.897 / 1.000 / 0.16 |
+| 0.8 | flip | 0.983 / 1.000 / 0.02 | 0.885 / 0.994 / 0.19 |
+| 0.6 | ind | 0.979 / 0.993 / 0.03 | 0.864 / 1.000 / 0.23 |
+| 0.6 | flip | 0.977 / 1.000 / 0.03 | 0.876 / 0.994 / 0.21 |
+
+The R rule (one rule each):
+- 1.0: `veh.lead:Brake@{[0-5),[5-10)} & veh.largest:out_lane` (val P 0.98). Form B `veh.lead:Brake@[0-5)` alone:
+  val 0.80, flipped test event P 0.69 (= the parent "lead brakes" without the distance, ~p_close as designed).
+- 0.8: `veh.lead:Brake@{now,[5-10)} & 3 of {veh.largest:out_lane, veh.centre:Brake@[0-5), veh.centre:z<43,
+  veh.centre:closing>...}`.
+- 0.6: `veh.lead:Brake@[0-20) & 3 of {veh.any:out_lane, veh.centre:Brake@[0-5), veh.centre:z<43,
+  veh.lead:closing>0.47}`.
+
+Reading:
+1. The GBM is fooled only at R_s = P_s = 1 (truck brake shortcut: flipped P 0.54, FA 0.88); at 0.8 / 0.6 the data
+   refute the shortcut enough (P 0.86-0.90, FA 0.16-0.23). Rules: FA 0.01-0.07 everywhere, no shortcut literal
+   `veh.largest:Brake` in R. The beam was **not** filled by truck combinations; `veh.lead:Brake` survives.
+2. **But at 1.0 the distance literal is taken by the truck**: `veh.largest:out_lane` (the largest box is outside the
+   ego's lane) replaces `veh.lead:z<50`. The truck departs with the lead car (+-0.5 s) and drives next to it, so its
+   geometry carries the lead's distance (hypothesis: a far truck is not "out of lane" in the image / not the largest
+   box; to verify with the trace H4 / H4b per (lead brakes, close) cell). A partial binding shortcut: one literal of
+   the true rule bound to the distractor entity. At 0.8 / 0.6 the true literal `veh.centre:z<43` appears, still
+   mixed with truck atoms in the m-of-n.
+3. The flipped test cannot expose it: flip swaps only *whether the truck brakes*; the truck is in every test video,
+   next to the lead. An entity intervention (truck removed) breaks it: the lead becomes the largest box, out_lane
+   false -> the rule misses every brake. Evaluating R on the do-pair `__ped0` arms (truck gone) is a direct test.
+4. Fits the find-or-prove stance: on train, `lead brakes & truck out of lane` and `lead brakes & lead close` are
+   (nearly) tied; the audit must report the tie and request do(veh); the entity ban (stem scope) then removes
+   `veh.largest:*` and must leave `veh.lead:z<50` / `veh.centre:z<43`.
+
+Added: `audit_confg.json` shortcut "S lead brakes & truck out of lane"; `trace_confg.json` P10, H4, H4b.
+Next: do-pairs `sumo_confg_{100,80,60}_do`, frozen / noint / GBM-ban / former runs with the trace, R on the truck-gone
+arms.

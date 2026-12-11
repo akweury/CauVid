@@ -40,6 +40,14 @@
     "veh.lead:Brake@[0-20)",
     "ego:AV-Mov"
    ]
+  },
+  {
+   "name": "S lead brakes & truck out of lane (distance via the truck)",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.largest:out_lane",
+    "ego:AV-Mov"
+   ]
   }
  ],
  "other": [
