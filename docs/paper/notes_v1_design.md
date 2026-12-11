@@ -67,3 +67,20 @@ Causes and fixes:
 - **Trigger on the ego's position**: often never met on 80 m arms. Fix: trigger when the lead car is 35-55 m into
   the edge (>= 20 m before the junction) and the ego is on the same edge, >= 5 m in, <= 70 m behind.
 - conf_check: NameError in `_report_extra` (the cue label) fixed.
+
+## Small run 2 (`sumo_confv_t2`, 300 videos, rho 0.9; after the fixes of run 1)
+
+| criterion | result |
+|---|---|
+| 1 script triggered | 0.88-1.00 (train 0.98): pass |
+| 2 truck-only brakes | 0 (train 11 videos, flip 8, ind 8): pass |
+| 4 truck Brake in [o-2 s, o-0.5 s] (C + D) | train 0.72, ind 0.80; first truck Brake a median 0.9 s before the onset (range -1.9 .. -0.3 s): pass |
+| 5 neither C nor D | 0 brakes in 121 videos: pass |
+| 3 cause videos brake | **only 47 evaluated brakes in 111 train C + D videos** (gen log: R3 for the ego fired 118 times) |
+
+- Criterion 3: about half the ego's brakes fell in the clip's first 2 s (conf_check and prim_rules skip onsets
+  before frame 20: no history). On 8-11 s arms the lead car reached its trigger soon after the ego departed.
+- Fix: V1 arms 12-16 s of driving (>= 130 m; `scenario.APPROACH_S`, `MIN_ARM` in `set_scene`); the trigger is tied to
+  the junction (the lead car 45-65 m before the edge's end, >= 25 m left; the ego >= 25 m into the edge, <= 70 m
+  behind). The clip ends 1.5-5 s after the junction entry, so the brake falls mid-clip.
+- conf_check: a column "brakes in the first 2 s (skipped)".

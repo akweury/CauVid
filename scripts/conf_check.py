@@ -77,6 +77,7 @@ def main():
         s["videos_ped_box"] += any(box)
         for o in onsets:
             if o < 20:
+                s["onsets_early"] += 1          # (2026-12-11) in the clip's first 2 s: not evaluated (no history)
                 continue
             s["onsets"] += 1
             seen = any(box[max(0, o - 20):max(0, o - 5)])
@@ -115,7 +116,8 @@ def main():
               f"{s['unseen_dist'] / un:5.1f} m, {s['unseen_ahead'] / un:.2f}, {int(s['unseen_no_ped_in_sim'])}"
               + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else "")
               + (f" | {s['onsets_dist_wait'] / max(s['onsets'], 1):.2f}" if wait is not None else "")
-              + (f" | V1 script triggered {s['v1_triggered'] / v:.2f}" if "v1_triggered" in s else ""))
+              + (f" | V1 script triggered {s['v1_triggered'] / v:.2f}" if "v1_triggered" in s else "")
+              + f" | brakes in the first 2 s (skipped) {int(s['onsets_early'])}")
     _report_extra(acts_hist, offs, cue_)
 
 

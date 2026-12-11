@@ -226,6 +226,8 @@ def set_scene(leads=None, cross=None, lead_only=False, ped=None, bike=None, bike
         scenario.P_THREE_ARMS = 0.0
         if DEFAULTS["confound_kind"] == "vehveh":      # V1: the truck drives in the lane left of the ego's
             scenario.LANES = {2: 0.6, 3: 0.4}
+            # small run 2: on 8-11 s arms the brake came in the clip's first 2 s; longer arms (>= 130 m)
+            scenario.APPROACH_S, scenario.MIN_ARM = (12.0, 16.0), 130.0
     DEFAULTS["bike_scene"] = bike or None
     DEFAULTS["bike_class"] = bike_class or "Cyc"
     if (max(DEFAULTS["leads"]) > 0 or max(DEFAULTS["cross"]) > 0 or DEFAULTS["ped_scene"] or DEFAULTS["bike_scene"]

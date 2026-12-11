@@ -59,7 +59,10 @@ R4 = {"p": 1.0, "free_turns": "scenario.TURN_WEIGHTS"}
 # distractor). The ego brakes by R3 (it sees the lead car's brake onset); the truck is never in its lane. Draws keyed
 # per video. Small run 1 (sumo_confv_t): R2 hazard stops of the lead car braked the ego in 70 of 112 videos without
 # C or D (R2 is off in V1 now); the trigger on the ego's position fired in 0.62-0.94 of the videos on 80 m arms.
-V1 = {"lead_pos_m": (35.0, 55.0), "min_ego_pos_m": 5.0, "max_gap_m": 70.0, "min_to_end_m": 20.0,
+# Small run 2 (sumo_confv_t2): about half the ego's brakes fell in the clip's first 2 s (not evaluated: no history);
+# the trigger is now tied to the junction (the lead car to_end_m before the edge's end), the clip's end is tied to the
+# junction entry, and V1 uses longer arms (`traffic.set_scene`), so the brake falls mid-clip.
+V1 = {"to_end_m": (45.0, 65.0), "min_to_end_m": 25.0, "min_ego_pos_m": 25.0, "max_gap_m": 70.0,
       "drop": (4.0, 7.0), "decel": 3.5}
 R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
       "min_speed": 2.0, "speed_drop": 4.0, "decel": 3.0}
@@ -353,10 +356,11 @@ class RuleEngine:
         if self.v1 is not None or not ego or not c or c["road"] != ego["road"] or ego["road"].startswith(":"):
             return
         r_ = random.Random(f"{self.key_seed}|V1")
-        p0, drop = r_.uniform(*V1["lead_pos_m"]), r_.uniform(*V1["drop"])
+        d0, drop = r_.uniform(*V1["to_end_m"]), r_.uniform(*V1["drop"])
         gap = c["lane_pos"] - ego["lane_pos"]
-        if (c["lane_pos"] < p0 or ego["lane_pos"] < V1["min_ego_pos_m"] or gap > V1["max_gap_m"]
-                or c["lane_len"] - c["lane_pos"] < V1["min_to_end_m"]):
+        to_end = c["lane_len"] - c["lane_pos"]
+        if (to_end > d0 or to_end < V1["min_to_end_m"] or ego["lane_pos"] < V1["min_ego_pos_m"]
+                or gap > V1["max_gap_m"]):
             return
         cause = tv.getTypeID("vehc").endswith("B")
         self.v1 = {"t": round(t, 1), "gap": round(gap, 1), "cause": cause, "truck": "vehd" in world["veh"]}

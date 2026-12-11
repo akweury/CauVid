@@ -46,7 +46,7 @@ Columns:
 | E1 | ✅ | ✅ | ✅ | ✅ 0.49-0.66 (rho 1), 0.03-0.52 (rho 0.9) | ✅ | ⬜ | ✅ | 🔄 (felis, `_gban/_gdata/_gbalance`) | ⬜ | `notes_confounding_noise.md` |
 | B1 | ✅ | ✅ | ✅ 0 / 40 changed | 🔄 rerun after the ranking fix (`_cs2`) | ✅ | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14 |
 | B1b | ✅ | ✅ | ✅ 2 / 46 changed | 🔄 rerun after the ranking fix (`_cs2`) | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | 🔄 (felis) | ⬜ | `notes_b1_design.md` sec. 10-17 |
-| V1 | 🔄 small run 1 failed (R2 stops, car following), fixed; small run 2 pending | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1_design.md` |
+| V1 | 🔄 small run 2: scene OK, half the brakes in the clip's first 2 s; fixed (longer arms); small run 3 pending | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1_design.md` |
 | V2 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
@@ -62,6 +62,7 @@ Columns:
 
 ## Log
 
+- 2026-12-11: V1 small run 2: criteria 1, 2, 4, 5 pass; half the brakes in the first 2 s; fixed (longer arms, trigger tied to the junction).
 - 2026-12-11: V1 small run 1: brakes without C or D (R2 hazard stops), truck Brake before only 0.49 of the brakes; fixed (R2 off, ego tau 2, trigger on the lead car).
 - 2026-12-11: V1 generator (`--confound_kind vehveh`), configs and conf_check support written; routes checked locally.
 - 2026-12-11: table created; E1 / B1 / B1b filled from the earlier notes; CS rerun and GBM+int running on felis.
