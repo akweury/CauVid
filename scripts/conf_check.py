@@ -5,6 +5,7 @@ pedestrian rules covered only 9 of 131 test brakes.) Standard library only, runs
     python3 scripts/conf_check.py /storage-01/ml-jsha/CauVid_Data/synthetic/sumo_conf100 [max videos]
     python3 scripts/conf_check.py .../sumo_confp_100 400 pedd pedc     (B1: distractor id, cause id; 2026-12-10)
     python3 scripts/conf_check.py .../sumo_confv_100 400 vehd vehc Brake   (V1: + the distractor's cue label; 2026-12-11)
+    python3 scripts/conf_check.py .../sumo_confg_60 400 vehd vehc Brake    (V1g: + per (lead brakes, close) cells)
 
 Per (role, cause, distractor): videos; the pedestrian in the simulation (world frames with "ped"); its box in the
 labels (frames with a box of tube <vid>-ped); AV-Brake onsets and the share with the pedestrian's box in the 2 s
@@ -31,6 +32,7 @@ def main():
     st = defaultdict(lambda: defaultdict(float))
     acts_hist = defaultdict(lambda: defaultdict(int))      # distractor action labels in [o-2s, o-0.5s] per key
     offs = defaultdict(list)                               # first distractor Wait2X - onset (s), cause+distractor
+    g_st = defaultdict(lambda: defaultdict(float))         # V1g: per (role, lead brakes, close)
     n = 0
     for f in sorted((ds / "meta" / "results").glob("sumo_*.json")):
         r = json.loads(f.read_text())
@@ -67,9 +69,25 @@ def main():
             world = json.load(fh)
         wf = world[:T]                      # the clip's frames (+ a margin after it), as the labels
         in_sim = [(did in (fr.get("ped") or {}) or did in (fr.get("veh") or {})) for fr in wf]
-        v1_ = c.get("v1") if c.get("kind") == "vehveh" else None      # V1: did the script trigger the brakes?
-        if c.get("kind") == "vehveh":
+        v1_ = c.get("v1") if c.get("kind") in ("vehveh", "vehvehg") else None    # V1: did the script trigger?
+        if c.get("kind") in ("vehveh", "vehvehg"):
             s["v1_triggered"] += v1_ is not None
+        # (2026-12-11, the B1 lesson) cue onsets (the distractor's cue label starts) without an ego brake onset in
+        # the next 3 s: they refute the shortcut observationally (must be ~0 in train for a confounded environment)
+        for k in range(T):
+            if dwait[k] and (k == 0 or not dwait[k - 1]):
+                s["cue_onsets"] += 1
+                s["cue_no_brake"] += not any(av[j] and (j == 0 or not av[j - 1]) for j in range(k, min(T, k + 31)))
+        if c.get("kind") == "vehvehg":
+            gk = (c["role"], c.get("lead_brakes"), c.get("close"))
+            g = g_st[gk]
+            g["videos"] += 1
+            g["braked"] += any(o >= 20 for o in onsets)
+            g["early"] += any(o < 20 for o in onsets)
+            if v1_ is not None:
+                g["trig"] += 1
+                g["gap"] += v1_.get("gap") or 0.0
+                g["gap_close"] += bool(v1_.get("close"))
         s["frames"] += T
         s["ped_in_sim"] += sum(in_sim)
         s["ped_box"] += sum(box)
@@ -117,7 +135,18 @@ def main():
               + (f" | {s['onsets_cause_seen'] / max(s['onsets'], 1):.2f}" if cid else "")
               + (f" | {s['onsets_dist_wait'] / max(s['onsets'], 1):.2f}" if wait is not None else "")
               + (f" | V1 script triggered {s['v1_triggered'] / v:.2f}" if "v1_triggered" in s else "")
-              + f" | brakes in the first 2 s (skipped) {int(s['onsets_early'])}")
+              + f" | brakes in the first 2 s (skipped) {int(s['onsets_early'])}"
+              + (f" | {cue_} onsets w/o a brake in 3 s {int(s['cue_no_brake'])} / {int(s['cue_onsets'])}"
+                 if wait is not None else ""))
+    if g_st:
+        print("\nV1g per (role, lead brakes, close): videos | with an ego brake (evaluated) | brake in the first 2 s | "
+              "script triggered | mean gap at the trigger (m) | gap <= r3_max_gap at the trigger")
+        for gk in sorted(g_st, key=str):
+            g = g_st[gk]
+            v = max(g["videos"], 1)
+            tr = max(g["trig"], 1)
+            print(f"  {gk}: {int(g['videos'])} | {g['braked'] / v:.2f} | {g['early'] / v:.2f} | {g['trig'] / v:.2f} | "
+                  f"{g['gap'] / tr:.1f} | {g['gap_close'] / tr:.2f}")
     _report_extra(acts_hist, offs, cue_)
 
 

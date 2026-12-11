@@ -192,7 +192,7 @@ def generate_one(job):
         meta.update(env=env, lead_brakes=sim["lead_brakes"])
     if info.get("confound"):
         meta["confound"] = info["confound"]
-        if sim.get("v1") is not None or info["confound"].get("kind") == "vehveh":
+        if sim.get("v1") is not None or info["confound"].get("kind") in traffic.VEH_KINDS:
             meta["confound"]["v1"] = sim.get("v1")      # V1: when the lead car / truck braked (None: never)
     return _write_video(out, vid, frames, num_frames, sim["firings"], labels_json, meta)
 
@@ -503,7 +503,7 @@ def cf_dataset(args, src, out):
     traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
                       gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"),
                       gen_args.get("confound"),
-                      gen_args.get("confound_kind"))
+                      gen_args.get("confound_kind"), gen_args.get("confound_ps"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     print(f"[SUMO] source settings: person_rate {traffic.DEFAULTS.get('person_rate')}, vehicle_rate "
@@ -595,7 +595,7 @@ def do_dataset(args, src, out):
     traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
                       gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"),
                       gen_args.get("confound"),
-                      gen_args.get("confound_kind"))
+                      gen_args.get("confound_kind"), gen_args.get("confound_ps"))
     if gen_args.get("confound") is None:
         raise SystemExit(f"[SUMO] --do_from {src.name}: not a confounding benchmark (no --confound)")
     vids = sorted(json.loads(Path(args.do_split_file).read_text())["splits"][args.do_split])
@@ -766,7 +766,7 @@ def why_dataset(args, src, out):
     traffic.set_scene(gen_args.get("leads"), gen_args.get("cross"), bool(gen_args.get("lead_only")),
                       gen_args.get("ped_scene"), gen_args.get("bike_scene"), gen_args.get("bike_class"),
                       gen_args.get("confound"),
-                      gen_args.get("confound_kind"))
+                      gen_args.get("confound_kind"), gen_args.get("confound_ps"))
     if gen_args.get("class_shares"):
         traffic.set_class_shares({k: float(v) for k, v in (x.split("=") for x in gen_args["class_shares"].split(",") if x)})
     vids = sorted(json.loads(Path(args.why_split_file).read_text())["splits"][args.why_split])[:args.why_max]
@@ -919,6 +919,10 @@ def main():
                         help="(2026-12-10) stop: the cause is the junction control (pair 1); pedped: B1, the cause is a "
                              "crossing pedestrian pedc, the distractor a sidewalk pedestrian pedd (same class); pedwait: B1b, the "
                              "distractor waits at the crossing (Wait2X) in the same window as the cause's crossing")
+    parser.add_argument("--confound_ps", type=float, default=None,
+                        help="(2026-12-11, V1g: --confound_kind vehvehg) the shortcut's precision P_s = P(ego brake event "
+                             "| the truck brakes) in train; --confound is its recall R_s = P(the truck brakes | event). "
+                             "Default P_s = R_s; (1, 1) = V1's rho 1")
     parser.add_argument("--confound", type=float, default=None,
                         help="controlled confounding, pair 1 (2026-12-08): rho = P(distractor | cause) in the train "
                              "videos (cause: the ego must stop - all-way stop or the side road of a priority junction, "
@@ -1007,7 +1011,7 @@ def main():
             traffic.DEFAULTS[key] = getattr(args, key)          # before the pool forks: the workers inherit it
             print(f"[SUMO] {key} {traffic.DEFAULTS[key]}")
     if traffic.set_scene(args.leads, args.cross, args.lead_only, args.ped_scene, args.bike_scene,
-                         args.bike_class, args.confound, args.confound_kind):     # before the pool forks
+                         args.bike_class, args.confound, args.confound_kind, args.confound_ps):     # before the pool forks
         print(f"[SUMO] scripted scene, no other traffic: {traffic.DEFAULTS['leads']} vehicles ahead of the ego, "
               f"{traffic.DEFAULTS['cross']} on the other arms, pedestrian scene {traffic.DEFAULTS['ped_scene']}, "
               f"two-wheeler scene {traffic.DEFAULTS['bike_scene']} ({traffic.DEFAULTS['bike_class']})")

@@ -1,0 +1,134 @@
+{
+ "source": "2026-12-11 V1g (sumo_confg_<R_s>, --confound_kind vehvehg, graded V1): the ego brakes (R3) only if the lead car vehc brakes AND is close (<= 45 m; departs ~25-35 m or ~55-75 m ahead). The truck vehd (adjacent lane) is in every video and brakes with P(D|E)=R_s, P(E|D)=P_s in train. The true rule needs two literals; each parent alone is weak; the truck's brake (alone P_s) and its conjunctions with one true literal compete. NOTE: hw cut names (hw<3/4) are the defaults; with --pr_geo_cuts quantile check the names after the small run.",
+ "rules": [
+  {
+   "name": "P1 H1 lead brakes & close (hw<4) & moving",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P2 H1 lead brakes & close (hw<3) & moving",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.lead:hw<3",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P3 H1 centre brakes & close (hw<4) & moving",
+   "rule": [
+    "veh.centre:Brake@[0-20)",
+    "veh.centre:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P4 S truck (largest) brakes & moving",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P5 S truck brakes & lead close",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P6 S truck brakes & lead brakes",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "veh.lead:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P7 P parent: lead brakes (no distance)",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P8 P parent: lead close (no brake)",
+   "rule": [
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P9 A any vehicle brakes",
+   "rule": [
+    "veh.any:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  }
+ ],
+ "hypotheses": [
+  {
+   "name": "H1 cause: lead brakes & close",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1p parent: lead brakes",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1q parent: lead close",
+   "rule": [
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H2 cause OR truck",
+   "any_of": [
+    [
+     "veh.lead:Brake@[0-20)",
+     "veh.lead:hw<4",
+     "ego:AV-Mov"
+    ],
+    [
+     "veh.largest:Brake@[0-20)",
+     "ego:AV-Mov"
+    ]
+   ]
+  },
+  {
+   "name": "H3 truck brakes",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H3b truck brakes & lead close",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H3c truck brakes & lead brakes",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "veh.lead:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  }
+ ]
+}

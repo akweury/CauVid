@@ -527,3 +527,152 @@ counterexample videos of the rho 0.9 data (a prim_rules option), val / test / do
   method must not lose accuracy; so far it does not, and on B1b it helps the search: no-int flipped R 0.48 -> 0.90);
   (b) make the cue fire only before events (the B1b dial "P(cue without an event)" = 0) to make them real confounded
   cases. Recommendation: (a) now, (b) as the B1b strength dial later.
+
+## 13. The missing regime: partial shortcuts that compete in the search (user, 2026-12-11)
+
+The user's point: in real data a shortcut is often *partly* predictive (e.g. P 0.6, R 0.6), while the true rule needs
+several literals, or several cases. Each single literal of the true rule (its parents in the search) then has low
+precision and recall, so shortcut rules (or shortcut & part-of-the-truth conjunctions) rank before the true rule
+and before its parents, and can push them out of the beam.
+
+Our environments so far do not cover this:
+- E1 / V1: the shortcut is perfect in train (CS 0.5-1.0), and the true rule is a single literal.
+- B1 / B1b: the shortcut is refuted (P about 0.01-0.12), CS 0.
+- CS cannot see this regime: a shortcut with P 0.6 alone fails the keep test (p small), so CS is about 0, even though
+  `shortcut & partial truth` can pass it and win the search.
+
+Where the methods stand in this regime (hypotheses to test):
+- GBM / former: no search problem; they fit the true interaction *and* weight the shortcut, so they degrade
+  partially on the flipped test (not to 0 as in V1).
+- Rules without interventions: worse than the GBM can be (the beam fills with shortcut conjunctions; the true
+  conjunction is never reached).
+- Rules with interventions: the ban removes the shortcut's families, so the beam goes to the true path. **Risk**:
+  interventions are requested from disagreements in the *kept* pool. A P 0.6 shortcut is not kept by itself; only
+  its conjunctions are. The request logic must still find it, through the conjunctions that use it. If not, this is
+  a gap of the method that the benchmark should expose.
+- GBM + our ban recovers too. The contribution stays the procedure that finds what to ban, which matters more here
+  because the shortcut is not visible as a single strong rule.
+
+Proposed environment **V1g** (graded V1), with two dials:
+- **True-rule complexity.** The ego reacts to the lead car's brake only when it is close: the true rule is
+  `veh.lead:Brake & veh.lead:hw<x` (or ttc), and each literal alone has low P. Natural through car following: vary
+  the lead gap 10-60 m, so a far lead car's brake needs no ego brake. Later: two cases (M1).
+- **Shortcut strength (P_s, R_s)** of the truck's brake: R_s = P(truck brakes | ego brake), P_s = P(ego brake |
+  truck brakes); grid (0.6, 0.6), (0.8, 0.8), (1, 1) (= V1). D-without-C videos set P_s; their thinning sets R_s
+  (an extension of `--pr_counterex`).
+
+New measures (method-free, besides CS):
+- CS of conjunctions: the shortcut combined with each single literal of the true rule.
+- Search interference: whether the no-int search keeps the true rule; the rank of the true rule and of its parents
+  among the candidates.
+
+### 13a. The stance: find the true rule, or prove it cannot be found without interventions (user, 2026-12-11)
+
+User: it is not required to find the true rule without interventions. If it is found, good. If not, we must be able
+to *prove* that the data cannot separate it from the shortcut combinations; only then do we intervene. Shortcut
+combinations that are statistically equal to the true rule are a reasonable answer from observational data. The
+attack point for a reviewer is "no-int rules worse than the GBM", if the cause is our search, not the data.
+
+So "the true rule was not found" must have one of two causes, and the method must tell which:
+- (a) **observationally indistinguishable**: the true rule and the shortcut combinations agree on the data up to
+  noise. This is acceptable: report the set, then intervene.
+- (b) **search failure**: the true rule is separable, but the beam dropped it or its parents. This is our bug and must
+  be removed.
+
+Current code: beam 300, children cap 150, max length 3; ranked by (Wilson) precision; no optimistic bound. A parent of
+the true rule with low P can be pruned, so (b) is possible today. The disagreement analysis (cases 1 / 1b / 2 / 4,
+synonyms) works on the kept pool only.
+
+Plan:
+1. **Search with a completeness certificate**: prune by an optimistic estimate (the best quality any refinement of a
+   candidate can reach, from its coverage of positives, as in OPUS / optimistic-estimate subgroup discovery) instead
+   of by the candidate's own precision. Then every rule within the language and length bound is either found or
+   dominated by a rule the search kept. A "not found" can no longer come from (b). Cost: wider search; measure it.
+2. **Equivalence sets (Rashomon set) instead of a single winner**: all rules whose quality is within statistical
+   uncertainty of the best (e.g. tests on the disagreement region: onsets and FAs where exactly one of them fires,
+   with a power check: "no difference detectable with n events"). Output: the set, its atom families, and per pair
+   "separable / not separable with this data".
+3. **Interventions requested from the set**, not from single kept rules: if the set contains rules from different
+   atom families (true vs shortcut), request do() on the families that differ. This closes the risk of sec. 13 (a
+   P 0.6 shortcut is only visible inside conjunctions).
+4. **Claims and metrics** (V1g first):
+   - no-int: the set contains the true rule (truth coverage), set size, the families in it, and a separability
+     certificate: if the true rule is not chosen, the set shows it is tied;
+   - no-int prediction is never worse than the GBM's because of search (the set's best equals the GBM on val);
+   - with interventions: the set shrinks to the true rule's family;
+   - a search-failure audit: inject the true rule into the candidates and check that it would be in the set (it must
+     not be separable-better than everything found).
+
+### 13b. Do we need "the" true rule? Several answers, and how to combine them at test time (user, 2026-12-11)
+
+User: a phenomenon can have several valid explanations. Several rules, even several shortcuts, can explain it. They
+are not the rules we wrote by hand, but they are statistically valid, in a sense equivalent to the truth. We can keep
+several rules (several answers). Open: at test time, combine them by soft OR or by soft AND? (User: soft AND seems
+wrong, but to be checked.)
+
+Discussion:
+- Two kinds of "equivalent to the truth":
+  - (i) **synonyms**: equal on every distribution we care about (`veh.lead:Brake` vs `veh.centre:Brake` in V1). They
+    are harmless; any of them is a right answer.
+  - (ii) **observationally equivalent shortcuts**: equal on the train distribution, different under the shift
+    (`veh.largest:Brake`). They are right answers for i.i.d. data, wrong under the shift.
+- So the target is not a hand-written rule. It is the **invariant class**: the rules whose predictions do not change
+  under the interventions that define the shift. Without interventions, the honest target is the equivalence set
+  (13a) with its certificate. With interventions, it is the subset that survives them. The hand-written truth is
+  only a reference for checking.
+- Combining (glossary: coverage cluster = the onsets a group of rules explains):
+  - **across coverage clusters** (different situations or causes, e.g. M1): **OR**. AND would kill the recall of
+    every case but one.
+  - **within a cluster** (alternative explanations of the same onsets): the choice matters only where they disagree,
+    and under the shift these are exactly the counterexamples:
+    - OR keeps the recall (the true rule fires on cause-only) but passes the shortcut's false alarms (distractor-only);
+    - AND blocks those false alarms but loses cause-only recall;
+    - a vote (soft mean) lies between.
+    Without interventions none of them is right on those frames: the data does not say which rule is valid there.
+  - The disagreement inside a cluster is itself the useful output: a **shift / uncertainty signal** at test time
+    ("equivalent rules disagree: a situation never separated in train"). Options are to abstain, alarm with low
+    confidence, or request the intervention for exactly that family pair.
+- Proposal to test (V1 rho 1 no-int, V1g): structure OR over clusters; within a cluster AND / vote / OR. Report the
+  flipped-test P / R / FA at the budgets, and the share of test frames where the cluster disagrees (as a shift
+  detector: on the flipped test it should be high, on the independent test low).
+- Expectation: within-cluster AND helps under our FA-budget protocol (FA matters), but costs recall exactly where the
+  shortcut is absent. It is not a substitute for interventions; it makes the no-int answer conservative and
+  calibrated.
+
+### 13c. Rules that look good short but do not grow; safe pruning of the candidate pool (user, 2026-12-11)
+
+User: some short rules look as good as, or better than, the true rule's prefix (P / R), but have no future. They
+degrade when extended, while the true rule improves. In practice the true rule often does not enter the candidate
+pool. The pool cannot grow without bound, so part of it must be removed early and **safely**. If no safe way exists,
+the pool must be as large as possible, or grown greedily: search a small pool, and widen only when nothing is found.
+
+The pruning steps of the current search (`candidates`, prim_rules.py ~1417):
+
+| step | safe? | why |
+|---|---|---|
+| >= `pr_min_onsets` train onsets | safe | anti-monotone: an extension never covers more onsets |
+| strict dominance (`--pr_child_dom_mode strict`) | safe | TP(r) <= TP(g), FP(g) <= FP(r): every extension g & x is at least as good as r & x (relevancy, Lavrac / Garriga); ties kept |
+| beam cut (`pr_beam` 300) by the parent's own Wilson LB | **unsafe** | ranks by the current precision, not by what extensions can reach: exactly the user's case |
+| children cap (`pr_children` 150) and family cap | **unsafe** | the same, per parent |
+
+Plan:
+1. **Diagnose first** with the existing `--pr_trace` (per depth: whether the true rule's sub-rules were in the beam,
+   their rank, the rank of the missing atom among the parent's children). On E1 / V1 / V1g, find which unsafe step
+   drops the true rule.
+2. **Rank by potential, prune by a bound.**
+   - Safe pruning needs an optimistic estimate: the best quality any extension within `pr_max_len` can reach.
+   - For our target ("P >= hp with >= m onsets, most onsets"), a generic bound is the onsets the candidate covers.
+     It is safe but weak.
+   - At the last depth the bound is exact: evaluate all children.
+   - Use the bound only for safety. For the order, use a heuristic for "growth": one-step lookahead
+     (LB(best child) - LB(self)). The true rule's prefix has large growth; a short shortcut-like rule has little.
+3. **Anytime search with a gap certificate (best-first widening).** Keep the pruned nodes with their bounds.
+   - gap = max bound among pruned nodes - the quality threshold of the result (the best, or the Rashomon set's
+     threshold).
+   - gap <= 0: certified (nothing pruned could enter the result).
+   - gap > 0: expand the pruned nodes with the highest bound (a small pool first, widened only where it could
+     matter), until the gap closes or the budget ends.
+   - Report the remaining gap: "uncertified within budget" is an honest result, different from "indistinguishable"
+     (13a).
+4. Synonyms with equal TP / FP are already kept as ties (strict dominance). They must stay a class (the
+   representative slots), because they can differ under interventions.

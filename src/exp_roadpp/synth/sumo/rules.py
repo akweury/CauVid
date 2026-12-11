@@ -64,6 +64,11 @@ R4 = {"p": 1.0, "free_turns": "scenario.TURN_WEIGHTS"}
 # junction entry, and V1 uses longer arms (`traffic.set_scene`), so the brake falls mid-clip.
 V1 = {"to_end_m": (45.0, 65.0), "min_to_end_m": 25.0, "min_ego_pos_m": 25.0, "max_gap_m": 70.0,
       "drop": (4.0, 7.0), "decel": 3.5}
+# V1g (2026-12-11, confound_kind "vehvehg", graded V1): the same script, but the true rule needs two literals: the
+# ego's R3 fires only if the braking lead car is within r3_max_gap_m (lead brakes AND close), so `lead brakes` alone
+# has precision ~p_close. The lead car departs close (~25-35 m) or far (~55-75 m, `traffic.DEFAULTS["v1g"]`); the
+# trigger allows gaps up to max_gap_m. The truck is in every video and brakes only if its type id ends in "B".
+V1G = {"r3_max_gap_m": 45.0, "max_gap_m": 95.0}
 R5 = {"min_seen_frames": 5, "d_trigger_m": 15.0, "lag_s": (0.3, 0.8), "p": 1.0,
       "min_speed": 2.0, "speed_drop": 4.0, "decel": 3.0}
 
@@ -212,7 +217,7 @@ class RuleEngine:
         self.keyed = keyed
         self.key_seed = zlib.crc32(repr(rng.getstate()).encode())
         self.extra = set(extra_rules)
-        self.script = script            # "vehveh": the V1 scene script (`_vehveh`)
+        self.script = script            # "vehveh" / "vehvehg": the V1 / V1g scene script (`_vehveh`)
         self.lc_off = set()             # V1: vehicles whose lane changes are switched off
         self.v1 = None                  # V1: the script's trigger (time, gap, who braked)
         if env is not None and env not in R3_SHIFT["envs"]:
@@ -246,7 +251,7 @@ class RuleEngine:
             self._cues(t, world, brake_new)
         self._triggers(t, world, crossing_new, brake_new)
         self._execute(t, world)
-        if self.script == "vehveh":
+        if self.script in ("vehveh", "vehvehg"):
             self._vehveh(t, world)
         ego = world["veh"].get("ego")
         if self.env is not None and ego:
@@ -254,7 +259,7 @@ class RuleEngine:
         seen = observe.visible(observe.Camera(ego), observe.scene_agents(world, "ego")) if ego else {}
         ahead = {vid for vid in seen if vid in world["veh"]
                  and abs((world["veh"][vid]["angle"] - ego["angle"] + 180.0) % 360.0 - 180.0) < 45.0}
-        if self.script != "vehveh":     # V1: no hazard stops (they braked the ego without C or D)
+        if self.script not in ("vehveh", "vehvehg"):     # V1: no hazard stops (they braked the ego without C or D)
             self._r2(t, world, ahead)
         if ego and "R5" in self.extra:
             self._r5(t, world, ego, seen)
@@ -307,6 +312,9 @@ class RuleEngine:
                         or lead["lane_pos"] - v["lane_pos"] > observe.MAX_RANGE):
                     continue
                 key = ("R3", vid, lid, self.brake_episode[lid])
+                if (self.script == "vehvehg" and vid == "ego"
+                        and lead["lane_pos"] - v["lane_pos"] > V1G["r3_max_gap_m"]):
+                    continue        # V1g: a far lead car's brake does not make the ego brake (E = brake AND close)
                 if key not in self.seen:
                     cands.append((key, lid))
             if not cands:
@@ -359,11 +367,16 @@ class RuleEngine:
         d0, drop = r_.uniform(*V1["to_end_m"]), r_.uniform(*V1["drop"])
         gap = c["lane_pos"] - ego["lane_pos"]
         to_end = c["lane_len"] - c["lane_pos"]
+        max_gap = V1G["max_gap_m"] if self.script == "vehvehg" else V1["max_gap_m"]
         if (to_end > d0 or to_end < V1["min_to_end_m"] or ego["lane_pos"] < V1["min_ego_pos_m"]
-                or gap > V1["max_gap_m"]):
+                or gap > max_gap):
             return
         cause = tv.getTypeID("vehc").endswith("B")
-        self.v1 = {"t": round(t, 1), "gap": round(gap, 1), "cause": cause, "truck": "vehd" in world["veh"]}
+        truck = "vehd" in world["veh"]
+        if truck and self.script == "vehvehg":      # V1g: the truck is always there; it brakes only if typed "B"
+            truck = tv.getTypeID("vehd").endswith("B")
+        self.v1 = {"t": round(t, 1), "gap": round(gap, 1), "cause": cause, "truck": truck,
+                   "close": gap <= V1G["r3_max_gap_m"] if self.script == "vehvehg" else None}
         for vid, on in (("vehc", cause), ("vehd", self.v1["truck"])):
             if on:
                 v = world["veh"][vid]

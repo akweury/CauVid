@@ -181,7 +181,8 @@ def simulate(net_file, route_file, seed, rng, ego_depart, clip_mode="junction", 
         conf_ = traffic.DEFAULTS.get("confound") is not None
         engine = RuleEngine(traci, rng, extra_rules, env=env,       # keyed draws for B1 / B1b / V1 (do-pairs)
                             keyed=conf_ and traffic.DEFAULTS.get("confound_kind") in traffic.DET_KINDS,
-                            script="vehveh" if conf_ and traffic.DEFAULTS.get("confound_kind") == "vehveh" else None)
+                            script=(traffic.DEFAULTS.get("confound_kind") if conf_ and traffic.DEFAULTS.get("confound_kind")
+                                    in traffic.VEH_KINDS else None))
         lane_len, frames, enter = {}, [], None
         t_end = ego_depart + MAX_INSERT_WAIT + max(MAX_RECORD_S, clip_frames * DT + 30.0)
         while traci.simulation.getTime() < t_end:

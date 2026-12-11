@@ -18,6 +18,7 @@ CS), never by the method's results.
 | B1 | pedestrian crossing (ped) | pedestrian pacing at the curb (ped) | same group | action family (xing vs Mov) | injected rho | weak | ban scope must be the atom family, not the class |
 | B1b | pedestrian crossing (ped) | pedestrian waiting at the curb, timed with the event (ped) | same group | action family + earlier | injected, timed | yes | interventions are necessary |
 | V1 | lead vehicle brakes (R3; car) | truck in the adjacent lane brakes at the same time (veh) | same group, same family (Brake) | role / selector (lead vs any) | injected rho | yes | binding: the true rule must survive via `veh.lead:Brake` |
+| V1g | lead brakes AND close (two literals) | truck brakes, partial (P_s, R_s 0.6-1) (veh) | same group, same family | selector + a weak parent | injected (P_s, R_s) | yes, partial | the search: shortcut conjunctions vs a two-literal truth; find or certify a tie (sec. 13) |
 | V2 | red traffic light (tl) | oncoming vehicles stopping (veh) | different (tl vs veh) | agent class | natural common cause (signal phase) | yes | confounding the simulator makes by itself |
 | V3 | cyclist entering the ego's lane (Cyc) | motorbike in the adjacent lane (Mobike) | same group (cyc), other subclass | role / position + speed | injected rho | yes | the cyc group; subclasses inside a group |
 | V4 | pedestrian stepping out behind a stopped bus (occluded at the brake) | the stopped bus (Bus) | different (ped vs veh) | visibility over time | natural (occlusion) + injected rho | yes | memory: cause in the past, shortcut in the present |
@@ -47,7 +48,8 @@ Columns:
 | B1 | ✅ | ✅ | ✅ 0 / 40 changed | ⚠️ 0.00 (rho 1 and 0.9, every eps): not confounded at the events | ✅ | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14 |
 | B1b | ✅ | ✅ | ✅ 2 / 46 changed | ⚠️ 0.02-0.07 (rho 1 and 0.9): weak at the events | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 10-17 |
 | V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | ✅ 1.00 (rho 1), 0.00-0.79 (rho 0.9) | ✅ binding passes: P 1.00, FA 0 (rho 1) | ✅ fooled with noise (FA 1.61) | ✅ rho 1 fooled (flipped R 0.00, FA 1.53); rho 0.9 perfect | ✅ ban recovers; data does not | ✅ none fooled; ban recovers | `notes_v1_design.md` |
-| V2 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
+| V1g | 🔄 code, routes checked | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1g_design.md` |
+| V2 | 🔄 design | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v2_design.md` |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | M1 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
@@ -67,6 +69,10 @@ Columns:
 | V1 | 1 / 0.3 | 1.000 / 0.694 / 0.00 | 0.391 / 0.694 / 1.61 | 0.011 / 0.013 / 1.74 | 0.624 / 0.694 / 0.64 | 0.379 / 0.662 / 1.63 | 0.134 / 0.172 / 1.72 | 0.686 / 0.694 / 0.47 |
 
 ## Log
+
+- 2026-12-11: V1g (graded V1, `--confound_kind vehvehg`, `--confound_ps`) written; route-level probabilities checked; small run next.
+
+- 2026-12-11: V2 design draft (red light vs oncoming cars stopping; split signal program for counterexamples); new scene criterion 6 (no cue without an event) from the B1 / B1b lesson.
 
 - 2026-12-11: B1 `_cs2` (it had run; I checked the wrong folders): strongest-shortcut CS 0.00 everywhere; the reference shortcut `ped.count>=1` is refuted by the data (alone tp/fp 69/501). With B1b (0.02-0.07), only E1 (0.49-0.66) and V1 (1.00) are confounded at the event level.
 

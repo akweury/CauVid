@@ -1,0 +1,76 @@
+{
+ "true": [
+  {
+   "name": "H1 lead brakes & close (hw<4) & moving",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1 lead brakes & close (hw<3) & moving",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "veh.lead:hw<3",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1 centre brakes & close (hw<4) & moving",
+   "rule": [
+    "veh.centre:Brake@[0-20)",
+    "veh.centre:hw<4",
+    "ego:AV-Mov"
+   ]
+  }
+ ],
+ "shortcut": [
+  {
+   "name": "S truck (largest) brakes & moving",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "S truck brakes & lead close",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "S truck brakes & lead brakes",
+   "rule": [
+    "veh.largest:Brake@[0-20)",
+    "veh.lead:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  }
+ ],
+ "other": [
+  {
+   "name": "P parent: lead brakes (no distance)",
+   "rule": [
+    "veh.lead:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P parent: lead close (no brake)",
+   "rule": [
+    "veh.lead:hw<4",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "A any vehicle brakes",
+   "rule": [
+    "veh.any:Brake@[0-20)",
+    "ego:AV-Mov"
+   ]
+  }
+ ]
+}
