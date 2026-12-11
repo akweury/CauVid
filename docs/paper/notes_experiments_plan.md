@@ -504,7 +504,7 @@ counterexample videos of the rho 0.9 data (a prim_rules option), val / test / do
   that decides what to intervene on and what to drop; the ban is model-agnostic. The rules keep a precision / FA
   edge under noise (V1 eps 0.3: FA 0.00 vs 0.47-0.64) and stay readable, but at eps 0.1 they lose recall (0.61 vs
   0.90).
-- **B1:** the plain GBM is already perfect at eps 0. Under noise the method has the lowest FA (0.13 / 0.27 vs
+- **E1** (`sumo_conf2_*`; first logged as B1 by mistake, B1 = `sumo_confp_*` was not run with the baselines): the plain GBM is already perfect at eps 0. Under noise the method has the lowest FA (0.13 / 0.27 vs
   0.54-0.82). At eps 0.3, GBM+ban collapses (flipped R 0.00).
 - **B1b:** after the ranking fix the strongest-shortcut CS is only 0.02-0.07 (rho 1 and 0.9), and the plain GBM is
   0.993 / 0.912 / 0.00 at eps 0. B1b is weakly confounded at the event level. The no-int failure (flipped R 0.48 at
@@ -514,3 +514,16 @@ counterexample videos of the rho 0.9 data (a prim_rules option), val / test / do
 - **Report bug:** in precise mode, the conf_noise summaries quoted the rules of form A, not R. The B1 / B1b rule
   texts in earlier summaries should be re-read from the "Precision-first R" table of each report. The numbers were
   not affected.
+
+### 12a. B1 / B1b confounding strength after the ranking fix (2026-12-11)
+
+- B1 `_cs2`: the strongest shortcut with the cause removed detects only 3-6 val onsets (P 0.75-1.00); CS 0.00 at rho 1
+  and 0.9, every eps. Reference pairs: the shortcut `ped.count>=1 & ego:AV-Mov` alone has tp/fp 69/501 (p = 0),
+  so the data itself refutes it.
+- B1b: strongest shortcut 0.02-0.07; reference `ped.any:Wait2X@[0-20) & ego:AV-Mov` covers 0.81 of the cause's
+  onsets, but alone tp/fp 3/289: the waiting pedestrian also appears far from any brake, so it is refuted too.
+- So, of the four environments run so far, only **E1 (CS 0.49-0.66) and V1 (CS 1.00)** are confounded at the event
+  level. B1 / B1b are not tests of shortcut removal. Options: (a) keep them as **negative controls** (CS ~ 0: the
+  method must not lose accuracy; so far it does not, and on B1b it helps the search: no-int flipped R 0.48 -> 0.90);
+  (b) make the cue fire only before events (the B1b dial "P(cue without an event)" = 0) to make them real confounded
+  cases. Recommendation: (a) now, (b) as the B1b strength dial later.
