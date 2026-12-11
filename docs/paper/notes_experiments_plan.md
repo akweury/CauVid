@@ -369,3 +369,30 @@ Strongest-shortcut CS (non-flipped runs; the flipped runs share train / val):
   learned, so it cannot confound. Smoke: 641 / 4215 candidates precise without the cause; best `ped.any:Wait2X`
   (P 0.80) with c 0 -> CS 0 (in the toy the Wait2X onsets are other onsets); the stem-exclusion case still 1.00.
 - Rerun B1 / B1b (E1 is not affected in its outcome, but rerun for consistency).
+
+## 9. Fair baselines: the GBM gets the same do-pairs (code 2026-12-11)
+
+Discussion with the user: if the GBM also gets the interventions, what is our advantage?
+- **Not "we use interventions" but "few interventions suffice".** 2 do-pairs are a few hundred rows next to ~130k
+  observational rows. As training data they barely move a GBM: the spurious correlation still dominates. We use
+  them as a test of an explicit hypothesis ("is the pedestrian entity a cause?"), and a no-effect verdict bans a
+  whole atom family. Leverage needs an explicit, symbolic hypothesis.
+- **We know what to intervene on** (on request, from the disagreement analysis). For fairness the GBM gets the same
+  targets and the same pairs.
+- **Honest risk:** with many pairs (k large) a GBM with augmentation should also learn the cause. The right
+  experiment is a budget curve k = 0, 2, 5, 10, 20, all. Claim: intervention efficiency (clear gain at small k,
+  convergence at large k).
+- **Strongest baseline = GBM + our verdict** (`ban`). If it matches us, the gain comes from the verdict procedure
+  (still ours), and the rules add readability. A required ablation.
+
+`--pr_gbm_int` (the main GBM is replaced; one run per variant; only when the interventions run, i.e. requested):
+- `none` (default): observational rows only.
+- `data`: the do-pair arms' rows (same row sampling and target window as the train videos) added to training.
+- `balance`: added and up-weighted to the same total weight as all observational rows (0.5 of the weight).
+- `ban`: the atoms banned by our no-effect verdict removed from the GBM's features.
+
+Report: the AP line in the md, JSON `gbm_int`, a log line `[Prim] GBM baseline ...`. The budget tables
+("GBM (val threshold)") then show the variant. Smoke (toy): data 226 rows = 0.023 of the weight; balance 0.500;
+ban (family mode, 12 pairs) 335 atoms removed.
+
+Still open: oracle GBM (distractor unseen), IRM / GroupDRO with the arms as environments, AtomFormer, the k curve.

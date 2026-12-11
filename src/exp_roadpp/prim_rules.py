@@ -2395,6 +2395,11 @@ def main():
                              "rules are scored on its pairs and those with event precision < --pr_int_prec dropped "
                              "before the compression (interventional selection, 2026-12-09; never training data)")
     parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
+    parser.add_argument("--pr_gbm_int", type=str, default="none", choices=["none", "data", "balance", "ban"],
+                        help="(2026-12-11) fair baselines: the GBM gets the same k do-pairs as the rules (only when "
+                             "the interventions run). data: their rows added to the training rows; balance: added "
+                             "with the same total weight as the observational rows; ban: our no-effect verdict "
+                             "applied to the GBM (the banned atoms removed from its features)")
     parser.add_argument("--pr_int_seed", type=int, default=-1, help=">= 0: the pairs shuffled with this seed first")
     parser.add_argument("--pr_int_prec", type=float, default=0.7)
     parser.add_argument("--pr_int_mode", type=str, default="entity", choices=["prec", "pair", "family", "entity"],
@@ -3444,6 +3449,7 @@ def main():
     # observational data cannot tell "cause" from "cause OR confounder", the interventions can. Selection only:
     # the interventional videos are never training data.
     int_rep = None
+    gbm_int_rows = None                         # (--pr_gbm_int data / balance) the do-pair rows for the GBM
     int_ban = np.zeros(len(names), bool)        # atoms that follow the distractor (--pr_int_mode family)
     int_request = None
     if args.pr_int and args.pr_int_on_request == "True" and audit_rep is not None:     # (2026-12-10) step 2 -> 3
@@ -3545,6 +3551,13 @@ def main():
                     full_x[_v] = Xf
             for _v, Xf, _Bf, o_, a_ in (fmap(ex_i, process_full, drop_paths) if drop_paths else []):
                 drop_x[_v] = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+            if args.pr_gbm_int in ("data", "balance"):  # (2026-12-11) the do-pair arms as GBM training rows (the
+                gx_, gy_ = [], []                       # same row sampling and target window as the train videos)
+                for _v, X_, _t, o_r, _ons in fmap(ex_i, process_units, paths_i):
+                    gx_.append(np.concatenate([X_, ~X_[:, neg_src]], axis=1))
+                    gy_.append(np.asarray(o_r) >= 0)
+                if gx_:
+                    gbm_int_rows = (np.concatenate(gx_), np.concatenate(gy_))
 
         # paired contrast (2026-12-09): do(distractor) leaves the brakes alone, so a rule whose alarms (detected onsets
         # + false episodes) differ between the two arms of a pair follows the distractor, not the cause. The arms are
@@ -3712,13 +3725,31 @@ def main():
     prec_rules = float((score[y_t == 1] > 0).sum() / max((score[y_t == 1] > 0).sum() + w * (score[y_t == 0] > 0).sum(), 1e-9))
     ap_gbm = float("nan")
     gbm, gbm_cols = None, None
+    gbm_int_info = {"variant": args.pr_gbm_int, "int_rows": 0, "int_pos": 0, "int_weight": 0.0, "banned": 0}
     if args.pr_baseline == "True":
         from sklearn.ensemble import HistGradientBoostingClassifier
         tr = data["train"]
         ytr = np.array([k is not None for k in tr["keys"]])
-        keep_cols = np.nonzero(tr["X"][ytr].sum(0) >= 5)[0]
+        Xg_, sw_ = tr["X"], np.where(ytr, 1.0, w)
+        if args.pr_gbm_int in ("data", "balance") and gbm_int_rows is not None:   # (2026-12-11) fair baselines
+            xi_, yi_ = gbm_int_rows
+            swi_ = np.where(yi_, 1.0, w)
+            if args.pr_gbm_int == "balance":            # the do-pairs weigh as much as all observational rows
+                swi_ = swi_ * (sw_.sum() / max(swi_.sum(), 1e-9))
+            Xg_, ytr, sw_ = np.concatenate([Xg_, xi_]), np.r_[ytr, yi_], np.r_[sw_, swi_]
+            gbm_int_info.update(int_rows=int(len(yi_)), int_pos=int(yi_.sum()), int_weight=float(swi_.sum() / sw_.sum()))
+        keep_cols = np.nonzero(Xg_[ytr].sum(0) >= 5)[0]
+        if args.pr_gbm_int == "ban":                    # our no-effect verdict applied to the GBM's features
+            gbm_int_info["banned"] = int(int_ban[keep_cols].sum())
+            keep_cols = keep_cols[~int_ban[keep_cols]]
+        if args.pr_gbm_int != "none":
+            print(f"[Prim] GBM baseline --pr_gbm_int {args.pr_gbm_int}: {gbm_int_info['int_rows']} do-pair rows "
+                  f"({gbm_int_info['int_pos']} positive, {gbm_int_info['int_weight']:.3f} of the weight), "
+                  f"{gbm_int_info['banned']} banned atoms removed"
+                  + ("" if args.pr_int and (gbm_int_rows is not None or args.pr_gbm_int == "ban") else
+                     " (the interventions did not run: the plain GBM)"), flush=True)
         m = HistGradientBoostingClassifier(max_iter=200, random_state=0)
-        m.fit(tr["X"][:, keep_cols].astype(np.uint8), ytr, sample_weight=np.where(ytr, 1.0, w))
+        m.fit(Xg_[:, keep_cols].astype(np.uint8), ytr, sample_weight=sw_)
         gbm, gbm_cols = m, keep_cols
         te = data["test"]
         yte = np.array([k is not None for k in te["keys"]])
@@ -5115,7 +5146,10 @@ def main():
           f"{int(ok.sum())}; kept {len(kept)}.", "",
           "## Test", "",
           f"Kept rules together: precision {f3(prec_rules)}, onset recall {f3(float(covered.mean()) if len(covered) else float('nan'))}; "
-          f"AP of the rule score {f3(ap_rules)} vs gradient-boosted model on all atoms {f3(ap_gbm)}.", "",
+          f"AP of the rule score {f3(ap_rules)} vs gradient-boosted model on all atoms {f3(ap_gbm)}"
+          + (f" (GBM baseline --pr_gbm_int {args.pr_gbm_int}: {gbm_int_info['int_rows']} do-pair rows, "
+             f"{gbm_int_info['int_weight']:.3f} of the weight, {gbm_int_info['banned']} banned atoms removed)"
+             if args.pr_gbm_int != "none" else "") + ".", "",
           f"Explained share of the test onsets by cause (hand-made predicates, best overall: {ref.get(args.exp, '-')}):", "",
           "| cause | test onsets | explained |", "|---|---|---|"]
     md += [f"| {c} | {n} | {k / n:.2f} ({k}) |" for c, (n, k) in sorted(by_cause.items(), key=lambda x: -x[1][0])]
@@ -5745,7 +5779,7 @@ def main():
               f"{out}/cascade_spec.json", flush=True)
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
-                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "precision": prec_rules, "canonical": canon,
+                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "gbm_int": gbm_int_info, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
                    "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}
