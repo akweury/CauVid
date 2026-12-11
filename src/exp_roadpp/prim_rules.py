@@ -3314,8 +3314,27 @@ def main():
                     d_ = pair_diag(ra["t"], rb["t"], ra["name"] + ": " + ra["rule"], rb["name"] + ": " + rb["rule"])
                     d_.update(group=None, kind="reference: true vs " + rb["kind"])
                     dis_rep.append(d_)
+            # (2026-12-11, the user) confounding strength, method-free: from the reference pairs true vs shortcut
+            # only (the learned rules play no part). c = the share of the cause's detected val onsets the shortcut
+            # detects too (co-detection at the event's time); q = the shortcut's detected onsets / the cause's;
+            # p = P(X <= tp | n, 0.7) for the shortcut alone (small: the data refute it). CS = c * min(q, 1) * p:
+            # 1 = the shortcut fires at every cause event and the observational data never refute it.
+            from scipy.stats import binom as _bn
+            conf_rows = []
+            for d_ in dis_rep:
+                if not d_["kind"].startswith("reference: true vs shortcut"):
+                    continue
+                v_ = d_["val"]
+                det_t = v_["A_only"][0] + v_["both"][0]
+                c_ = v_["both"][0] / max(det_t, 1)
+                q_ = (v_["B_only"][0] + v_["both"][0]) / max(det_t, 1)
+                nS = v_["B_only"][0] + v_["B_only"][1]
+                p_ = 1.0 if nS == 0 else float(_bn.cdf(v_["B_only"][0], nS, args.pr_min_prec))
+                conf_rows.append({"true": d_["A"], "shortcut": d_["B"], "c": c_, "q": q_, "s_alone": v_["B_only"][:2],
+                                  "p": p_, "cs": c_ * min(q_, 1.0) * p_})
+            conf_rows.sort(key=lambda r_: -r_["cs"])
             return {"refs": refs, "pool": {"candidates": len(rules), "kept": len(kept)}, "groups": grp_rep,
-                    "disagree": dis_rep,
+                    "confounding": conf_rows, "disagree": dis_rep,
                     "funnel": {"groups": len(groups), "rashomon": n_rash, "out": n_out, "screened": n_scr,
                                "ambiguous": n_amb}, "folds": args.pr_audit_folds, "boot": args.pr_audit_boot,
                     "time_s": time.time() - t_a}
@@ -5343,6 +5362,16 @@ def main():
             md.append(f"| {gr['group']} | {gr['size']} | `{gr['best']}` ({b_[0]:.2f} = {b_[1]:.2f} x {b_[2]:.2f}) | "
                       f"{gr['rashomon']} | {gr['out']} | {gr['screened']} | {gr['ambiguous']} | "
                       + ("; ".join(f"{x['name']} ({x['kind']}): {x['where']}" for x in gr["refs"]) or "-") + " |")
+        if audit_rep.get("confounding"):     # (2026-12-11) method-free confounding strength
+            md += ["", "### Confounding strength (method-free: the reference rules only)", "",
+                   "Per reference pair true / shortcut, on val events: c = share of the cause's detected onsets the "
+                   "shortcut detects too; q = the shortcut's detected onsets / the cause's; the shortcut alone tp/fp "
+                   f"and p = P(X <= tp | n, {args.pr_min_prec}) (small: refuted by the data). CS = c x min(q, 1) x p "
+                   "(1: observationally indistinguishable at the events; 0: separable without interventions).", "",
+                   "| true | shortcut | c | q | shortcut alone tp/fp | p | CS |", "|---|---|---|---|---|---|---|"]
+            for r_ in audit_rep["confounding"]:
+                md.append(f"| `{r_['true']}` | `{r_['shortcut']}` | {r_['c']:.2f} | {r_['q']:.2f} | "
+                          f"{r_['s_alone'][0]}/{r_['s_alone'][1]} | {r_['p']:.3f} | **{r_['cs']:.2f}** |")
         if audit_rep.get("disagree"):    # (2026-12-10) the disagreement diagnosis
             md += ["", "### Disagreement diagnosis: competing explanations, where they alarm alone (diagnosis only)", "",
                    f"Per pair A / B, per EVENT (2026-12-10): val onsets detected by A only / B only / both, and false "

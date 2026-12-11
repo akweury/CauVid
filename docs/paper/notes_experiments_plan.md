@@ -1,0 +1,266 @@
+# Paper notes: experiment plan and generalisation protocol
+
+Draft from discussions with the user on 2026-12-11. Terms follow `glossary.md`. Details of the finished experiments
+are in `notes_confounding_noise.md` (E1 = conf2) and `notes_b1_design.md` (B1, B1b = E2).
+
+## 1. What the two environments show so far
+
+| env | cause | distractor | confounding | status |
+|---|---|---|---|---|
+| E1 conf2 | junction control (must stop) | sidewalk pedestrian | different class, co-present at the stop | the method was **developed** here, then frozen |
+| E2 B1b | pedestrian crossing (R1) | pedestrian waiting at the curb (Wait2X) | same class, **timed** to the brake (Wait2X before 92% of the brakes) | **passed with the frozen settings, no tuning** |
+| (B1) | pedestrian crossing | pedestrian pacing on the sidewalk | presence only (too weak: separable observationally) | auxiliary |
+
+Conclusions, with their conditions:
+1. **When the true rule is in the pool, observation first + entity interventions remove the shortcut.** R is the
+   true rule (1-3 readable rules); flipped FA/min is 0.00-0.13, while the GBM is fooled in some settings (FA/min
+   0.2-0.7).
+2. **Few interventions.** 2 informative do-pairs per agent class. Skipped where the observational data decide (E1,
+   rho 0.9, eps 0).
+3. **The failure point is the search, not the selection** (crowding-out). Fixed by representative slots.
+4. **The cost is recall.** Precision first gives 0-0.1 less recall than the GBM. With perception noise eps the
+   ceiling is the true rule's own recall.
+
+Not yet shown:
+- only 2 environments, both with a pedestrian distractor;
+- the GBM had no do-pairs;
+- that the interventions, and not precise R alone, remove the shortcut (`_noint` ablation pending).
+
+## 2. What was changed to make them work, and what to watch
+
+**Method changes, all developed on E1, then frozen (2026-12-10):**
+- strict dominance + representative slots;
+- entity interventions (delete-and-re-read, counted on pairs with a brake), atom-family scope, brakes first;
+- disagreement analysis: per event, binomial sides, co-occurrence dependence, class signatures in all pairs,
+  competitors >= 0.5 share;
+- precise R with hp chosen on val (F0.5).
+
+Risk: they were tuned while looking at E1. B1b passing is the first evidence against overfitting, not proof.
+
+**Scene changes (B1 / B1b, six iterations, judged only by scene statistics, never by the method's results):**
+
+| change | problem found |
+|---|---|
+| bold cause pedestrian (does not yield) | the pedestrian waited for the ego: almost no brakes |
+| timed distractor (waits at the curb) | B1's confounding was presence only: separable observationally |
+| wary person type + real edge lengths | the distractor arrived too late, not waiting before the brake |
+| deterministic ego + keyed R1 draws | do-pair arms diverged through the RNG: 30% changed brake counts |
+| cause on the exit arm | the ego stopped; the distractor then crossed in front and caused a brake |
+
+Lessons to write up as methodology:
+1. **Validate the do-pairs.** The arms may differ only in the intervened entity. Check that the brake counts are
+   unchanged, and report the check. Simulator randomness silently breaks it.
+2. **The distractor must truly be no cause, including indirect effects.** Show it with two checks: no brakes in
+   distractor-only videos, and unchanged brake counts in the do-pairs.
+3. **Confound at the event's time, not only by co-presence in the video.** Otherwise the observational data separate
+   the two, and the experiment cannot show what the interventions add.
+
+Method details to watch:
+- The entity verdict flips on a single deviating pair (`--pr_int_max_changed 0`). B1b has 2 of 46 such pairs; they
+  were not drawn this time.
+- The label vocabulary shapes the rules: the crossing cue is split over `xing` / `XingFmLft` / `XingFmRht`, and
+  selectors can combine two pedestrians (binding, paper B).
+
+## 3. Experiment design for ICML
+
+### Environments (one development env, held-out tests)
+
+| env | cause | distractor | tests | role |
+|---|---|---|---|---|
+| E1 conf2 | junction control | sidewalk pedestrian | different class, spatial co-presence | development |
+| E2 B1b | crossing pedestrian | waiting pedestrian | same class, timed | held out (done) |
+| E3 | lead vehicle brakes | adjacent-lane vehicle (turn signal / slowing) | a vehicle distractor | held out |
+| E4 | red light | cyclist waiting at the junction | a light cause, another agent class | held out |
+| E5 | junction control | a pedestrian + a vehicle | two distractors, budget pooled by class | held out |
+| E6 | two true causes (stop + crossing pedestrian) + one distractor | | multi-cause: true causes must not be refuted | held out |
+| E7 | no confounding (rho 0.5) | | the method must not hurt when there is no shortcut | negative control |
+
+- Each environment: rho in {1, 0.9, 0.75}, eps in {0, 0.1, 0.3}, at least 3 data seeds, mean and confidence
+  intervals.
+- Every environment must pass the scene checks of section 2 before any method is run on it.
+
+### Baselines (all with the same do-pairs)
+
+- GBM, MLP / AtomFormer: with and without the do-pairs as counterfactual augmentation.
+- Invariant learning: IRM, V-REx, GroupDRO; environments = do arms or rho levels.
+- Rule learners: ours without interventions / audit, a DSSD-style beam, RIPPER / CN2-style.
+- XIL-style oracle feedback: count the feedback units against our interventions.
+
+### Metrics
+
+- Main: flipped test at fixed FA/min budgets (val thresholds): recall and precision.
+- Rule correctness: true rule recovered? Number of rules.
+- Intervention budget used (target classes x pairs).
+- Run time.
+
+### Ablations and sensitivity
+
+- Representative slots: on / off / DSSD.
+- Interventions: none / on request / always; budget curve k = 0, 1, 2, 5, 10.
+- Ban scope: atom / atom family / agent class.
+- Thresholds of the disagreement analysis: competitor share, co-occurrence share, alpha.
+- eps curves.
+
+### Theory and extras
+
+- The guarantees with their assumptions (section 4, A1-A4).
+- Optional: CLEVR-Hans with re-rendered interventions (images), ROAD++ transfer (demo).
+
+### Priority
+
+1. The `_noint` ablation and the GBM with do-pairs, on E1 and E2.
+2. E3 (vehicle distractor) and E6 (multi-cause).
+3. Seeds and confidence intervals.
+4. Budget curves and the other ablations.
+5. The remaining environments, images.
+
+## 4. If held-out environments fail: protocol and how to make the method general (discussion 2026-12-11)
+
+The concern: a method developed in one environment will hardly generalise to many. Expect failures. Handle them
+by protocol, not by ad-hoc patches.
+
+### 4.1 Treat environments like data: development vs test environments
+
+- **Development environments:** E1 + E2 (+ possibly E3). Method changes are allowed, but every change is
+  re-checked on **all** development environments (no regression).
+- **Test environments:** E4-E7 and the final seeds. They are run **once**, with the frozen version, and reported as
+  they come out. Do not look at them while developing. This is the environment-level analogue of a held-out test
+  set, a kind of pre-registration.
+- Better: **leave-one-environment-out**. Each design decision must also hold on the environment that did not
+  influence it.
+
+### 4.2 When a development environment fails: diagnose, classify, fix generically
+
+| failure class | example | allowed fix |
+|---|---|---|
+| scene bug (the benchmark violates its own definition) | the distractor causes brakes; do-pair arms diverge | fix the scene, using scene statistics only |
+| outside the assumptions (section 4.3) | the cause is not expressible in the atom language | report it as a limitation, or extend the language **generically** (new primitive types, binding) |
+| search | the true rule never becomes a candidate | generic search change, re-check all dev envs |
+| decision thresholds | the verdict flips on one pair | replace the constant by a test (e.g. binomial on the changed share), re-check all dev envs |
+
+Keep a **change log** (what failed, the class, the fix, the effect on all environments). It goes into the paper's
+appendix. Reviewers accept failures with honest analysis better than suspiciously perfect tables.
+
+### 4.3 State the assumptions under which the method must work
+
+- **A1 expressibility:** the true cause can be written as a short rule over the atoms.
+- **A2 valid interventions:** do-pair arms differ only in the intervened entity (checked: unchanged outcomes for a
+  non-cause).
+- **A3 entity-level separability:** cause and distractor are described by different atoms. They may be the same
+  class; then the atom-family scope is safe (B1b).
+- **A4 identifiability:** either the observational data contain cases that separate the two (rho < 1), or
+  interventions on the distractor's class are available.
+
+Inside A1-A4 failures are bugs. Outside them they are expected and become stated limitations.
+
+### 4.4 Make the method less E1-specific
+
+- **Audit every hyperparameter.** Where does it come from: a test (alpha), chosen on val (hp, compression
+  targets), or a constant set on E1 (competitor share 0.5, co-occurrence share 0.3, k = 2, `max_changed` 0)?
+  Replace constants by tests or val choices where possible. Show sensitivity curves for the rest.
+- **Replace hard counts by statistics.** E.g. the no-effect verdict as a binomial test on the share of changed
+  pairs, instead of "0 changed".
+- **Prefer generic mechanisms.** Everything is defined over agent classes, atom families and events, never over
+  pedestrians or brakes. The only way into a scene is the do-pair dataset.
+
+### 4.5 Strongest form: a procedural generator of confounded environments
+
+Instead of 5-7 hand-made environments, a **generator** draws:
+- a cause from a library (junction control, crossing pedestrian, lead brake, red light, ...);
+- a distractor (class x behaviour: present, pacing, waiting, timed motion, ...);
+- rho, eps and a seed.
+
+Develop on a few drawn environments, test on many held-out ones (e.g. 30-50), and report the distribution: the
+share of environments where the shortcut is removed, and its failure modes. This turns "it worked in our scenes"
+into a statistical claim of generality, and makes cherry-picking impossible.
+
+Cost: the scene checks (section 2) must run automatically per generated environment. An environment that fails
+them is discarded by rule, before any method runs.
+
+## 5. The design dilemma: environments that "need" our method vs fairness (discussion 2026-12-11)
+
+The dilemma, in the user's words:
+- If an environment is badly designed or too random, it does not need our method, and other models solve it (B1:
+  presence-only confounding, separable observationally).
+- If it is designed too much for our method, reviewers will say it is tailored and the comparison is unfair.
+
+Resolution: **define the environments by a property of the problem, measured without any method; turn that
+property into a dial; give every method the same information; report the whole range.**
+
+1. **Define the target property in problem terms, not method terms.** A confounded environment is one where, in the
+   observational training data, a non-causal cue is (nearly) as predictive of the outcome *at the event's time* as
+   the cause, and the test distribution breaks the correlation. This is the standard definition of shortcut / spurious
+   benchmarks (Geirhos et al. 2020 "Shortcut learning"; Waterbirds, Colored MNIST, CLEVR-Hans). Designing such
+   benchmarks is legitimate: they are hard for ERM by definition, not by our choice.
+2. **Measure it with method-free diagnostics, before any method runs.**
+   - Oracle rules: the true rule and the shortcut rule, written by hand from the generator: their train precision
+     / coverage, and their flipped-test gap.
+   - The scene checks (the distractor causes nothing; do-pairs valid; timing synchrony).
+
+   An environment is accepted by these numbers alone (a "confounding strength" index), never by our method's result.
+   B1 is then not "unsuitable"; it is an environment with low confounding strength.
+3. **Make it a dial, not a selection.** Vary the strength continuously:
+   - rho (1 -> 0.5);
+   - timing synchrony of the distractor (presence-only like B1 -> timed like B1b);
+   - eps.
+
+   Plot every method against the strength. The claim becomes: "as confounding gets stronger, ERM-style models degrade;
+   ours stays". Weak settings (where everyone succeeds) are part of the result, not discarded. They show what our
+   method costs when it is not needed (a negative control, E7).
+4. **The same information for every method.**
+   - The same atoms / perception.
+   - The same do-pairs: augmentation for the GBM / NN, environments for IRM / V-REx / GroupDRO.
+   - The same tuning budget.
+   - A baseline that cannot use interventions is reported both with and without them.
+5. **No cherry-picking.**
+   - The generator and the acceptance criteria are fixed before the methods run.
+   - The environments are drawn randomly from the generator (section 4.5).
+   - Rejected environments are listed with the reason (which scene check failed).
+6. **Report the limits.** Include settings outside our assumptions A1-A4 (no valid intervention, a cause not
+   expressible in the atoms) and show where the method fails.
+
+So the paper's environment section reads:
+- a definition of the property;
+- a generator;
+- method-free acceptance checks;
+- a strength dial;
+- all methods with equal information;
+- the full curve, including where nobody needs us and where we fail.
+
+## 6. Confounding strength, method-free: first measurement (2026-12-11)
+
+Definition (from the reference rules only; no learned rule involved), on val events:
+- c = the share of the cause's detected onsets that the shortcut detects too (co-detection at the event's time);
+- q = the shortcut's detected onsets / the cause's;
+- the shortcut alone: tp / fp, and p = P(X <= tp | n, 0.7) (small: the observational data refute it);
+- **CS = c x min(q, 1) x p**: 1 = indistinguishable at the events, 0 = separable without interventions.
+
+Now part of `--pr_audit` (section "Confounding strength", JSON `audit.confounding`). Computed from the synced
+audits (the highest CS over the shortcut references):
+
+| env | rho | eps 0 | eps 0.1 | eps 0.3 | why |
+|---|---|---|---|---|---|
+| E1 conf2 | 1 | **0.49** | **0.55** | **0.66** | `near & pedestrian` co-detects 70% of the stops and never alarms alone (0/0 -> 32/0 as eps grows) |
+| E1 conf2 | 0.9 | 0.00 | 0.28 | 0.52 | at eps 0 the pedestrian alone is 0/4: refuted |
+| B1 confp | 1 / 0.9 | 0.00 | 0.00 | 0.00 | shortcut alone ~100 / 540 false episodes |
+| E2 B1b confpw | 1 / 0.9 | 0.00 | 0.00 | 0.00 | shortcut alone ~50 / 300 false episodes; `Wait2X & moving` co-detects 81%, but alone 3 / 289 |
+
+**Correction of section 1:** B1b is *not* strongly confounded at the event level. The waiting distractor is there
+before 92% of the brakes (high c), but it also waits in many moments without a brake:
+- cause videos where the clip misses the crossing (about 55%);
+- the seconds before and after the brake.
+
+So the shortcut alone is imprecise, and the data refute it without interventions. B1b passing shows robustness in a
+same-class scene, not shortcut removal under strong confounding. **E1 at rho 1 is so far the only strongly
+confounded environment.** That is also why the GBM was fooled only sometimes on B1b.
+
+What makes E1 strong:
+- the stop brake is deterministic given the cause, so every cause video has the event;
+- the distractor is near the junction exactly when the brake happens;
+- at rho 1 it is never there without the cause.
+
+For a strong same-class environment, the distractor's cue must be present **iff the event happens**:
+P(cue | event) high **and** P(cue | no event) low. That means triggering the cue by the event itself (via TraCI:
+e.g. the distractor steps to the curb when the cause steps onto the crossing in the ego's view), and a cause whose
+brake always follows (the R1 brake when the crossing is in view, p 0.9). That gives the second dial: P(cue | no
+event).
