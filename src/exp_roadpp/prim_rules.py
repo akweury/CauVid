@@ -2395,6 +2395,11 @@ def main():
                              "rules are scored on its pairs and those with event precision < --pr_int_prec dropped "
                              "before the compression (interventional selection, 2026-12-09; never training data)")
     parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
+    parser.add_argument("--pr_baseline_model", type=str, default="hgb", choices=["hgb", "former"],
+                        help="(2026-12-11) the model in the GBM's place (all its tables): hgb = gradient boosting; "
+                             "former = a Transformer over the atoms' time windows (baselines/prim_former.py), the "
+                             "same columns, rows, weights and --pr_gbm_int variants")
+    parser.add_argument("--pr_former_epochs", type=int, default=15)
     parser.add_argument("--pr_gbm_int", type=str, default="none", choices=["none", "data", "balance", "ban"],
                         help="(2026-12-11) fair baselines: the GBM gets the same k do-pairs as the rules (only when "
                              "the interventions run). data: their rows added to the training rows; balance: added "
@@ -3748,8 +3753,16 @@ def main():
                   f"{gbm_int_info['banned']} banned atoms removed"
                   + ("" if args.pr_int and (gbm_int_rows is not None or args.pr_gbm_int == "ban") else
                      " (the interventions did not run: the plain GBM)"), flush=True)
-        m = HistGradientBoostingClassifier(max_iter=200, random_state=0)
-        m.fit(Xg_[:, keep_cols].astype(np.uint8), ytr, sample_weight=sw_)
+        if args.pr_baseline_model == "former":          # (2026-12-11) a Transformer in the GBM's place
+            from src.exp_roadpp.baselines.prim_former import PrimFormer
+            m = PrimFormer([names[c] for c in keep_cols], epochs=args.pr_former_epochs, threads=args.pr_workers)
+            t_f = time.time()
+            m.fit(Xg_[:, keep_cols].astype(np.uint8), ytr, sample_weight=sw_)
+            print(f"[Prim] baseline former: {len(keep_cols)} atoms -> {len(m.wins)} window tokens x {len(m.bases)} "
+                  f"bases; {time.time() - t_f:.0f} s", flush=True)
+        else:
+            m = HistGradientBoostingClassifier(max_iter=200, random_state=0)
+            m.fit(Xg_[:, keep_cols].astype(np.uint8), ytr, sample_weight=sw_)
         gbm, gbm_cols = m, keep_cols
         te = data["test"]
         yte = np.array([k is not None for k in te["keys"]])
@@ -5146,7 +5159,10 @@ def main():
           f"{int(ok.sum())}; kept {len(kept)}.", "",
           "## Test", "",
           f"Kept rules together: precision {f3(prec_rules)}, onset recall {f3(float(covered.mean()) if len(covered) else float('nan'))}; "
-          f"AP of the rule score {f3(ap_rules)} vs gradient-boosted model on all atoms {f3(ap_gbm)}"
+          f"AP of the rule score {f3(ap_rules)} vs "
+          + ("gradient-boosted model" if args.pr_baseline_model == "hgb" else
+             "**the Transformer baseline (--pr_baseline_model former; in every 'GBM' column of this report)**")
+          + f" on all atoms {f3(ap_gbm)}"
           + (f" (GBM baseline --pr_gbm_int {args.pr_gbm_int}: {gbm_int_info['int_rows']} do-pair rows, "
              f"{gbm_int_info['int_weight']:.3f} of the weight, {gbm_int_info['banned']} banned atoms removed)"
              if args.pr_gbm_int != "none" else "") + ".", "",
@@ -5779,7 +5795,7 @@ def main():
               f"{out}/cascade_spec.json", flush=True)
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
-                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "gbm_int": gbm_int_info, "precision": prec_rules, "canonical": canon,
+                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "gbm_int": gbm_int_info, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
                    "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}

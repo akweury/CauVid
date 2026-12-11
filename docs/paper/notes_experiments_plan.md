@@ -396,3 +396,18 @@ Report: the AP line in the md, JSON `gbm_int`, a log line `[Prim] GBM baseline .
 ban (family mode, 12 pairs) 335 atoms removed.
 
 Still open: oracle GBM (distractor unseen), IRM / GroupDRO with the arms as environments, AtomFormer, the k curve.
+
+### 9a. Transformer baseline on the same atoms (code 2026-12-11)
+
+Decision (user, 2026-12-11): the AtomFormer baseline of the confounding benchmark runs **inside prim_rules on the
+same atom matrix**, not via the step 05 / rule_lab / alarm_eval pipeline. Reason: the old AtomFormer reads other
+atoms, does not see the perception noise (applied in prim_rules), picks thresholds by cross-fit on test and cannot
+use the do-pairs.
+- `--pr_baseline_model former` (`baselines/prim_former.py`) replaces the GBM in all its tables; the report's AP
+  line says so. Composes with `--pr_gbm_int none / data / balance / ban`.
+- Tokens = the atoms' time windows (now, [0-5), [5-10), [0-20), ...); token w = the values of every base (atom family
+  + cut, or label atom) in window w; Linear + window embedding, 2 pre-norm Transformer blocks (d 64, 4 heads; the
+  AtomFormer's "time" attention), mean pool, logit; weighted BCE with the GBM's weights, AdamW + one-cycle, 15
+  epochs (`--pr_former_epochs`).
+- Difference from the AtomFormer: no per-agent tokens (the prim atoms are already aggregated by selectors).
+- Smoke (toy, 3 epochs): 659 atoms -> 8 tokens x 161 bases, 4 s; AP 0.48 (GBM 0.68 on the toy).
