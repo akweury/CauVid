@@ -44,9 +44,9 @@ Columns:
 | id | gen | scene | do | CS | method | no-int | GBM | GBM+int | former | notes |
 |---|---|---|---|---|---|---|---|---|---|---|
 | E1 | ✅ | ✅ | ✅ | ✅ 0.49-0.66 (rho 1), 0.03-0.52 (rho 0.9) | ✅ | ⬜ | ✅ | 🔄 (felis, `_gban/_gdata/_gbalance`) | ⬜ | `notes_confounding_noise.md` |
-| B1 | ✅ | ✅ | ✅ 0 / 40 changed | 🔄 rerun after the ranking fix (`_cs2`) | ✅ | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14 |
-| B1b | ✅ | ✅ | ✅ 2 / 46 changed | 🔄 rerun after the ranking fix (`_cs2`) | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | 🔄 (felis) | ⬜ | `notes_b1_design.md` sec. 10-17 |
-| V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | 🔄 | 🔄 `_frozen` | 🔄 `_noint` | ✅ rho 1 fooled (flipped R 0.00, FA 1.53); rho 0.9 perfect | 🔄 `_gban/_gdata` | 🔄 `_fnone/_fban` | `notes_v1_design.md` |
+| B1 | ✅ | ✅ | ✅ 0 / 40 changed | 🔄 rerun after the ranking fix (`_cs2`, not synced yet) | ✅ | ⬜ | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 1-9, 14 |
+| B1b | ✅ | ✅ | ✅ 2 / 46 changed | ⚠️ 0.02-0.07 (rho 1 and 0.9): weak at the events | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 10-17 |
+| V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | ✅ 1.00 (rho 1), 0.00-0.79 (rho 0.9) | ✅ binding passes: P 1.00, FA 0 (rho 1) | ✅ fooled with noise (FA 1.61) | ✅ rho 1 fooled (flipped R 0.00, FA 1.53); rho 0.9 perfect | ✅ ban recovers; data does not | ✅ none fooled; ban recovers | `notes_v1_design.md` |
 | V2 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
@@ -58,13 +58,21 @@ Columns:
 
 | id | rho / eps | method | no-int | GBM | GBM+ban | GBM+data | former | former+ban |
 |---|---|---|---|---|---|---|---|---|
-| B1b | 1 / 0.1 | 1.000 / 0.799 / 0.00 | 0.484 / 0.780 / 0.56 | 0.674 / 0.805 / 0.27 | | | | |
+| B1 | 1 / 0.1 | 0.951 / 0.917 / 0.13 | | 0.791 / 0.917 / 0.66 | 0.822 / 0.917 / 0.58 | 0.799 / 0.899 / 0.61 | 0.767 / 0.917 / 0.75 | 0.784 / 0.917 / 0.69 |
+| B1 | 1 / 0.3 | 0.863 / 0.619 / 0.27 | | 0.607 / 0.387 / 0.67 | 0.000 / 0.000 / 0.54 | 0.632 / 0.423 / 0.67 | 0.519 / 0.310 / 0.82 | 0.742 / 0.685 / 0.64 |
+| B1b | 1 / 0 | 1.000 / 0.899 / 0.00 | 1.000 / 0.478 / 0.00 | 0.993 / 0.912 / 0.00 | 0.366 / 0.981 / 1.19 | 0.993 / 0.918 / 0.00 | 0.968 / 0.925 / 0.02 | 0.498 / 0.943 / 0.66 |
+| B1b | 1 / 0.1 | 1.000 / 0.799 / 0.00 | 0.484 / 0.780 / 0.56 | 0.674 / 0.805 / 0.27 | 1.000 / 0.767 / 0.00 | 0.735 / 0.818 / 0.20 | 0.785 / 0.799 / 0.15 | 0.426 / 0.843 / 0.81 |
+| V1 | 1 / 0 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 (val tie) | 0.000 / 0.000 / 1.53 | 1.000 / 1.000 / 0.00 | 0.217 / 0.204 / 1.13 | 0.124 / 0.153 / 1.61 | 0.994 / 1.000 / 0.01 |
+| V1 | 1 / 0.1 | 1.000 / 0.611 / 0.00 | 0.455 / 0.904 / 1.61 | 0.000 / 0.000 / 1.71 | 0.877 / 0.904 / 0.19 | 0.417 / 0.777 / 1.63 | 0.098 / 0.121 / 1.66 | 0.882 / 0.904 / 0.18 |
+| V1 | 1 / 0.3 | 1.000 / 0.694 / 0.00 | 0.391 / 0.694 / 1.61 | 0.011 / 0.013 / 1.74 | 0.624 / 0.694 / 0.64 | 0.379 / 0.662 / 1.63 | 0.134 / 0.172 / 1.72 | 0.686 / 0.694 / 0.47 |
 
 ## Log
 
+- 2026-12-11: V1 complete (frozen / no-int / GBM / GBM+ban / GBM+data / former / former+ban, CS): binding passes, baselines fooled at rho 1, our ban rescues GBM and former; no-int rules fooled with noise. B1 / B1b GBM+int and former done; B1b CS after the fix only 0.02-0.07 (weakly confounded at the events). conf_noise summaries quoted form A in precise mode (fixed). Counterexample curve at eps 0 measures only the GBM (rules perfect at every N); rerun at eps 0.1.
+
 - 2026-12-11: `--pr_counterex N` (counterexample curve) implemented; V1 curve queued.
 - 2026-12-11: V1 baseline (old defaults, no int): rho 1 rules take `veh.largest:Brake` (binding shortcut, flipped FA 1.59), GBM fully fooled (flipped recall 0); rho 0.9 both perfect.
-- 2026-12-11: V1 full data + do-pairs on felis (0 / 100 pairs with a brake changed); all runs queued on felis (screen v1all). Note: felis and gallus storage are separate.
+- 2026-12-11: V1 full data + do-pairs on felis (0 / 100 pairs with a brake changed); all runs queued (screen v1all). (Correction: /storage-01 is shared; the atoms are a symlink into the builder's local cache, see `atoms_share.sh`.)
 - 2026-12-11: V1 small run 3: all five scene criteria pass; full generation next.
 - 2026-12-11: V1 small run 2: criteria 1, 2, 4, 5 pass; half the brakes in the first 2 s; fixed (longer arms, trigger tied to the junction).
 - 2026-12-11: V1 small run 1: brakes without C or D (R2 hazard stops), truck Brake before only 0.49 of the brakes; fixed (R2 off, ego tau 2, trigger on the lead car).

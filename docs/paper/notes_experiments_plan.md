@@ -492,3 +492,25 @@ counterexample videos of the rho 0.9 data (a prim_rules option), val / test / do
   0.99 ~ N 20, 0.975 ~ N 50, 0.95 ~ N 100). The x-axis of the paper: N (what decides learnability; rho alone
   hides the data size), with the effective rho annotated. The report now gives the effective train rho
   (P(D|C), P(not D|not C) after thinning). Add N = 100 to the curve.
+
+## 12. Fair-baseline results (2026-12-11; numbers in `benchmark_envs.md` sec. 3, V1 details in `notes_v1_design.md`)
+
+- **V1 is the showcase.** At rho 1 the GBM and the former are fooled completely on the flipped test (recall
+  0.00-0.17, FA/min 1.5-1.7). The method keeps P 1.00 and 0 FA/min at every eps. The no-int rules are fooled once
+  there is noise (FA 1.61).
+- **Answer to "what is left if the GBM also uses interventions":** the do-pair rows alone (`data` / `balance`) barely
+  help (V1: 200 pairs vs 2040 videos, flipped R 0.20). What helps is our verdict, i.e. which atom families to ban.
+  Given that ban, the GBM and the former recover (V1 eps 0.1: P 0.88, R 0.90). So the contribution is the procedure
+  that decides what to intervene on and what to drop; the ban is model-agnostic. The rules keep a precision / FA
+  edge under noise (V1 eps 0.3: FA 0.00 vs 0.47-0.64) and stay readable, but at eps 0.1 they lose recall (0.61 vs
+  0.90).
+- **B1:** the plain GBM is already perfect at eps 0. Under noise the method has the lowest FA (0.13 / 0.27 vs
+  0.54-0.82). At eps 0.3, GBM+ban collapses (flipped R 0.00).
+- **B1b:** after the ranking fix the strongest-shortcut CS is only 0.02-0.07 (rho 1 and 0.9), and the plain GBM is
+  0.993 / 0.912 / 0.00 at eps 0. B1b is weakly confounded at the event level. The no-int failure (flipped R 0.48 at
+  eps 0) is a rule-search effect, not a shortcut the data supports. GBM+ban hurts at eps 0 (FA 1.19), because the ban
+  of the pedestrian stems also removes cause information for the GBM. B1b needs a stronger timing dial, or should be
+  described as "interventions also help the search" rather than as a confounded case.
+- **Report bug:** in precise mode, the conf_noise summaries quoted the rules of form A, not R. The B1 / B1b rule
+  texts in earlier summaries should be re-read from the "Precision-first R" table of each report. The numbers were
+  not affected.

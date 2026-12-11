@@ -45,8 +45,14 @@ for R in $RHOS; do
       cp "$p" "$OUT/prim_rules_${E}_n$N.md"; cp "${p%.md}.json" "$OUT/prim_rules_${E}_n$N.json"
       grep -E "^\| R: A \+ residual rules" "$p" | awk -F'|' '{print "R: " $3 " rules"}'
       sed -n '/^### R + timing corrector vs GBM at fixed/,/^| cause/p' "$p" | grep -E "^\| (FA|[0-9])"
-      echo; sed -n '/^### Form A rules/,/^### Form B/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -8
-      sed -n '/^### Residual rules/,/^###/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -6
+      echo
+      if grep -q "^Precision-first R" "$p"; then      # (2026-12-11) precise mode: R = these rules, not form A
+        echo "R (precise; rule | val event P | val onsets | videos):"
+        sed -n '/^| chosen rule (in order)/,/^$/p' "$p" | grep -E "^\| " | grep -vE "^\| (chosen|---)" | head -12
+      else
+        sed -n '/^### Form A rules/,/^### Form B/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -8
+        sed -n '/^### Residual rules/,/^###/p' "$p" | grep -E "^\| [0-9]" | cut -d'|' -f3,6,7,8 | head -6
+      fi
       if grep -q "^## Hypothesis rules" "$p"; then      # with --pr_hyp in EXTRA (e.g. the cause vs cause OR confounder)
         echo; echo "hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | test event P / R / FA/min"
         sed -n '/^## Hypothesis rules/,/^## /p' "$p" | grep -E "^\| [A-Z]" | grep -v "^| hypothesis" | cut -d'|' -f2-7
