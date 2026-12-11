@@ -46,7 +46,7 @@ Columns:
 | E1 | ✅ | ✅ | ✅ | ✅ 0.49-0.66 (rho 1), 0.03-0.52 (rho 0.9) | ✅ | ⬜ | ✅ | 🔄 (felis, `_gban/_gdata/_gbalance`) | ⬜ | `notes_confounding_noise.md` |
 | B1 | ✅ | ✅ | ✅ 0 / 40 changed | 🔄 rerun after the ranking fix (`_cs2`) | ✅ | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14 |
 | B1b | ✅ | ✅ | ✅ 2 / 46 changed | 🔄 rerun after the ranking fix (`_cs2`) | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | 🔄 (felis) | ⬜ | `notes_b1_design.md` sec. 10-17 |
-| V1 | ✅ small run 3 passed; 🔄 full data | ✅ small runs | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v1_design.md` |
+| V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | 🔄 | 🔄 `_frozen` | 🔄 `_noint` | 🔄 (conf_bench) | 🔄 `_gban/_gdata` | 🔄 `_fnone/_fban` | `notes_v1_design.md` |
 | V2 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
@@ -62,6 +62,7 @@ Columns:
 
 ## Log
 
+- 2026-12-11: V1 full data + do-pairs on felis (0 / 100 pairs with a brake changed); all runs queued on felis (screen v1all). Note: felis and gallus storage are separate.
 - 2026-12-11: V1 small run 3: all five scene criteria pass; full generation next.
 - 2026-12-11: V1 small run 2: criteria 1, 2, 4, 5 pass; half the brakes in the first 2 s; fixed (longer arms, trigger tied to the junction).
 - 2026-12-11: V1 small run 1: brakes without C or D (R2 hazard stops), truck Brake before only 0.49 of the brakes; fixed (R2 off, ego tau 2, trigger on the lead car).
