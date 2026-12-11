@@ -132,7 +132,7 @@ def _report_extra(acts_hist, offs, cue_="Wait2X"):
         xs = [x for x in offs[key] if x is not None]
         xs.sort()
         med = xs[len(xs) // 2] if xs else None
-        print(f"  {key}: {len(offs[key])} brakes, {len(offs[key]) - len(xs)} without any Wait2X; median "
+        print(f"  {key}: {len(offs[key])} brakes, {len(offs[key]) - len(xs)} without any {cue_}; median "
               f"{med if med is None else round(med, 1)}, range {xs[0] if xs else None} .. {xs[-1] if xs else None}")
 
 

@@ -84,3 +84,15 @@ Causes and fixes:
   the junction (the lead car 45-65 m before the edge's end, >= 25 m left; the ego >= 25 m into the edge, <= 70 m
   behind). The clip ends 1.5-5 s after the junction entry, so the brake falls mid-clip.
 - conf_check: a column "brakes in the first 2 s (skipped)".
+
+## Small run 3 (`sumo_confv_t3`, 300 videos, rho 0.9; longer arms, trigger tied to the junction): all criteria pass
+
+| criterion | result |
+|---|---|
+| 1 script triggered | 1.00 in every cell |
+| 2 truck-only brakes | 0 |
+| 3 cause videos brake | one brake per cause video (train C + D 112 / 111, C only 11 / 11; ind 10 / 10, 8 / 8; flip 11 / 11); 0 in the first 2 s; R3 for the ego 120 / 120 executed and seen, lag median 1.0 s |
+| 4 truck Brake in [o-2 s, o-0.5 s] (C + D) | train 0.76, ind 0.90; first truck Brake a median 0.9 s before the onset |
+| 5 neither C nor D | 0 brakes in 121 videos |
+
+Next: the full benchmark (conf_bench, rho 1 / 0.9), do-pairs, CS, frozen method, no-int ablation, baselines.
