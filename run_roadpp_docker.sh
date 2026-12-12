@@ -235,8 +235,11 @@ for arg in "${EXTRA_ARGS[@]}"; do
 done
 EXTRA_ARGS=("${PY_ARGS[@]}")
 
-ROADPP_DATA_HOST="${CAUVID_ROADPP_DATA_HOST:-/storage-01/ml-jsha/CauVid_Data/roadpp}"
-ROADPP_OUTPUT_HOST="${CAUVID_ROADPP_OUTPUT_HOST:-/storage-01/ml-jsha/CauVid_output}"
+# (2026-12-12) the storage root: /storage-01/ml-jsha, or /storage-02/ml-jsha when 01 hangs / CAUVID_STORAGE says so
+# (scripts/storage_env.sh); mounted at the /storage-01 paths inside the container, so the code does not change
+source "$SCRIPT_DIR/scripts/storage_env.sh"
+ROADPP_DATA_HOST="${CAUVID_ROADPP_DATA_HOST:-$CAUVID_STORAGE/CauVid_Data/roadpp}"
+ROADPP_OUTPUT_HOST="${CAUVID_ROADPP_OUTPUT_HOST:-$CAUVID_STORAGE/CauVid_output}"
 # synthetic datasets (exps with "dataset_name", src/exp_roadpp/synth): next to roadpp, as config.py expects
 SYNTH_DATA_HOST="${CAUVID_SYNTH_DATA_HOST:-$(dirname "$ROADPP_DATA_HOST")/synthetic}"
 TORCH_CACHE_HOST="${CAUVID_TORCH_CACHE_HOST:-/storage-02/ml-jsha/.cache/torch}"
@@ -275,6 +278,7 @@ else
 fi
 
 echo "[run_roadpp_docker] Image:           $IMAGE_NAME"
+echo "[run_roadpp_docker] Storage root:    $CAUVID_STORAGE (in the container: $CAUVID_STORAGE_CT)"
 echo "[run_roadpp_docker] Dataset path:    $ROADPP_DATA_HOST"
 echo "[run_roadpp_docker] Output host path:$ROADPP_OUTPUT_HOST"
 echo "[run_roadpp_docker] Torch cache:     $TORCH_CACHE_HOST"
@@ -321,9 +325,9 @@ docker run --rm "${TTY_ARGS[@]}" \
     "${GPU_DOCKER_ARGS[@]}" \
     -v "$SCRIPT_DIR/src:/app/src" \
     -v "$SCRIPT_DIR/configs:/app/configs" \
-    -v "$ROADPP_DATA_HOST:$ROADPP_DATA_HOST" \
-    -v "$SYNTH_DATA_HOST:$SYNTH_DATA_HOST" \
-    -v "$ROADPP_OUTPUT_HOST:$ROADPP_OUTPUT_HOST" \
+    -v "$ROADPP_DATA_HOST:$(ct_path "$ROADPP_DATA_HOST")" \
+    -v "$SYNTH_DATA_HOST:$(ct_path "$SYNTH_DATA_HOST")" \
+    -v "$ROADPP_OUTPUT_HOST:$(ct_path "$ROADPP_OUTPUT_HOST")" \
     -v "$TORCH_CACHE_HOST:/.cache/torch" \
     "${LOCAL_CACHE_ARGS[@]}" \
     -e PYTHONPATH=/app \

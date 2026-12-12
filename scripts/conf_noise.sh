@@ -8,7 +8,8 @@
 # test. Rules only: the datasets and their brake_causes must exist.
 #   RHOS="100 90" NOISES="0.1 0.2 0.3" bash scripts/conf_noise.sh          (CPU; PAR jobs at a time, WORKERS each)
 # Summary: sumo_conf2_<rho>/sync/<time>_conf_noise/summary.md (./sync_results.sh -e sumo_conf2_<rho>)
-OUT_ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
+source "$(dirname "$0")/storage_env.sh"            # (2026-12-12) /storage-01 or /storage-02 (storage_mirror.sh)
+OUT_ROOT=$CAUVID_STORAGE/CauVid_output/roadpp
 PREFIX=${PREFIX:-sumo_conf2_}
 RHOS=${RHOS:-"100 90"}
 NOISES=${NOISES:-"0.1 0.2 0.3"}
@@ -39,7 +40,7 @@ for R in $RHOS; do
   {
     echo "# Confounding pair 1, rho $R/100: perception noise eps of the junction control (must stop vs a sidewalk pedestrian) $EXTRA"
     for N in $NOISES; do for E in $PREFIX$R $PREFIX${R}_flip; do
-      p=$(grep -aoE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/cn${TAG}_${E}_n$N.log" | tail -1)
+      p=$(host_path "$(grep -aoE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "logs/cn${TAG}_${E}_n$N.log" | tail -1)")
       echo; echo "## eps $N, $E (test: $([ $E = $PREFIX$R ] && echo 'C, D independent' || echo 'swapped'))"; echo
       [ -n "$p" ] && [ -f "$p" ] || { echo "missing (logs/cn${TAG}_${E}_n$N.log)"; tail -n 10 "logs/cn${TAG}_${E}_n$N.log"; continue; }
       cp "$p" "$OUT/prim_rules_${E}_n$N.md"; cp "${p%.md}.json" "$OUT/prim_rules_${E}_n$N.json"

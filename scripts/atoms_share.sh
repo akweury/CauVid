@@ -10,8 +10,9 @@
 #   gallus:  bash scripts/atoms_share.sh push sumo_ped_l0s sumo_ped_l1
 #   felis:   bash scripts/atoms_share.sh pull sumo_ped_l0s sumo_ped_l1
 MODE=$1; shift
-OUT_ROOT=${OUT_ROOT:-/storage-01/ml-jsha/CauVid_output/roadpp}
-SHARE=${SHARE:-/storage-01/ml-jsha/CauVid_output/atoms_share}
+source "$(dirname "$0")/storage_env.sh"            # (2026-12-12) /storage-01 or /storage-02 (storage_mirror.sh)
+OUT_ROOT=${OUT_ROOT:-$CAUVID_STORAGE/CauVid_output/roadpp}
+SHARE=${SHARE:-$CAUVID_STORAGE/CauVid_output/atoms_share}
 CACHE=${CAUVID_LOCAL_CACHE-$HOME/cauvid_local_cache}
 PROGRESS=$(rsync --help 2>&1 | grep -q -- "--info" && echo "--info=progress2")
 [ -z "$MODE" ] || [ $# -eq 0 ] && { echo "usage: $0 push|pull|clean <exp> [<exp> ...]"; exit 1; }

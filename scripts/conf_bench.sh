@@ -16,10 +16,11 @@ BRAKES=${BRAKES:-1500}
 GEN_FLAGS=${GEN_FLAGS:-}         # further sumo_gen flags (2026-12-10, B1: GEN_FLAGS="--confound_kind pedped" PREFIX=sumo_confp_)
 PREFIX=${PREFIX:-sumo_conf2_}     # v2 (2026-12-09): the distractor 2-12 m from the junction, ahead of the ego (v1:
                                   # sumo_conf<rho>, mostly behind the ego at the brake)
+source "$(dirname "$0")/storage_env.sh"            # (2026-12-12) /storage-01 or /storage-02 (storage_mirror.sh)
 mkdir -p logs
 one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix> [sumo_gen flags]
   local R=$1 G=$2 B=$3 NAME=$4$1 GF=$5        # (the screen's shell has none of this script's variables)
-  local DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$NAME ROOT=/storage-01/ml-jsha/CauVid_output/roadpp
+  local DATA=$CAUVID_STORAGE/CauVid_Data/synthetic/$NAME ROOT=$CAUVID_STORAGE/CauVid_output/roadpp
   local L=logs/cb_$NAME
   log() { echo "[cb $NAME] $* ($(date '+%F %T'))"; }
   run() { local step=$1 gpu=$2; shift 2; log "$step"
@@ -47,7 +48,7 @@ one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix> [sumo_
     echo "# Confounding, rho $RHO ($NAME $GF): pair 1 must stop vs a sidewalk pedestrian; B1 (--confound_kind pedped) a crossing vs a sidewalk pedestrian"
     grep "confound split" "${L}_gen.log" | tail -1
     for E in $NAME ${NAME}_flip; do
-      p=$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "${L}_prim_$E.log" | tail -1)
+      p=$(host_path "$(grep -oE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "${L}_prim_$E.log" | tail -1)")
       echo; echo "## $E (test: $([ $E = $NAME ] && echo 'C, D independent' || echo 'swapped'))"; echo
       [ -n "$p" ] && [ -f "$p" ] || { echo "missing (${L}_prim_$E.log)"; tail -n 12 "${L}_prim_$E.log"; continue; }
       cp "$p" "$OUT/prim_rules_$E.md"; cp "${p%.md}.json" "$OUT/prim_rules_$E.json"
@@ -62,6 +63,6 @@ one() {         # one <rho percent> <gpu> <brake onsets> <dataset prefix> [sumo_
 }
 for k in "${!RHOS[@]}"; do
   R=${RHOS[$k]}; G=${GPUS[$((k % ${#GPUS[@]}))]}
-  screen -dmS cb_$PREFIX$R bash -c "$(declare -f one); one $R $G $BRAKES $PREFIX \"$GEN_FLAGS\" 2>&1 | tee logs/conf_bench_$PREFIX$R.log; exec bash"
+  screen -dmS cb_$PREFIX$R bash -c "$(declare -f one host_path); CAUVID_STORAGE_CT=$CAUVID_STORAGE_CT; one $R $G $BRAKES $PREFIX \"$GEN_FLAGS\" 2>&1 | tee logs/conf_bench_$PREFIX$R.log; exec bash"
   echo "[conf_bench] $PREFIX$R on GPU $G (screen cb_$PREFIX$R, logs/conf_bench_$PREFIX$R.log)"
 done

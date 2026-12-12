@@ -19,7 +19,8 @@
 #   tar -xzf results_<exp>_<name>.tar.gz -C /Users/jing/PycharmProjects/CauVid/src/exp_roadpp/output/roadpp/<exp>/
 
 set -e
-OUTPUT_HOST="${CAUVID_ROADPP_OUTPUT_HOST:-/storage-01/ml-jsha/CauVid_output}"
+source "$(dirname "${BASH_SOURCE[0]}")/scripts/storage_env.sh"    # (2026-12-12) /storage-01 or /storage-02
+OUTPUT_HOST="${CAUVID_ROADPP_OUTPUT_HOST:-$CAUVID_STORAGE/CauVid_output}"
 
 if [[ $# -lt 2 ]]; then
     sed -n '2,20p' "$0"
