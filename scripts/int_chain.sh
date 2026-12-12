@@ -9,6 +9,7 @@ R=${R:-100}; PREFIX=${PREFIX:-sumo_confg_}; CFG=${CFG:-confg}
 CAUSE=${CAUSE:-vehc}; DIST=${DIST:-vehd}; CLASS=${CLASS:-veh}
 NOISE_ARG=${NOISE_ARG:-"--pr_obj_drop vehc:"}; NOISES=${NOISES:-"0 0.1"}; WORKERS=${WORKERS:-12}
 TAG0=${TAG0:-g$R}               # screen names <TAG0>_<tag>
+RUNS=${RUNS:-"frozen noint gban fban"}   # (2026-12-12) which of the four runs
 NAME=$PREFIX$R
 ROOT=$CAUVID_STORAGE/CauVid_output/roadpp
 DATA=$CAUVID_STORAGE/CauVid_Data/synthetic
@@ -33,7 +34,7 @@ fi
 
 B="--pr_audit True --pr_audit_ref configs/hyp/audit_$CFG.json --pr_hyp configs/hyp/trace_$CFG.json --pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_cs_cause_agent $CAUSE"
 I="--pr_int ${NAME}_do --pr_int_agent $DIST --pr_int_class $CLASS --pr_int_k 2 --pr_int_on_request True"
-for T in frozen noint gban fban; do
+for T in $RUNS; do
   case $T in
     frozen) X="$B $I" ;;
     noint) X="$B --pr_do_eval_from ${NAME}_do" ;;

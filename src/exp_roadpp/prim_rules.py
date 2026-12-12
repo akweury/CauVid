@@ -2417,6 +2417,11 @@ def main():
                              "rules are scored on its pairs and those with event precision < --pr_int_prec dropped "
                              "before the compression (interventional selection, 2026-12-09; never training data)")
     parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
+    parser.add_argument("--pr_int_desc_n", type=int, default=0,
+                        help="(2026-12-12) entity mode: which atoms describe the distractor is decided on the ped1 arms "
+                             "of this many pairs of --pr_int with its boxes deleted (perception only, no causal claim, "
+                             "no re-simulation); 0: all pairs of the int split, -1: only the --pr_int_k pairs (the "
+                             "pre-12-12 behaviour). The causal contrast always uses the --pr_int_k pairs")
     parser.add_argument("--pr_baseline_model", type=str, default="hgb", choices=["hgb", "former"],
                         help="(2026-12-11) the model in the GBM's place (all its tables): hgb = gradient boosting; "
                              "former = a Transformer over the atoms' time windows (baselines/prim_former.py), the "
@@ -3590,6 +3595,9 @@ def main():
                     c_ += sum(1 for t in range(1, len(on_)) if on_[t] and not on_[t - 1])
                 n_brk[p_] = c_
             pairs_i = sorted(pairs_i, key=lambda p_: n_brk.get(p_, 0) == 0)          # stable: the seed order inside
+        desc_pairs = (pairs_i if args.pr_int_desc_n == 0 else
+                      pairs_i[:args.pr_int_k or None] if args.pr_int_desc_n < 0 else
+                      pairs_i[:max(args.pr_int_desc_n, args.pr_int_k)])   # (the k pairs come first: the same order)
         pairs_i = pairs_i[:args.pr_int_k or None]
         paths_i = [str(ds_i / "gt" / f"{p_}__ped{a_}_gt.json") for p_ in pairs_i for a_ in (1, 0)
                    if (ds_i / "gt" / f"{p_}__ped{a_}_gt.json").exists()]
@@ -3604,7 +3612,7 @@ def main():
             dr_ = (Path(truth["cache_dir"]).parent if truth is not None and truth.get("cache_dir")   # atoms that change
                    else args.output_dir) / f"int_drop_{args.pr_int}"          # describe it (frame-aligned, exact)
             (dr_ / "gt").mkdir(parents=True, exist_ok=True)
-            for p_ in pairs_i:
+            for p_ in desc_pairs:                   # (2026-12-12) all describe pairs, not only the k pairs
                 f_ = ds_i / "gt" / f"{p_}__ped1_gt.json"
                 if not f_.exists():
                     continue
@@ -3617,7 +3625,7 @@ def main():
                         d_["data"]["agent_tubes"].pop(k_)
                 o_ = dr_ / "gt" / f"{p_}__ped1_gt.json"
                 o_.write_text(json.dumps(d_))
-                drop_paths.append(str(o_))
+                drop_paths.append((str(f_), str(o_)))
             shutil_lab = ds_i / "gt" / "label.json"
             (dr_ / "gt" / "label.json").write_text(shutil_lab.read_text())
             if truth is not None and truth.get("world_dir"):
@@ -3634,7 +3642,8 @@ def main():
         acc_r = np.zeros((len(Rk_), 5), np.int64)
         acc_h = np.zeros((len(hyps_i), 5), np.int64)
         per_r, per_h, on_v, per_a = {}, {}, {}, {}   # per video: counts per rule / hypothesis, its onsets, atom frames
-        full_x, drop_x = {}, {}                      # entity mode: the ped1 arm's atoms, with / without the distractor
+        desc = np.zeros(len(names), np.int64)        # entity mode: per atom, the ped1 arms where deleting the
+        n_desc = 0                                   # distractor's boxes changes it (frame-aligned)
         xs_i = {}
         n_on_i = 0
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
@@ -3653,10 +3662,17 @@ def main():
                 per_r[_v], per_h[_v], on_v[_v] = cr_, ch_, len(o_)
                 per_a[_v] = Xf.sum(0).astype(np.int64)      # frames each atom holds (the atom-level contrast)
                 xs_i[_v] = (Xf, o_, a_)                     # (--pr_int_research) the contrast of the new pool
-                if args.pr_int_mode == "entity" and _v.endswith("__ped1"):
-                    full_x[_v] = Xf
-            for _v, Xf, _Bf, o_, a_ in (fmap(ex_i, process_full, drop_paths) if drop_paths else []):
-                drop_x[_v] = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+            for c0_ in range(0, len(drop_paths), 16):   # (2026-12-12) in chunks: 200 arms x 13k atoms x 2 is too
+                ch_ = drop_paths[c0_:c0_ + 16]             # much memory at once
+                fx_ = {_v: Xf for _v, Xf, _Bf, _o, _a in fmap(ex_i, process_full, [a for a, _b in ch_])}
+                for _v, Xf, _Bf, _o, _a in fmap(ex_i, process_full, [b for _a2, b in ch_]):
+                    X1 = fx_.get(_v)
+                    if X1 is None or len(X1) != len(Xf):
+                        continue
+                    X1 = np.concatenate([X1, ~X1[:, neg_src]], axis=1)[:, :len(names)]
+                    X0 = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)[:, :len(names)]
+                    desc += (X1 != X0).any(0)
+                    n_desc += 1
             if args.pr_gbm_int in ("data", "balance"):  # (2026-12-11) the do-pair arms as GBM training rows (the
                 gx_, gy_ = [], []                       # same row sampling and target window as the train videos)
                 for _v, X_, _t, o_r, _ons in fmap(ex_i, process_units, paths_i):
@@ -3693,12 +3709,6 @@ def main():
             base_of = lambda n_: n_.lstrip("!")      # when its boxes are deleted, frame-aligned); whether it is a cause
             agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")  # is
                                    for n_ in names])                                 # counted on the pairs with a brake
-            desc = np.zeros(len(names), np.int64)
-            for v_, X1 in full_x.items():
-                X0 = drop_x.get(v_)
-                if X0 is None or len(X0) != len(X1):
-                    continue
-                desc += (X1[:, :len(names)] != X0[:, :len(names)]).any(0)
             described = desc > 0
             n_inf = n_chg = 0
             for p_ in pairs_i:
@@ -3727,7 +3737,8 @@ def main():
                        "stems": sorted({atom_parts(base_of(names[j]))[0] for j in np.nonzero(flag_a)[0]}),
                        "flagged_not_agent": sorted({atom_parts(base_of(names[j]))[0]
                                                     for j in np.nonzero(described & ~agent_atom)[0]}),
-                       "top": [], "rules_with_banned": int(uses_ban.sum()), "drop_videos": len(drop_x)}
+                       "top": [], "rules_with_banned": int(uses_ban.sum()), "drop_videos": n_desc,
+                       "desc_pairs": len(desc_pairs)}
         if args.pr_int_mode == "family":    # (2026-12-09) the atoms themselves: those that hold on more frames with
             from scipy.stats import binomtest              # the distractor than without it (or fewer), consistently
             ua = np.zeros(len(names), np.int64)            # over the pairs, describe the distractor; with their family

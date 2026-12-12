@@ -172,3 +172,4 @@ oncoming car (it then brakes earlier, but farther away).
 - The ban came from only k = 2 pairs. Its 65 stems are veh.any:* and veh.largest:*; veh.lead:* and veh.any:Jun are not covered, because in those 2 pairs the car was never "lead" and never in the junction.
   - Result: R is no longer invariant on the do arms. FA on the C=False sources: ped1 1.35 vs ped0 0.45.
 - Proposed fix: decide which atoms describe the entity from many box-deletion videos (perception only, no re-simulation), and keep k = 2 pairs for the causal contrast.
+- 2026-12-12, implemented: `--pr_int_desc_n` (default 0 = all pairs of the int split; -1 = only the k pairs, the old behaviour). The "which atoms describe the distractor" test now runs on the ped1 arms of all do pairs with its boxes deleted (perception only, compared in chunks of 16). The causal contrast still uses k = 2 pairs. md / JSON: `drop_videos`, `desc_pairs`. Rerun of frozen / gban / fban for tl100 and g100 pending.
