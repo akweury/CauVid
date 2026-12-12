@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-12: V2 conf_bench rho 1 / 0.9: at 0.9 rules = GBM = 1.0 (true rule Red & a_req_stop); at 1.0 the rules are fooled (oncoming-car brake, flip 0.00) and the GBM is not (1.00) -> int chain on conftl_100 next.
 - 2026-12-12: prim_rules --pr_int_research (re-search after the entity ban, default True); V1g g100 frozen rerun on /storage-02 pending.
 - 2026-12-12: V1g R_s 1 frozen / noint / GBM+ban / former+ban (on /storage-02; flipped test missing): do-arm test exposes the no-int binding shortcut (truck gone: recall 1.00 -> 0.00); frozen R invariant (0.85 both arms) but recall 0.82 < GBM+ban 1.00: the entity ban removes veh.any:z<43 and the lead-bound true rule was never in the pool -> re-search after the ban proposed.
 - 2026-12-11: V1g full grid (R_s = P_s 1 / 0.8 / 0.6) conf_bench default runs: rules beat GBM everywhere (flip FA 0.02-0.07 vs 0.19-0.88); GBM fooled only at 1.0; at 1.0 R binds the distance literal to the truck (`veh.lead:Brake & veh.largest:out_lane`), invisible to the flipped test.

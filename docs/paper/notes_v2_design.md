@@ -138,3 +138,19 @@ oncoming car (it then brakes earlier, but farther away).
   rest no box): its presence is no shortcut; only its Brake is. The 80 m range risk did not materialise (no box
   0.10-0.15 of the window frames in C + D).
 - Next: full grid rho 1 / 0.9 (diagonal P_s = R_s), then do-pairs on both sides, then 0.8 / 0.6.
+
+## conf_bench default runs, rho 1 / 0.9 (2026-12-12, /storage-02; `sumo_conftl_{100,90}/sync/20261212-12*_conf_bench`)
+
+| rho | test | R + timing P / R / FA (budget 0.25) | GBM (val thr.) | R |
+|---|---|---|---|---|
+| 1 | ind | 0.487 / 0.566 / 0.91 | 1.000 / 1.000 / 0.00 | `veh.largest:Brake & veh.largest:hw<5.2` |
+| 1 | flip | 0.000 / 0.000 / 1.65 | 1.000 / 1.000 / 0.00 | same |
+| 0.9 | ind | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | `tl.largest:Red & bk:a_req_stop>=2.2` (true) |
+| 0.9 | flip | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | same |
+
+- At rho 0.9, 10 % decorrelation is enough: the rules find the true rule, and both methods are perfect.
+- At rho 1, the outcome is the opposite of V1g: **the rules are fooled and the GBM is not**.
+  - In the precise mode, R takes the oncoming car's brake (val P 1.00; it brakes about 1.4 s before the ego onset).
+  - The light rule in the pool is `tl.largest:Red@[20-40)` with val P 0.80. `tl.largest:Red & bk:a_req_stop>=2.2` is not kept; it is probably pruned as a near copy of `bk:a_req_stop>=2.2 & veh.largest:Brake` (no trace in conf_bench, unconfirmed).
+  - The GBM (rows) picks Red, which covers the whole detection window; the car brake covers only its last ~1.4 s.
+- So V2 at rho 1 tests the rule method, not the GBM. Next: the int chain on conftl_100, i.e. do(vehd) + ban + the 12-12 re-search, with audit / trace. The question is whether the light rule comes back.
