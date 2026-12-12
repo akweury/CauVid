@@ -2442,6 +2442,10 @@ def main():
     parser.add_argument("--pr_int_on_request", type=str, default="False",
                         help="(2026-12-10) True: run the disagreement analysis (the audit) first and the --pr_int "
                              "interventions only if a pair requests one on --pr_int_class; else none (budget 0)")
+    parser.add_argument("--pr_int_research", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-12) True: after the entity / family ban, search again without the banned atoms "
+                             "and rebuild the kept pool (the same keep test / pruning; the paired contrast again); "
+                             "False: only drop the kept rules that use them (the pre-12-12 behaviour)")
     parser.add_argument("--pr_int_class", type=str, default="ped",
                         help="the agent class (atom group) of the entity --pr_int intervenes on")
     parser.add_argument("--pr_int_brakes_first", type=str, default="True",
@@ -2960,163 +2964,182 @@ def main():
     # (2026-12-10) search cache: the candidates depend only on the train bits, the atom names and the search flags.
     # Sweeps that change only downstream flags (interventions, audit, hp, compression) reuse them (~1/3 of a run).
     # Keyed by a hash of the data itself, so any change of rows / atoms / noise gives a new key. Not with --pr_trace
-    # (the trace records the search as it runs).
-    s_cache = None
-    if args.pr_search_cache == "True" and not trace_t:
-        import hashlib
-        tb_ = bits["train"]
-        h_ = hashlib.sha1()
-        h_.update(np.packbits(tb_.P, axis=1).tobytes())
-        h_.update(np.ascontiguousarray(tb_.Nb).tobytes())
-        h_.update(repr((tb_.P.shape, tb_.Nb.shape, float(tb_.w), names)).encode())
-        h_.update(repr({k: v for k, v in sorted(vars(args).items())
-                        if k in ("pr_beam", "pr_children", "pr_max_len", "pr_min_onsets", "pr_child_dominate",
-                                 "pr_child_dom_mode", "pr_child_seeds", "pr_child_seed_t", "pr_child_seed_gain",
-                                 "pr_child_family", "pr_child_cover", "pr_child_floor")}).encode())
-        h_.update(repr(None if fam_ids is None else fam_ids.tolist()).encode())
-        s_dir = Path(args.output_dir).parent / "_search_cache"     # shared: the key is the data (an exp and its
-        # _flip variant have the same train split, so they share the search)
-        s_dir.mkdir(parents=True, exist_ok=True)
-        s_cache = s_dir / f"{h_.hexdigest()}.pkl"
-    rules = _cache_get(s_cache) if s_cache is not None else None
-    if rules is not None:
-        print(f"[Prim] search: {len(rules)} candidates from the cache {s_cache.name} (--pr_search_cache)", flush=True)
-    else:
-        rules = search(bits["train"], args, trace=trace_t, fam=fam_ids)
-        if s_cache is not None:
-            _cache_put(s_cache, rules)
-    exc_rep = None
-    if args.pr_exceptions == "True":
-        t_x = time.time()
-        neg_ix = [i for i, n in enumerate(names) if n.startswith("!")]
-        exc, exc_rep = add_exceptions(bits["train"], rules, args, neg_ix)
-        rules = rules + exc
-        print(f"[Prim] exceptions: {exc_rep['defaults']} default rules, {len(exc)} rules with exceptions; "
-              f"{time.time() - t_x:.0f} s", flush=True)
-    # a learned (concept model) literal only extends the language: a rule needs another literal besides them
-    learned = lambda a: names[a].lstrip("!").startswith("cn:") or ":c:" in names[a]
-    n_cn = len(rules)
-    rules = [r for r in rules if not all(learned(a) for a in r)]
-    n_cn -= len(rules)
-    t_se = time.time() - t0 - t_ex
-    print(f"[Prim] {len(rules)} candidates ({n_cn} of concept-model atoms only dropped); search {t_se:.0f} s")
-    L, K = max([args.pr_max_len] + [len(r) for r in rules]), len(names)
-    R = pad(rules, L, K)
-    Rcand = R                               # every candidate (the missed-onset diagnosis: which ones held, why dropped)
-    vb = bits["val"]
-    vpc, vnc, vcov = vb.stats(R)
-    vprec = vpc / np.maximum(vpc + w * vnc, 1e-9)
-    tpc, tnc, tcov_train = bits["train"].stats(R)
-    von = vcov.sum(1)
-    vlb = wilson(von, von / np.maximum(vprec, 1e-9))
-    P0 = vb.P.shape[1] / max(vb.P.shape[1] + w * vb.N, 1e-9)          # the val base rate (weighted rows)
-    if args.pr_keep_test == "binom":
-        vpv = enrich_p(von, vprec, P0)
-        sig_ok = bh_mask(np.where(von > 0, vpv, 1.0), args.pr_fdr)
-    else:
-        vpv = None
-        sig_ok = vlb >= args.pr_min_lb
-    ok = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & sig_ok
-    print(f"[Prim] keep test {args.pr_keep_test}: base rate {P0:.3f}; {int(sig_ok.sum())} significant, "
-          f"{int(ok.sum())} pass precision / onsets too", flush=True)
-    env_rep = None
-    if len(envs) > 1:           # rule-level invariance: the precision must hold in every environment where it fires
-        ev_ = data["val"]["env"]
-        env_rep = {"envs": envs, "prec": [], "on": [], "rows": [], "n_on": []}
-        env_bad = np.zeros(len(rules), bool)
-        env_sup = np.zeros(len(rules), np.int64)
-        for ei in range(len(envs)):
-            m_ = ev_ == ei
-            be = Bits(data["val"]["X"][m_], [k for k, f in zip(data["val"]["keys"], m_) if f], w)
-            epc, enc, ecov = be.stats(R)
-            erows = epc + w * enc
-            eprec = epc / np.maximum(erows, 1e-9)
-            eub = 1.0 - wilson(w * enc, erows)          # the upper bound of the precision
-            tested = erows >= args.pr_env_min_rows
-            env_bad |= tested & (eub < args.pr_min_prec)
-            env_sup += ecov.sum(1) > 0
-            for k_, v_ in (("prec", eprec), ("on", ecov.sum(1)), ("rows", erows)):
-                env_rep[k_].append(v_)
-            env_rep["n_on"].append(len(be.onsets))
-        n_before = int(ok.sum())
-        ok &= ~env_bad
-        env_rep.update(sup=env_sup, bad=env_bad, rejected=n_before - int(ok.sum()))
-        print(f"[Prim] invariance over {envs}: {n_before - int(ok.sum())} of {n_before} passing candidates fail in "
-              f"an environment; {int(ok.sum())} pass", flush=True)
-    vev = None
-    if args.pr_keep_event == "True":      # val events of the candidates with some frame evidence
-        t_ev = time.time()
-        pre = np.nonzero((vprec >= 0.2) & (von >= args.pr_min_val_onsets))[0]
-        etp, efp, edet = np.zeros(len(pre), np.int64), np.zeros(len(pre), np.int64), np.zeros(len(pre), np.int64)
-        n_von = 0
-        vframes = []
-        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
-                                 initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
-                                           extra, inv, names_prim, truth, bk, ac)) as ex:
-            for _vid, Xf, _Bf, onsets, active in fmap(ex, process_full, paths["val"]):
-                Xf = np.concatenate([Xf, ~Xf[:, neg_src], np.ones((len(Xf), 1), bool)], axis=1)
-                a_, b_, c_ = rule_events(Xf, R[pre], onsets, active, args.pr_episode_gap, args.pr_event_lead)
-                vframes.append((Xf[:, :-1], onsets, active))
-                etp += a_; efp += b_; edet += c_; n_von += len(onsets)
-        eprec = etp / np.maximum(etp + efp, 1)
-        elb = wilson(etp, etp + efp)
-        ok = np.zeros(len(rules), bool)
-        ok[pre] = (eprec >= args.pr_min_prec) & (edet >= args.pr_min_val_onsets) & (elb >= args.pr_min_lb)
-        vev = {"pre": pre, "prec": eprec, "det": edet, "n_on": n_von, "frames": vframes}
-        vlb = vlb.copy()
-        vlb[pre] = elb                       # rank by the event lower bound
-        vprec_k = vprec.copy()
-        vprec_k[pre] = eprec
-        print(f"[Prim] val events of {len(pre)} candidates: {int(ok.sum())} pass; {time.time() - t_ev:.0f} s",
-              flush=True)
-    idx = np.nonzero(ok)[0]
-    vp, vn = vb.masks(R[idx]) if len(idx) else (np.zeros((0, vb.P.shape[1]), bool), np.zeros((0, vb.Nb.shape[1]), np.uint8))
-    rank_lb = vlb if vev is not None else wilson(vpc, vpc + w * vnc)
-    if env_rep is not None and args.pr_env_rank == "True":
-        rank_lb = rank_lb + env_rep["sup"]          # more environments first, then the bound
-    rix_ = {tuple(sorted(r)): i for i, r in enumerate(rules)}
-    text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
-    why_ = None
-    if trace_t:
-        pos_idx = {int(i): k for k, i in enumerate(idx)}
-        why_ = {pos_idx[rix_[tg]]: None for tg in trace_t if tg in rix_ and rix_[tg] in pos_idx}
-    kept = idx[prune([rules[i] for i in idx], (vprec_k if vev is not None else vprec)[idx], rank_lb[idx], vp, vn,
-                     args.pr_jaccard, why=why_)] if len(idx) else np.zeros(0, int)
-    if trace_t:                 # the trace: candidate, keep test, pruning, kept
-        kset = set(int(i) for i in kept)
-        tr_rows = []
-        for h in trace_spec:
-            row = {"name": h["name"], "rule": " & ".join(h["rule"]), "missing": h["missing"]}
-            if h["missing"]:
+    # (the trace records the search as it runs). forbid (2026-12-12, the re-search after an intervention ban): the
+    # banned atoms are part of the key.
+    def _search_cached(forbid, trace):
+        s_cache = None
+        if args.pr_search_cache == "True" and not trace:
+            import hashlib
+            tb_ = bits["train"]
+            h_ = hashlib.sha1()
+            h_.update(np.packbits(tb_.P, axis=1).tobytes())
+            h_.update(np.ascontiguousarray(tb_.Nb).tobytes())
+            h_.update(repr((tb_.P.shape, tb_.Nb.shape, float(tb_.w), names)).encode())
+            h_.update(repr({k: v for k, v in sorted(vars(args).items())
+                            if k in ("pr_beam", "pr_children", "pr_max_len", "pr_min_onsets", "pr_child_dominate",
+                                     "pr_child_dom_mode", "pr_child_seeds", "pr_child_seed_t", "pr_child_seed_gain",
+                                     "pr_child_family", "pr_child_cover", "pr_child_floor")}).encode())
+            h_.update(repr(None if fam_ids is None else fam_ids.tolist()).encode())
+            if len(forbid):
+                h_.update(repr(("forbid", sorted(int(a) for a in forbid))).encode())
+            s_dir = Path(args.output_dir).parent / "_search_cache"     # shared: the key is the data (an exp and its
+            # _flip variant have the same train split, so they share the search)
+            s_dir.mkdir(parents=True, exist_ok=True)
+            s_cache = s_dir / f"{h_.hexdigest()}.pkl"
+        rules = _cache_get(s_cache) if s_cache is not None else None
+        if rules is not None:
+            print(f"[Prim] search: {len(rules)} candidates from the cache {s_cache.name} (--pr_search_cache)", flush=True)
+        else:
+            rules = search(bits["train"], args, forbid=forbid, trace=trace, fam=fam_ids)
+            if s_cache is not None:
+                _cache_put(s_cache, rules)
+        return rules
+    rules = _search_cached((), trace_t)
+    # (2026-12-12) the candidate pool: keep test, invariance, val events, near-copy pruning, trace. A function so the
+    # re-search after an intervention ban (--pr_int_research) runs the same chain on the new candidates.
+    POOL_KEYS = ("rules", "exc_rep", "n_cn", "t_se", "L", "K", "R", "Rcand", "vb", "vpc", "vnc", "vcov", "vprec", "tpc",
+                 "tnc", "tcov_train", "von", "vlb", "P0", "vpv", "sig_ok", "ok", "env_rep", "vev", "vprec_k", "idx",
+                 "vp", "vn", "rank_lb", "rix_", "why_", "kept", "tr_rows", "pos_idx", "learned", "text")
+
+    def _pool(rules, trace_t):
+        tr_rows = None
+        exc_rep = None
+        if args.pr_exceptions == "True":
+            t_x = time.time()
+            neg_ix = [i for i, n in enumerate(names) if n.startswith("!")]
+            exc, exc_rep = add_exceptions(bits["train"], rules, args, neg_ix)
+            rules = rules + exc
+            print(f"[Prim] exceptions: {exc_rep['defaults']} default rules, {len(exc)} rules with exceptions; "
+                  f"{time.time() - t_x:.0f} s", flush=True)
+        # a learned (concept model) literal only extends the language: a rule needs another literal besides them
+        learned = lambda a: names[a].lstrip("!").startswith("cn:") or ":c:" in names[a]
+        n_cn = len(rules)
+        rules = [r for r in rules if not all(learned(a) for a in r)]
+        n_cn -= len(rules)
+        t_se = time.time() - t0 - t_ex
+        print(f"[Prim] {len(rules)} candidates ({n_cn} of concept-model atoms only dropped); search {t_se:.0f} s")
+        L, K = max([args.pr_max_len] + [len(r) for r in rules]), len(names)
+        R = pad(rules, L, K)
+        Rcand = R                               # every candidate (the missed-onset diagnosis: which ones held, why dropped)
+        vb = bits["val"]
+        vpc, vnc, vcov = vb.stats(R)
+        vprec = vpc / np.maximum(vpc + w * vnc, 1e-9)
+        tpc, tnc, tcov_train = bits["train"].stats(R)
+        von = vcov.sum(1)
+        vlb = wilson(von, von / np.maximum(vprec, 1e-9))
+        P0 = vb.P.shape[1] / max(vb.P.shape[1] + w * vb.N, 1e-9)          # the val base rate (weighted rows)
+        if args.pr_keep_test == "binom":
+            vpv = enrich_p(von, vprec, P0)
+            sig_ok = bh_mask(np.where(von > 0, vpv, 1.0), args.pr_fdr)
+        else:
+            vpv = None
+            sig_ok = vlb >= args.pr_min_lb
+        ok = (vprec >= args.pr_min_prec) & (von >= args.pr_min_val_onsets) & sig_ok
+        print(f"[Prim] keep test {args.pr_keep_test}: base rate {P0:.3f}; {int(sig_ok.sum())} significant, "
+              f"{int(ok.sum())} pass precision / onsets too", flush=True)
+        env_rep = None
+        if len(envs) > 1:           # rule-level invariance: the precision must hold in every environment where it fires
+            ev_ = data["val"]["env"]
+            env_rep = {"envs": envs, "prec": [], "on": [], "rows": [], "n_on": []}
+            env_bad = np.zeros(len(rules), bool)
+            env_sup = np.zeros(len(rules), np.int64)
+            for ei in range(len(envs)):
+                m_ = ev_ == ei
+                be = Bits(data["val"]["X"][m_], [k for k, f in zip(data["val"]["keys"], m_) if f], w)
+                epc, enc, ecov = be.stats(R)
+                erows = epc + w * enc
+                eprec = epc / np.maximum(erows, 1e-9)
+                eub = 1.0 - wilson(w * enc, erows)          # the upper bound of the precision
+                tested = erows >= args.pr_env_min_rows
+                env_bad |= tested & (eub < args.pr_min_prec)
+                env_sup += ecov.sum(1) > 0
+                for k_, v_ in (("prec", eprec), ("on", ecov.sum(1)), ("rows", erows)):
+                    env_rep[k_].append(v_)
+                env_rep["n_on"].append(len(be.onsets))
+            n_before = int(ok.sum())
+            ok &= ~env_bad
+            env_rep.update(sup=env_sup, bad=env_bad, rejected=n_before - int(ok.sum()))
+            print(f"[Prim] invariance over {envs}: {n_before - int(ok.sum())} of {n_before} passing candidates fail in "
+                  f"an environment; {int(ok.sum())} pass", flush=True)
+        vev = None
+        if args.pr_keep_event == "True":      # val events of the candidates with some frame evidence
+            t_ev = time.time()
+            pre = np.nonzero((vprec >= 0.2) & (von >= args.pr_min_val_onsets))[0]
+            etp, efp, edet = np.zeros(len(pre), np.int64), np.zeros(len(pre), np.int64), np.zeros(len(pre), np.int64)
+            n_von = 0
+            vframes = []
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                     initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
+                                               extra, inv, names_prim, truth, bk, ac)) as ex:
+                for _vid, Xf, _Bf, onsets, active in fmap(ex, process_full, paths["val"]):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src], np.ones((len(Xf), 1), bool)], axis=1)
+                    a_, b_, c_ = rule_events(Xf, R[pre], onsets, active, args.pr_episode_gap, args.pr_event_lead)
+                    vframes.append((Xf[:, :-1], onsets, active))
+                    etp += a_; efp += b_; edet += c_; n_von += len(onsets)
+            eprec = etp / np.maximum(etp + efp, 1)
+            elb = wilson(etp, etp + efp)
+            ok = np.zeros(len(rules), bool)
+            ok[pre] = (eprec >= args.pr_min_prec) & (edet >= args.pr_min_val_onsets) & (elb >= args.pr_min_lb)
+            vev = {"pre": pre, "prec": eprec, "det": edet, "n_on": n_von, "frames": vframes}
+            vlb = vlb.copy()
+            vlb[pre] = elb                       # rank by the event lower bound
+            vprec_k = vprec.copy()
+            vprec_k[pre] = eprec
+            print(f"[Prim] val events of {len(pre)} candidates: {int(ok.sum())} pass; {time.time() - t_ev:.0f} s",
+                  flush=True)
+        idx = np.nonzero(ok)[0]
+        vp, vn = vb.masks(R[idx]) if len(idx) else (np.zeros((0, vb.P.shape[1]), bool), np.zeros((0, vb.Nb.shape[1]), np.uint8))
+        rank_lb = vlb if vev is not None else wilson(vpc, vpc + w * vnc)
+        if env_rep is not None and args.pr_env_rank == "True":
+            rank_lb = rank_lb + env_rep["sup"]          # more environments first, then the bound
+        rix_ = {tuple(sorted(r)): i for i, r in enumerate(rules)}
+        text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
+        why_ = None
+        if trace_t:
+            pos_idx = {int(i): k for k, i in enumerate(idx)}
+            why_ = {pos_idx[rix_[tg]]: None for tg in trace_t if tg in rix_ and rix_[tg] in pos_idx}
+        kept = idx[prune([rules[i] for i in idx], (vprec_k if vev is not None else vprec)[idx], rank_lb[idx], vp, vn,
+                         args.pr_jaccard, why=why_)] if len(idx) else np.zeros(0, int)
+        if trace_t:                 # the trace: candidate, keep test, pruning, kept
+            kset = set(int(i) for i in kept)
+            tr_rows = []
+            for h in trace_spec:
+                row = {"name": h["name"], "rule": " & ".join(h["rule"]), "missing": h["missing"]}
+                if h["missing"]:
+                    tr_rows.append(row)
+                    continue
+                tg = tuple(sorted(pos_of[a] for a in h["rule"]))
+                rec = trace_t[tg]
+                Rt = pad([tg], max(R.shape[1], len(tg)), K)
+                st_ = {}
+                for s_ in ("train", "val"):
+                    a_, b_, c_ = bits[s_].stats(Rt)
+                    st_[s_] = (float(a_[0] / max(a_[0] + w * b_[0], 1e-9)), int(c_[0].sum()))
+                row.update(train=st_["train"], val=st_["val"], search=rec)
+                i = rix_.get(tg)
+                row["candidate"] = i is not None
+                if i is not None:
+                    row["keep"] = {"val_prec_ok": bool(vprec[i] >= args.pr_min_prec),
+                                   "val_onsets_ok": bool(von[i] >= args.pr_min_val_onsets),
+                                   "significant": bool(sig_ok[i]), "env_ok": bool(env_rep is None or not env_rep["bad"][i]),
+                                   "pass": bool(ok[i])}
+                    row["kept"] = i in kset
+                    if ok[i] and i not in kset:
+                        rs_ = why_.get(pos_idx[i]) if why_ else None
+                        if rs_:
+                            row["pruned_by"] = {"reason": rs_[0], "rule": text(rules[idx[rs_[1]]]),
+                                                "jaccard": rs_[2], "its_val_prec": float(vprec[idx[rs_[1]]]),
+                                                "its_bound": float(rank_lb[idx[rs_[1]]]),
+                                                "own_bound": float(rank_lb[i])}
                 tr_rows.append(row)
-                continue
-            tg = tuple(sorted(pos_of[a] for a in h["rule"]))
-            rec = trace_t[tg]
-            Rt = pad([tg], max(R.shape[1], len(tg)), K)
-            st_ = {}
-            for s_ in ("train", "val"):
-                a_, b_, c_ = bits[s_].stats(Rt)
-                st_[s_] = (float(a_[0] / max(a_[0] + w * b_[0], 1e-9)), int(c_[0].sum()))
-            row.update(train=st_["train"], val=st_["val"], search=rec)
-            i = rix_.get(tg)
-            row["candidate"] = i is not None
-            if i is not None:
-                row["keep"] = {"val_prec_ok": bool(vprec[i] >= args.pr_min_prec),
-                               "val_onsets_ok": bool(von[i] >= args.pr_min_val_onsets),
-                               "significant": bool(sig_ok[i]), "env_ok": bool(env_rep is None or not env_rep["bad"][i]),
-                               "pass": bool(ok[i])}
-                row["kept"] = i in kset
-                if ok[i] and i not in kset:
-                    rs_ = why_.get(pos_idx[i]) if why_ else None
-                    if rs_:
-                        row["pruned_by"] = {"reason": rs_[0], "rule": text(rules[idx[rs_[1]]]),
-                                            "jaccard": rs_[2], "its_val_prec": float(vprec[idx[rs_[1]]]),
-                                            "its_bound": float(rank_lb[idx[rs_[1]]]),
-                                            "own_bound": float(rank_lb[i])}
-            tr_rows.append(row)
-        print(f"[Prim] trace: {sum(r.get('kept', False) for r in tr_rows)} of {len(tr_rows)} traced rules kept, "
-              f"{sum(r.get('candidate', False) for r in tr_rows)} candidates", flush=True)
-    print(f"[Prim] val: {int(ok.sum())} rules pass, {len(kept)} kept after near copies")
+            print(f"[Prim] trace: {sum(r.get('kept', False) for r in tr_rows)} of {len(tr_rows)} traced rules kept, "
+                  f"{sum(r.get('candidate', False) for r in tr_rows)} candidates", flush=True)
+        print(f"[Prim] val: {int(ok.sum())} rules pass, {len(kept)} kept after near copies")
+        loc_ = locals()
+        return {k_: loc_.get(k_) for k_ in POOL_KEYS}
+    pool_ = _pool(rules, trace_t)
+    (rules, exc_rep, n_cn, t_se, L, K, R, Rcand, vb, vpc, vnc, vcov, vprec, tpc, tnc, tcov_train, von, vlb, P0, vpv, sig_ok, ok, env_rep, vev, vprec_k, idx, vp, vn, rank_lb, rix_, why_, kept, tr_rows, pos_idx, learned, text) = \
+        (pool_[k_] for k_ in POOL_KEYS)
     text = lambda r: " & ".join(names[a] for a in sorted(r, key=lambda a: names[a]))
     # ---- candidate-pool audit (--pr_audit, 2026-12-09; direction 1, the user): diagnosis only, changes nothing.
     # (1) is the true rule in the pool, and how large must a top-k pool be to hold it (per ordering, per train fold);
@@ -3612,6 +3635,7 @@ def main():
         acc_h = np.zeros((len(hyps_i), 5), np.int64)
         per_r, per_h, on_v, per_a = {}, {}, {}, {}   # per video: counts per rule / hypothesis, its onsets, atom frames
         full_x, drop_x = {}, {}                      # entity mode: the ped1 arm's atoms, with / without the distractor
+        xs_i = {}
         n_on_i = 0
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
                                  initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (),
@@ -3628,6 +3652,7 @@ def main():
                 acc_h += ch_
                 per_r[_v], per_h[_v], on_v[_v] = cr_, ch_, len(o_)
                 per_a[_v] = Xf.sum(0).astype(np.int64)      # frames each atom holds (the atom-level contrast)
+                xs_i[_v] = (Xf, o_, a_)                     # (--pr_int_research) the contrast of the new pool
                 if args.pr_int_mode == "entity" and _v.endswith("__ped1"):
                     full_x[_v] = Xf
             for _v, Xf, _Bf, o_, a_ in (fmap(ex_i, process_full, drop_paths) if drop_paths else []):
@@ -3772,6 +3797,51 @@ def main():
                  f"({len(fam_rep['stems'])} families), {fam_rep['rules_with_banned']} kept rules use them"
                  if fam_rep else "")
               + f"), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
+        # (2026-12-12, the user) re-search after the ban: dropping the rules that use a banned atom leaves the pool
+        # the first search built around them (a near copy of the true rule was pruned in favour of the any-vehicle
+        # version, which uses a banned atom - g100 on 02: R fell back to bk:dist_junction). Search again with the
+        # banned atoms forbidden and rebuild the pool with the same chain; the paired contrast is checked again on
+        # the new kept rules (the same pairs, no new intervention).
+        if args.pr_int_research == "True" and fam_rep is not None and int_ban.any():
+            t_rs = time.time()
+            kept_txt1 = [text(rules[i]) for i in kept]
+            forbid_ = np.nonzero(int_ban[:bits["train"].K])[0]
+            tr1_ = tr_rows
+            trace2_ = {tg: {} for tg in trace_t} if trace_t else None
+            rules2_ = _search_cached(forbid_, trace2_)
+            pool_ = _pool(rules2_, trace2_)
+            (rules, exc_rep, n_cn, t_se, L, K, R, Rcand, vb, vpc, vnc, vcov, vprec, tpc, tnc, tcov_train, von, vlb, P0,
+             vpv, sig_ok, ok, env_rep, vev, vprec_k, idx, vp, vn, rank_lb, rix_, why_, kept, tr_rows, pos_idx, learned,
+             text) = (pool_[k_] for k_ in POOL_KEYS)
+            trace_t = trace2_
+            Rk2_ = [list(rules[i]) for i in kept]
+            per2_ = {v_: np.array([event_counts(Xf_[:, r_].all(1), o_, a_, args.pr_episode_gap, args.pr_event_lead)
+                                   for r_ in Rk2_], np.int64).reshape(len(Rk2_), 5)
+                     for v_, (Xf_, o_, a_) in xs_i.items()}
+            up2_, dn2_, _n = pair_signs(per2_, len(Rk2_))
+            bad2_ = (np.abs(up2_ - dn2_) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk2_), bool)
+            ban2_ = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk2_], bool) if len(Rk2_) \
+                else np.zeros(0, bool)               # (an exception literal can still name a banned atom)
+            n_new_, kept_pre_ = len(kept), kept
+            kept = kept[~(bad2_ | ban2_)]
+            int_rep["research"] = {
+                "forbidden_atoms": int(len(forbid_)), "candidates": len(rules), "passed": int(ok.sum()),
+                "kept_new_search": n_new_, "dropped_contrast": int((bad2_ & ~ban2_).sum()),
+                "dropped_banned": int(ban2_.sum()), "kept": len(kept), "seconds": round(time.time() - t_rs, 1),
+                "kept_first": kept_txt1, "kept_rules": [text(rules[i]) for i in kept],
+                "dropped_rules": [{"rule": text(rules[i_]), "more_with": int(u_), "more_without": int(d_),
+                                   "banned": bool(b_)}
+                                  for i_, u_, d_, c_, b_ in zip(kept_pre_, up2_, dn2_, bad2_, ban2_) if c_ or b_],
+                "trace_first": ([{"name": r_["name"], "kept": r_.get("kept", False)} for r_ in tr1_] if tr1_ else None),
+                "trace": ([{"name": r_["name"], "kept": r_.get("kept", False)} for r_ in tr_rows] if tr_rows else None)}
+            rr_ = int_rep["research"]
+            print(f"[Prim] re-search without the {rr_['forbidden_atoms']} banned atoms (--pr_int_research): "
+                  f"{rr_['candidates']} candidates, {rr_['passed']} pass, {rr_['kept_new_search']} kept after near "
+                  f"copies, {rr_['dropped_contrast']} contradicted by the pairs, {rr_['dropped_banned']} use a banned "
+                  f"atom; {len(kept)} kept (first pass {len(kept_txt1)}); {rr_['seconds']:.0f} s", flush=True)
+            if rr_["trace"]:
+                print(f"[Prim] trace after the re-search: "
+                      + ", ".join(f"{r_['name']} {'kept' if r_['kept'] else '-'}" for r_ in rr_["trace"]), flush=True)
     # test
     tb = bits["test"]
     Rk = R[kept]
@@ -5777,6 +5847,25 @@ def main():
                 f"| `{d['rule']}` | {d['int_true']} / {d['int_false']} | {d.get('more_with', '-')} / "
                 f"{d.get('more_without', '-')} | {d['val_precision']:.2f} |"
                 for d in int_rep["dropped_rules"][:25]] + [""]
+        if int_rep.get("research"):     # (2026-12-12) --pr_int_research
+            rr_ = int_rep["research"]
+            md += [f"Re-search without the {rr_['forbidden_atoms']} banned atoms (--pr_int_research): "
+                   f"{rr_['candidates']} candidates, {rr_['passed']} pass the keep test, {rr_['kept_new_search']} kept "
+                   f"after near copies; {rr_['dropped_contrast']} contradicted by the same pairs, "
+                   f"{rr_['dropped_banned']} use a banned atom; **{rr_['kept']} kept** (first pass: "
+                   f"{len(rr_['kept_first'])}); {rr_['seconds']:.0f} s.", ""]
+            if rr_["trace"]:
+                f1_ = {r_["name"]: r_["kept"] for r_ in (rr_["trace_first"] or [])}
+                md += ["| traced rule | kept, first search | kept, re-search |", "|---|---|---|"] + [
+                    f"| {r_['name']} | {'yes' if f1_.get(r_['name']) else 'no'} | {'yes' if r_['kept'] else 'no'} |"
+                    for r_ in rr_["trace"]] + [""]
+            md += ["Kept after the re-search (up to 20): " + "; ".join(f"`{t_}`" for t_ in rr_["kept_rules"][:20]),
+                   ""]
+            if rr_["dropped_rules"]:
+                md += ["Dropped after the re-search: " + "; ".join(
+                    "`" + d["rule"] + "` (" + ("banned" if d["banned"] else
+                                               f"pairs {d['more_with']}/{d['more_without']}") + ")"
+                    for d in rr_["dropped_rules"][:15]), ""]
     if hyp_rep:
         cz_ = [c for c, (n, _k) in sorted(by_cause.items(), key=lambda x: -x[1][0])][:7]
         md += ["## Hypothesis rules (diagnosis only: hand-written, may use SUMO truth wq:; not part of the model)", "",

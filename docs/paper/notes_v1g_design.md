@@ -204,3 +204,20 @@ evaluation (200 pairs; ped1 truck present, ped0 truck gone, the cause unchanged)
    with them excluded from the start (generic: the interventions shape the vocabulary, then the pool is rebuilt).
 5. The trace / audit could not test the true rule: `veh.lead:z<50` is no atom (default Z cuts ... 35, 43, ...);
    configs now use `z<43`.
+
+## Re-search after the entity ban (2026-12-12, implemented; server rerun pending)
+
+Problem (g100 above): the entity ban only dropped kept rules that use a banned atom. The pool had been built around `veh.any:z<43`, so the lead-bound true rule `veh.lead:Brake & veh.lead:z<43` was pruned as its near copy and never came back. R fell back to `bk:dist_junction<100`.
+
+Fix (`prim_rules --pr_int_research True`, the default):
+- after the ban, search again with the banned atoms forbidden (singles and children; the search cache key includes the forbidden set);
+- rebuild the pool with the same chain: keep test, invariance, val events, near-copy pruning, trace (refactored into `_pool`);
+- check the paired contrast again on the new kept rules, using the same do pairs (no new intervention);
+- md: "Re-search without the N banned atoms", plus a table of each traced rule kept in the first search vs the re-search;
+- `int_rep.research` in the JSON.
+
+The audit stays the first-pass diagnosis. `--pr_int_research False` restores the old behaviour.
+
+Expected: the lead-bound true rule enters the pool; frozen R recall about 1.0 and invariant on both do arms.
+
+Next: on-demand specialisation of the flagged literals (any -> descriptors, at most 2), measuring the growth of the search space.
