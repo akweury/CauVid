@@ -238,6 +238,19 @@ EXTRA_ARGS=("${PY_ARGS[@]}")
 # (2026-12-12) the storage root: /storage-01/ml-jsha, or /storage-02/ml-jsha when 01 hangs / CAUVID_STORAGE says so
 # (scripts/storage_env.sh); mounted at the /storage-01 paths inside the container, so the code does not change
 source "$SCRIPT_DIR/scripts/storage_env.sh"
+if [[ "$CAUVID_STORAGE" != "$CAUVID_STORAGE_PRIMARY" ]]; then
+    # (2026-12-12) host paths from the shell's environment (e.g. set_cauvid_data_root.sh in .bashrc) that still point
+    # at the primary storage would block on it (mkdir -p hung in state D): moved to the chosen root; the torch cache to
+    # its usual place on /storage-02
+    for _v in CAUVID_ROADPP_DATA_HOST CAUVID_ROADPP_OUTPUT_HOST CAUVID_SYNTH_DATA_HOST CAUVID_TORCH_CACHE_HOST; do
+        if [[ "${!_v:-}" == "$CAUVID_STORAGE_PRIMARY"* ]]; then
+            if [[ "$_v" == CAUVID_TORCH_CACHE_HOST ]]; then _new=/storage-02/ml-jsha/.cache/torch
+            else _new="$CAUVID_STORAGE${!_v#$CAUVID_STORAGE_PRIMARY}"; fi
+            echo "[run_roadpp_docker] $_v=${!_v} is on $CAUVID_STORAGE_PRIMARY: using $_new"
+            export "$_v=$_new"
+        fi
+    done
+fi
 ROADPP_DATA_HOST="${CAUVID_ROADPP_DATA_HOST:-$CAUVID_STORAGE/CauVid_Data/roadpp}"
 ROADPP_OUTPUT_HOST="${CAUVID_ROADPP_OUTPUT_HOST:-$CAUVID_STORAGE/CauVid_output}"
 # synthetic datasets (exps with "dataset_name", src/exp_roadpp/synth): next to roadpp, as config.py expects
