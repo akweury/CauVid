@@ -15,8 +15,9 @@ DATA=$CAUVID_STORAGE/CauVid_Data/synthetic
 log() { echo "[chain $NAME] $* ($(date '+%F %T'))"; }
 mkdir -p logs
 
-log "waiting for $ROOT/$NAME/step_dataset_output/atoms/split.json and the generation"
+log "waiting for the atoms split.json of $NAME and ${NAME}_flip (2026-12-12: the flip runs were skipped when only $NAME waited) and the generation"
 until [ -f "$ROOT/$NAME/step_dataset_output/atoms/split.json" ] && \
+      [ -f "$ROOT/${NAME}_flip/step_dataset_output/atoms/split.json" ] && \
       grep -qE '"stop": "(targets|--num)' "$DATA/$NAME/meta/generation.json" 2>/dev/null; do sleep 120; done
 log "dataset ready"
 

@@ -166,3 +166,41 @@ the pairs (the no-int run). Report: `#### R and GBM on the do-pair arms` (P / R 
 `conf_noise.sh` copies it into the summary. Expectation at R_s 1: the no-int R (`... & veh.largest:out_lane`) loses
 its recall in ped0; the GBM (truck brake) loses recall too, the frozen method should keep it. The k = 2 pairs used for
 learning are among the evaluated ones (negligible: 2 of ~200).
+
+## R_s = P_s = 1, frozen / noint / GBM+ban / former+ban on /storage-02 (2026-12-12; `sumo_confg_100/sync/20261212-12*_conf_noise_*`)
+
+Re-run on /storage-02 (01 hung). The flipped test is **missing** in all four (int_chain started the runs before the
+_flip atoms existed; fixed: it now waits for both). Independent test (ind) at budget 0.25, and the new do-arm
+evaluation (200 pairs; ped1 truck present, ped0 truck gone, the cause unchanged), event P / R / FA/min:
+
+| eps | system | ind test | do ped1 | do ped0 |
+|---|---|---|---|---|
+| 0 | no-int R | 0.972 / 1.000 / 0.04 | 1.000 / 0.990 / 0.00 | **0.000 / 0.000 / 0.00** |
+| 0 | frozen R (+ timing on ind) | 0.943 / 0.816 / 0.07 | 0.887 / 0.850 / 0.17 | 0.905 / 0.850 / 0.14 |
+| 0 | GBM | 0.712 / 0.879 / 0.50 | 0.675 / 1.000 / 0.76 | 1.000 / 1.000 / 0.00 |
+| 0 | GBM + ban | 0.960 / 1.000 / 0.06 | 0.972 / 1.000 / 0.05 | 0.972 / 1.000 / 0.05 |
+| 0 | former + ban | 0.993 / 0.986 / 0.01 | 0.990 / 1.000 / 0.02 | 0.990 / 1.000 / 0.02 |
+| 0.1 | no-int R | 0.697 / 0.965 / 0.56 | 0.664 / 0.990 / 0.78 | **0.000 / 0.000 / 0.00** |
+| 0.1 | frozen R | 0.875 / 0.745 / 0.14 | 0.923 / 0.720 / 0.09 | 0.935 / 0.720 / 0.08 |
+| 0.1 | GBM | 0.680 / 0.915 / 0.63 | 0.671 / 1.000 / 0.81 | 1.000 / 0.920 / 0.00 |
+| 0.1 | GBM + ban | 0.824 / 0.929 / 0.29 | 0.817 / 0.960 / 0.36 | 0.943 / 0.920 / 0.09 |
+| 0.1 | former + ban | 0.903 / 0.929 / 0.13 | 0.873 / 0.960 / 0.22 | 0.989 / 0.920 / 0.02 |
+
+1. **The binding shortcut is real and the do-arm test exposes it**: the no-int R (`veh.any:out_lane & veh.centre:
+   closing & veh.lead:Brake`; eps 0.1: `veh.any:out_lane & veh.any:closing & veh.any:Brake`) detects 0 of 100 brakes
+   when the truck is gone, although nothing about the cause changed; the ind test (truck always next to the lead)
+   shows recall 1.00. The plain GBM is the mirror image: false alarms from the truck's brake (ped1 FA 0.76), perfect
+   without the truck.
+2. The audit sees the tie (1 group, best = the out_lane rule, "1b nested: intervene do(veh)"), the entity
+   intervention runs (2 pairs, 0 changed brakes -> no cause) and bans 2125 atoms (stem scope); the frozen R is
+   invariant (ped1 = ped0 recall 0.85 / 0.72).
+3. **But the frozen R lost recall (0.82 vs 1.00 at eps 0) and GBM / former + ban beat it at eps 0.** Why: the ban also
+   removes `veh.any:z<43` and `veh.centre:*` (they change when the truck's boxes are deleted), and the lead-bound true
+   rule `veh.lead:Brake & veh.lead:z<43` was never in the kept pool (its `veh.any` near-copy was kept instead). The
+   ban only drops kept rules, it does not search again, so R falls back to the proxy `veh.lead:Brake &
+   bk:dist_junction<100` (val P 0.92). The GBM + ban keeps all non-banned columns, `veh.lead:z<...` among them.
+   A search failure after the ban (find-or-prove: a bug, not a limit).
+4. Fix proposal: **re-search after the ban** - once the entity verdict bans atoms, run the candidate search again
+   with them excluded from the start (generic: the interventions shape the vocabulary, then the pool is rebuilt).
+5. The trace / audit could not test the true rule: `veh.lead:z<50` is no atom (default Z cuts ... 35, 43, ...);
+   configs now use `z<43`.

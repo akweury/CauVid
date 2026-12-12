@@ -1,18 +1,18 @@
 {
  "true": [
   {
-   "name": "H1 lead brakes & close (z<50) & moving",
+   "name": "H1 lead brakes & close (z<43) & moving",
    "rule": [
     "veh.lead:Brake@[0-20)",
-    "veh.lead:z<50",
+    "veh.lead:z<43",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "H1 centre brakes & close (z<50) & moving",
+   "name": "H1 centre brakes & close (z<43) & moving",
    "rule": [
     "veh.centre:Brake@[0-20)",
-    "veh.centre:z<50",
+    "veh.centre:z<43",
     "ego:AV-Mov"
    ]
   }
@@ -29,7 +29,7 @@
    "name": "S truck brakes & lead close",
    "rule": [
     "veh.largest:Brake@[0-20)",
-    "veh.lead:z<50",
+    "veh.lead:z<43",
     "ego:AV-Mov"
    ]
   },
@@ -59,9 +59,9 @@
    ]
   },
   {
-   "name": "P parent: lead close (z<50, no brake)",
+   "name": "P parent: lead close (z<43, no brake)",
    "rule": [
-    "veh.lead:z<50",
+    "veh.lead:z<43",
     "ego:AV-Mov"
    ]
   },

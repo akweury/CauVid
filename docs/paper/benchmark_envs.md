@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-12: V1g R_s 1 frozen / noint / GBM+ban / former+ban (on /storage-02; flipped test missing): do-arm test exposes the no-int binding shortcut (truck gone: recall 1.00 -> 0.00); frozen R invariant (0.85 both arms) but recall 0.82 < GBM+ban 1.00: the entity ban removes veh.any:z<43 and the lead-bound true rule was never in the pool -> re-search after the ban proposed.
 - 2026-12-11: V1g full grid (R_s = P_s 1 / 0.8 / 0.6) conf_bench default runs: rules beat GBM everywhere (flip FA 0.02-0.07 vs 0.19-0.88); GBM fooled only at 1.0; at 1.0 R binds the distance literal to the truck (`veh.lead:Brake & veh.largest:out_lane`), invisible to the flipped test.
 - 2026-12-11: V2 small run `sumo_conftl_t` passes all six scene criteria (oncoming Brake 1.4 s before the ego's brake, 0 / 131 cue onsets without a brake in train); full grid rho 1 / 0.9 next.
 - 2026-12-11: V2 generator written (`--confound_kind tlveh`): one oncoming car, no amber, P_s / R_s dial (`--confound_ps`), noise on the cause `prim_rules --pr_tl_noise`, do-pairs on both sides (`run.py --do_target distractor|cause`); configs `sumo_conftl_{100,90,80,60}[_flip]`, `audit_conftl.json`, `trace_conftl.json`. Route-file check passes; small run `sumo_conftl_t` pending.
