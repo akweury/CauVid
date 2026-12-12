@@ -498,6 +498,14 @@ def _cache_put(path, obj):
             pass
 
 
+def _group_stems(idx, names, atom_parts):
+    """(stem, [atom indices]) for the given atoms (the name without its cut and window)."""
+    g = {}
+    for j in idx:
+        g.setdefault(atom_parts(names[j].lstrip("!"))[0], []).append(int(j))
+    return list(g.items())
+
+
 def _cache_get(path):
     """A cache file's content, or None if it is missing or unreadable (half written by an older run: recompute)."""
     import pickle
@@ -2422,6 +2430,11 @@ def main():
                              "of this many pairs of --pr_int with its boxes deleted (perception only, no causal claim, "
                              "no re-simulation); 0: all pairs of the int split, -1: only the --pr_int_k pairs (the "
                              "pre-12-12 behaviour). The causal contrast always uses the --pr_int_k pairs")
+    parser.add_argument("--pr_int_desc_frac", type=float, default=0.5,
+                        help="(2026-12-13) entity mode: an atom describes the distractor when, over the describe "
+                             "videos, at least this share of the frames where it holds (with or without the "
+                             "distractor) change when its boxes are deleted. 0: any change in any video (the 12-12 "
+                             "behaviour; it bans every selector that ever picks the distractor, e.g. veh.lead)")
     parser.add_argument("--pr_baseline_model", type=str, default="hgb", choices=["hgb", "former"],
                         help="(2026-12-11) the model in the GBM's place (all its tables): hgb = gradient boosting; "
                              "former = a Transformer over the atoms' time windows (baselines/prim_former.py), the "
@@ -3644,6 +3657,8 @@ def main():
         per_r, per_h, on_v, per_a = {}, {}, {}, {}   # per video: counts per rule / hypothesis, its onsets, atom frames
         desc = np.zeros(len(names), np.int64)        # entity mode: per atom, the ped1 arms where deleting the
         n_desc = 0                                   # distractor's boxes changes it (frame-aligned)
+        desc_chg = np.zeros(len(names), np.int64)    # (2026-12-13) frames where it changes /
+        desc_on = np.zeros(len(names), np.int64)     # frames where it holds in either version
         xs_i = {}
         n_on_i = 0
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
@@ -3671,7 +3686,10 @@ def main():
                         continue
                     X1 = np.concatenate([X1, ~X1[:, neg_src]], axis=1)[:, :len(names)]
                     X0 = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)[:, :len(names)]
-                    desc += (X1 != X0).any(0)
+                    chg_ = X1 != X0
+                    desc += chg_.any(0)
+                    desc_chg += chg_.sum(0)
+                    desc_on += (X1 | X0).sum(0)
                     n_desc += 1
             if args.pr_gbm_int in ("data", "balance"):  # (2026-12-11) the do-pair arms as GBM training rows (the
                 gx_, gy_ = [], []                       # same row sampling and target window as the train videos)
@@ -3709,7 +3727,17 @@ def main():
             base_of = lambda n_: n_.lstrip("!")      # when its boxes are deleted, frame-aligned); whether it is a cause
             agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")  # is
                                    for n_ in names])                                 # counted on the pairs with a brake
-            described = desc > 0
+            desc_share = desc_chg / np.maximum(desc_on, 1)
+            described = (desc > 0) & (desc_share >= args.pr_int_desc_frac)
+            sel_share = {}                  # (2026-12-13) per selector: atoms that change at all, banned, share
+            for j in np.nonzero((desc > 0) & agent_atom)[0]:
+                b_ = base_of(names[j])
+                if names[j].startswith("!"):
+                    continue
+                sel_share.setdefault(b_.split(":", 1)[0], []).append(float(desc_share[j]))
+            sel_share = {k: {"changed": len(v), "described": int(sum(x >= args.pr_int_desc_frac for x in v)),
+                             "median_share": float(np.median(v)), "max_share": float(np.max(v))}
+                         for k, v in sorted(sel_share.items())}
             n_inf = n_chg = 0
             for p_ in pairs_i:
                 v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
@@ -3738,7 +3766,11 @@ def main():
                        "flagged_not_agent": sorted({atom_parts(base_of(names[j]))[0]
                                                     for j in np.nonzero(described & ~agent_atom)[0]}),
                        "top": [], "rules_with_banned": int(uses_ban.sum()), "drop_videos": n_desc,
-                       "desc_pairs": len(desc_pairs)}
+                       "desc_pairs": len(desc_pairs), "desc_frac": args.pr_int_desc_frac, "by_selector": sel_share,
+                       "stem_share": dict(sorted(
+                           ((st_, max(float(desc_share[j]) for j in js_)) for st_, js_ in _group_stems(
+                               [j for j in np.nonzero((desc > 0) & agent_atom)[0] if not names[j].startswith("!")],
+                               names, atom_parts)), key=lambda kv: -kv[1])[:300])}
         if args.pr_int_mode == "family":    # (2026-12-09) the atoms themselves: those that hold on more frames with
             from scipy.stats import binomtest              # the distractor than without it (or fewer), consistently
             ua = np.zeros(len(names), np.int64)            # over the pairs, describe the distractor; with their family
@@ -5838,6 +5870,14 @@ def main():
                    "Families: " + ", ".join(f"`{x}`" for x in fr_["stems"][:40]) + (" ..." if len(fr_["stems"]) > 40 else ""),
                    "", "Changed but not agent atoms (measurements the distractor disturbs; not banned): "
                    + (", ".join(f"`{x}`" for x in fr_.get("flagged_not_agent", [])) or "none"), ""]
+            if fr_.get("by_selector"):      # (2026-12-13) --pr_int_desc_frac
+                md += [f"Describe test per selector ({fr_['drop_videos']} videos of {fr_['desc_pairs']} pairs; an atom "
+                       f"describes the distractor when >= {fr_['desc_frac']:g} of the frames where it holds change):", "",
+                       "| selector | atoms that change at all | describe it | median share | max share |",
+                       "|---|---|---|---|---|"] + [
+                    f"| `{k}` | {v['changed']} | {v['described']} | {v['median_share']:.2f} | {v['max_share']:.2f} |"
+                    for k, v in fr_["by_selector"].items()] + ["", "Stems by share (first 40): " + ", ".join(
+                        f"`{k}` {v:.2f}" for k, v in list(fr_["stem_share"].items())[:40]), ""]
             fr_ = None
         if fr_:
             md += [f"Atom families (--pr_int_mode family): {fr_['flagged_atoms']} atoms hold on more (or fewer) frames "

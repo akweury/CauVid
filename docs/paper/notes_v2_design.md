@@ -173,3 +173,20 @@ oncoming car (it then brakes earlier, but farther away).
   - Result: R is no longer invariant on the do arms. FA on the C=False sources: ped1 1.35 vs ped0 0.45.
 - Proposed fix: decide which atoms describe the entity from many box-deletion videos (perception only, no re-simulation), and keep k = 2 pairs for the causal contrast.
 - 2026-12-12, implemented: `--pr_int_desc_n` (default 0 = all pairs of the int split; -1 = only the k pairs, the old behaviour). The "which atoms describe the distractor" test now runs on the ped1 arms of all do pairs with its boxes deleted (perception only, compared in chunks of 16). The causal contrast still uses k = 2 pairs. md / JSON: `drop_videos`, `desc_pairs`. Rerun of frozen / gban / fban for tl100 and g100 pending.
+
+### Describe test over all 200 deletion videos (2026-12-13; `*/sync/20261212-23*_conf_noise_*`), budget 0.25
+
+| env | eps | frozen (k-pair describe) | frozen (200 videos) | GBM+ban (200) | former+ban (200) |
+|---|---|---|---|---|---|
+| tl100 ind | 0.1 | 0.789 / 0.934 / 0.38 | **0.913 / 0.926 / 0.14** | 1.000 / 0.912 / 0.00 | 0.674 / 0.956 / 0.71 |
+| g100 ind | 0 | 0.993 / 0.993 / 0.01 | **0.915 / 0.979 / 0.12** | 0.683 / 0.993 / 0.63 | 0.644 / 1.000 / 0.75 |
+| g100 ind | 0.1 | 0.992 / 0.901 / 0.01 | 0.878 / 0.858 / 0.16 | 0.636 / 0.929 / 0.72 | 0.692 / 0.901 / 0.54 |
+
+**tl100:** the veh.lead patch rule is gone, and frozen is invariant on the do arms (ped1 = ped0 = 0.85 / 0.86 / 0.24). GBM+ban is now better (P 1.0).
+
+**g100 regressed.** Over 200 videos, deleting the truck changes every selector at least once. The ban covered 138 stems / 4294 atoms (any / largest / centre / lead), including `veh.lead:Brake` and `veh.lead:z<`, so the true rule became impossible. "Changed in >= 1 video" depends on the number of videos: 2 videos under-ban, 200 over-ban.
+
+**Fix (implemented 2026-12-13): `--pr_int_desc_frac` (default 0.5).**
+- An atom describes the distractor when at least this share of its holding frames (with or without the distractor) change on deletion. The share is independent of the number of videos.
+- md: a per-selector table (atoms changed / described / median and max share) and stems ranked by share.
+- Rerun of g100 + tl100 frozen / gban / fban pending.
