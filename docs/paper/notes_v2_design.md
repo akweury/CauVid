@@ -154,3 +154,21 @@ oncoming car (it then brakes earlier, but farther away).
   - The light rule in the pool is `tl.largest:Red@[20-40)` with val P 0.80. `tl.largest:Red & bk:a_req_stop>=2.2` is not kept; it is probably pruned as a near copy of `bk:a_req_stop>=2.2 & veh.largest:Brake` (no trace in conf_bench, unconfirmed).
   - The GBM (rows) picks Red, which covers the whole detection window; the car brake covers only its last ~1.4 s.
 - So V2 at rho 1 tests the rule method, not the GBM. Next: the int chain on conftl_100, i.e. do(vehd) + ban + the 12-12 re-search, with audit / trace. The question is whether the light rule comes back.
+
+### tl100 int chain with the re-search (2026-12-12; `sumo_conftl_100/sync/20261212-13*_conf_noise_*`), budget 0.25
+
+| eps | test | frozen R + T | noint | GBM | GBM+ban | former+ban |
+|---|---|---|---|---|---|---|
+| 0 | ind | 1.000 / 1.000 / 0.00 | 0.487 / 0.566 / 0.91 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 0.895 / 1.000 / 0.18 |
+| 0 | flip | 1.000 / 1.000 / 0.00 | 0.000 / 0.000 / 1.65 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 0.872 / 1.000 / 0.22 |
+| 0.1 | ind | 0.789 / 0.934 / 0.38 | 0.487 / 0.566 / 0.91 | 0.611 / 0.934 / 0.91 | 0.723 / 0.919 / 0.54 | 0.638 / 0.934 / 0.81 |
+| 0.1 | flip | 0.705 / 0.898 / 0.57 | 0.000 / 0.000 / 1.65 | 0.453 / 0.892 / 1.65 | 0.628 / 0.904 / 0.81 | 0.507 / 0.911 / 1.36 |
+
+- At eps 0, the re-search recovers the light: R = `tl.largest:tau<6@[5-10) & bk:must_yield & bk:a_req_stop>=2.2`, perfect and invariant on the do arms.
+- At eps 0.1 (red missed in 10 % of videos), the first rule alone still has recall 0.91, P 1.00, FA 0.00. hp_select adds two noise-patch rules:
+  - `veh.lead:Brake@[0-5) & tl.largest:Green & bk:a_req_stop>=1.3` (7 val onsets);
+  - `tl.largest:tau<6@[5-10) & bk:t_junction<1.3 & !veh.any:Jun` (val P 0.90).
+  - They describe the oncoming car through selectors and states the ban missed.
+- The ban came from only k = 2 pairs. Its 65 stems are veh.any:* and veh.largest:*; veh.lead:* and veh.any:Jun are not covered, because in those 2 pairs the car was never "lead" and never in the junction.
+  - Result: R is no longer invariant on the do arms. FA on the C=False sources: ped1 1.35 vs ped0 0.45.
+- Proposed fix: decide which atoms describe the entity from many box-deletion videos (perception only, no re-simulation), and keep k = 2 pairs for the causal contrast.

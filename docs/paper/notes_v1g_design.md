@@ -221,3 +221,18 @@ The audit stays the first-pass diagnosis. `--pr_int_research False` restores the
 Expected: the lead-bound true rule enters the pool; frozen R recall about 1.0 and invariant on both do arms.
 
 Next: on-demand specialisation of the flagged literals (any -> descriptors, at most 2), measuring the growth of the search space.
+
+### Rerun with the re-search (2026-12-12, /storage-02; `sumo_confg_100/sync/20261212-13*_conf_noise_*`), budget 0.25, P / R / FA
+
+| eps | test | frozen R | noint R | GBM | GBM+ban | former+ban |
+|---|---|---|---|---|---|---|
+| 0 | ind | 0.993 / 0.993 / 0.01 | 0.972 / 1.000 / 0.04 | 0.712 / 0.879 / 0.50 | 0.960 / 1.000 / 0.06 | 0.993 / 0.986 / 0.01 |
+| 0 | flip | 0.972 / 0.988 / 0.04 | 0.951 / 1.000 / 0.07 | 0.538 / 0.699 / 0.88 | 0.941 / 0.994 / 0.09 | 0.988 / 0.988 / 0.02 |
+| 0.1 | ind | 0.992 / 0.901 / 0.01 | 0.697 / 0.965 / 0.56 | 0.680 / 0.915 / 0.63 | 0.824 / 0.929 / 0.29 | 0.903 / 0.929 / 0.13 |
+| 0.1 | flip | 0.975 / 0.913 / 0.03 | 0.559 / 0.925 / 1.01 | 0.572 / 0.867 / 1.01 | 0.766 / 0.919 / 0.42 | 0.860 / 0.925 / 0.21 |
+
+- The re-search works. It ran without the 2125 banned atoms: 3003 candidates, 168 kept (12 before), 59 s.
+  - `veh.lead:Brake & veh.lead:z<43` is the first kept rule.
+  - The selected R is `veh.centre:hw<5.9 & veh.centre:closing>0.21 & veh.lead:Brake@[0-5)`, a lead-bound equivalent (val P 0.95).
+- Do arms: frozen R is invariant (ped1 = ped0 = 0.96 / 0.99 / 0.06). noint still has ped0 recall 0.
+- At eps 0.1, frozen beats every baseline at the same budget; former+ban is the closest.

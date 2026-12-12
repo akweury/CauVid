@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-12: re-search after the ban works. V1g g100: frozen 0.993 / 0.993 / 0.01 (flip 0.972), invariant on the do arms; eps 0.1 beats every baseline. V2 tl100: frozen 1.0 at eps 0 (light rule recovered); at eps 0.1 noise-patch rules use unbanned selectors of the oncoming car (ban from only 2 pairs) -> describe-test over more deletion videos proposed.
 - 2026-12-12: V2 conf_bench rho 1 / 0.9: at 0.9 rules = GBM = 1.0 (true rule Red & a_req_stop); at 1.0 the rules are fooled (oncoming-car brake, flip 0.00) and the GBM is not (1.00) -> int chain on conftl_100 next.
 - 2026-12-12: prim_rules --pr_int_research (re-search after the entity ban, default True); V1g g100 frozen rerun on /storage-02 pending.
 - 2026-12-12: V1g R_s 1 frozen / noint / GBM+ban / former+ban (on /storage-02; flipped test missing): do-arm test exposes the no-int binding shortcut (truck gone: recall 1.00 -> 0.00); frozen R invariant (0.85 both arms) but recall 0.82 < GBM+ban 1.00: the entity ban removes veh.any:z<43 and the lead-bound true rule was never in the pool -> re-search after the ban proposed.
