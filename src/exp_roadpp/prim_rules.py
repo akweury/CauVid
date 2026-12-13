@@ -603,6 +603,15 @@ def _group_stems(idx, names, atom_parts):
     return list(g.items())
 
 
+def _atomic_write(path, text):
+    """(2026-12-13) Write via a temporary file + os.replace: parallel runs (frozen / noint / gban / fban) share the
+    deletion folders (int_drop_*, cs_drop_*); a reader saw a half-written file (JSONDecodeError)."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 def _cache_get(path):
     """A cache file's content, or None if it is missing or unreadable (half written by an older run: recompute)."""
     import pickle
@@ -2465,7 +2474,7 @@ def load_split(output_dir, dataset, val_share=0.15):
         for s_, x in files.items():
             with open(x) as fh:
                 out[s_] = sorted(json.load(fh).keys())
-        own.write_text(json.dumps({"splits": out, "source": "atoms", "note": "the videos of the step_dataset atom files"}))
+        _atomic_write(own, json.dumps({"splits": out, "source": "atoms", "note": "the videos of the step_dataset atom files"}))
         print(f"[Prim] split from the step_dataset atom files -> {own}: "
               + ", ".join(f"{k} {len(v)}" for k, v in out.items()), flush=True)
         return out
@@ -2484,7 +2493,7 @@ def load_split(output_dir, dataset, val_share=0.15):
         elif "train" in ids:
             out["val" if zlib.crc32(vid.encode()) % 1000 < val_share * 1000 else "train"].append(vid)
     own.parent.mkdir(parents=True, exist_ok=True)
-    own.write_text(json.dumps({"splits": out, "source": "gt", "note": "own split: official val -> test, train hashed"}))
+    _atomic_write(own, json.dumps({"splits": out, "source": "gt", "note": "own split: official val -> test, train hashed"}))
     print(f"[Prim] split.json missing: own split from the gt split_ids -> {own}: "
           + ", ".join(f"{k} {len(v)}" for k, v in out.items()), flush=True)
     return out
@@ -3678,9 +3687,9 @@ def main():
                             fr_["annos"] = {b_: a_ for b_, a_ in (fr_.get("annos") or {}).items()
                                             if not str(a_.get("tube_uid", "")).endswith(f"-{args.pr_cs_cause_agent}")}
                         o_ = dr_c / "gt" / Path(f_).name
-                        o_.write_text(json.dumps(d_))
+                        _atomic_write(o_, json.dumps(d_))
                         cpaths.append(str(o_))
-                    (dr_c / "gt" / "label.json").write_text((Path(paths["val"][0]).parent / "label.json").read_text())
+                    _atomic_write(dr_c / "gt" / "label.json", (Path(paths["val"][0]).parent / "label.json").read_text())
                     if truth is not None and truth.get("world_dir"):
                         tenv_c = json.loads(os.environ.get("PR_TRUTH_ENVS") or "{}")
                         tenv_c.setdefault(str(dataset), {k: truth[k] for k in ("world_dir", "dataset", "cache_dir")})

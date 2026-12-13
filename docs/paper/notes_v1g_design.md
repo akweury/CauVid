@@ -260,3 +260,24 @@ The user: no designed concepts like "the largest / the nearest / the centre one"
     - oncoming `veh.v:{Brake@[0-20) & IncomLane}`.
 - **Not representable yet:** left / right arm of a junction (topology). It is for predicate invention, not a hand atom.
 - **Toy check:** a braking off-centre truck and a centred lead that does not brake. The bound `Brake & off<0.05` is false; the any version would be true.
+
+### p7 first run (2026-12-13 18:1x, /storage-02; `*/sync/20261213-18*_conf_noise_*`), budget 0.25
+
+- **Language size.** Without selectors there are 4826 atoms (13243 before). Binding adds 2928 bound atoms, giving 7754:
+  - 27 bound pairs; the rest are pairs extended by one descriptor;
+  - 1788 hold on some train row;
+  - pass 1: 1909 candidates in 7 s; pass 2: 5238 candidates in 31 s, 4533 of them with a bound atom.
+- **g100 (V1g).**
+  - frozen = noint: R = `veh.v:{Brake & closing>0.21 & z<43}` (val P 1.00).
+    - ind 0.720 / 0.986 / 0.51, flip 0.613 / 0.988 / 0.87.
+    - Do arms: ped1 FA 0.81 vs ped0 0.00, i.e. it fires on the truck when the truck brakes close by.
+  - The true rule `veh.v:{Brake@[0-20) & in_lane & z<43}` (hypothesis H1) is now expressible and on test is 0.99 / 0.99 / 0.02. But the search never kept an in_lane version: with rho 1, in train / val it covers the same onsets as the no-lane version, so near-copy pruning keeps one of them.
+  - The intervention ran: do(veh) requested, 110 of 205 kept rules dropped, 1583 atoms banned (all `{... & out_lane}` atoms: share 1.0).
+    - `{Brake & z<43}` / `{Brake & closing & z<43}` describe mostly the lead and only sometimes the truck, so their share is < 0.5 and they are not banned.
+    - The k = 2 pair contrast does not catch them either.
+  - Conclusion: an atom-level ban cannot handle an atom that sometimes means the distractor. This needs the rule-level deletion check, run before the near-copy pruning.
+- **tl100 (V2).**
+  - noint eps 0 now finds the light by itself (`tl.v:{Red & tau<6 & tau<6@[0-20)}`, 1.0 everywhere).
+  - noint eps 0.1 is fooled (`veh.v:{Brake & h<0.08 & z>=47}`, flip 0.00).
+  - frozen eps 0.1: 0.913 / 0.926 / 0.14, invariant on the do arms. GBM+ban is still better: 1.000 / 0.912 / 0.00.
+- **Bug.** tl100 frozen eps 0 ind and gban eps 0.1 flip crashed with a JSONDecodeError again. Cause: the audit's cause-deletion files `cs_drop_*` (360 val videos) and the own split.json were written non-atomically into folders shared by the parallel runs. Fixed with `_atomic_write`.
