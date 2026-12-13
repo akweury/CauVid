@@ -190,3 +190,17 @@ oncoming car (it then brakes earlier, but farther away).
 - An atom describes the distractor when at least this share of its holding frames (with or without the distractor) change on deletion. The share is independent of the number of videos.
 - md: a per-selector table (atoms changed / described / median and max share) and stems ranked by share.
 - Rerun of g100 + tl100 frozen / gban / fban pending.
+
+### Share criterion --pr_int_desc_frac 0.5 (2026-12-13; `*/sync/20261213-11*_conf_noise_*`)
+
+- g100 frozen eps 0 (ind) crashed with a JSONDecodeError. Cause: the parallel runs (frozen / gban / fban) write the same `int_drop_*` files, and with 200 files one run read a half-written one. Fixed: atomic writes (tmp + os.replace).
+- g100 frozen, budget 0.25:
+  - eps 0 flip 0.535 / 0.803 / 0.97, **fooled**: R = `veh.largest:Brake & bk:dist_junction<100`. `veh.largest:Brake` has share 0.45 < 0.5, so it is not banned.
+  - eps 0.1 ind 0.984 / 0.894 / 0.02, flip 0.935 / 0.919 / 0.09, good: here the share is 0.52, so it is banned.
+  - The decision sits on the threshold edge, so it is fragile.
+- Why the share fails for selectors:
+  - After the truck is deleted, `largest` re-resolves to the lead car, which also brakes. The atom then stays true and does not count as changed, so `largest:Brake` gets a low share although it means the truck.
+  - Conversely, `veh.lead:z<` has share 0.97 (the max over its cuts; a small cut changes) and its whole stem is banned.
+  - The atom-level ban is the wrong unit for selector atoms.
+- tl100 is unchanged, and the share of 1.0 everywhere is correct: the scene has only the one oncoming car. frozen eps 0.1: 0.913 / 0.926 / 0.14 (flip 0.876); GBM+ban 1.000 / 0.912 / 0.00.
+- Proposal: a rule-level deletion check instead of an atom ban. Each candidate that passes the keep test is evaluated on the 200 ped1 arms with and without the distractor's boxes. A rule whose alarms change is rejected before the near-copy pruning, so an invariant near copy (the lead-bound true rule) survives.

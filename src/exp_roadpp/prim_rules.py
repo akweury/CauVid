@@ -3637,10 +3637,14 @@ def main():
                     if f"-{args.pr_int_agent}-" in k_ or k_.endswith(f"-{args.pr_int_agent}"):
                         d_["data"]["agent_tubes"].pop(k_)
                 o_ = dr_ / "gt" / f"{p_}__ped1_gt.json"
-                o_.write_text(json.dumps(d_))
+                tmp_ = o_.with_name(f"{o_.name}.{os.getpid()}.tmp")   # (2026-12-13) atomic: parallel runs (frozen /
+                tmp_.write_text(json.dumps(d_))                        # gban / fban) share this folder; a reader saw
+                os.replace(tmp_, o_)                                   # a half-written file (JSONDecodeError)
                 drop_paths.append((str(f_), str(o_)))
             shutil_lab = ds_i / "gt" / "label.json"
-            (dr_ / "gt" / "label.json").write_text(shutil_lab.read_text())
+            tmp_ = dr_ / "gt" / f"label.json.{os.getpid()}.tmp"
+            tmp_.write_text(shutil_lab.read_text())
+            os.replace(tmp_, dr_ / "gt" / "label.json")
             if truth is not None and truth.get("world_dir"):
                 tenv_[str(dr_)] = tenv_[str(ds_i)]          # the same world (the boxes only differ)
         if truth is not None and truth.get("world_dir"):
