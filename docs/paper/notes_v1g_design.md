@@ -281,3 +281,12 @@ The user: no designed concepts like "the largest / the nearest / the centre one"
   - noint eps 0.1 is fooled (`veh.v:{Brake & h<0.08 & z>=47}`, flip 0.00).
   - frozen eps 0.1: 0.913 / 0.926 / 0.14, invariant on the do arms. GBM+ban is still better: 1.000 / 0.912 / 0.00.
 - **Bug.** tl100 frozen eps 0 ind and gban eps 0.1 flip crashed with a JSONDecodeError again. Cause: the audit's cause-deletion files `cs_drop_*` (360 val videos) and the own split.json were written non-atomically into folders shared by the parallel runs. Fixed with `_atomic_write`.
+
+### Rule-level deletion check (2026-12-13, implemented; server run pending)
+
+`--pr_int_rule_check True` (default), `--pr_int_rule_frac 0.2`.
+- **Data.** The describe videos (all 200 ped1 arms of the do pairs, with and without the distractor's boxes) also store every atom's frames, bit-packed (about 40 MB per side).
+- **When it runs.** In the re-search after the intervention, only when the intervention says "no cause" (entity mode). Each candidate that passes the keep test gets the share of its frames (with or without the distractor) that change. Rules with share >= 0.2 are rejected **before** the near-copy pruning, so a near copy that does not use the distractor survives, e.g. `veh.v:{Brake & in_lane & z<43}` vs `veh.v:{Brake & z<43}`.
+- **Report** (md and `int_rep.research.rule_check`): checked / rejected, a histogram of the shares, the share of each hypothesis (H1 vs H1n: is the threshold between them?), the rejected rules, and the passing rules with the highest share.
+- **Toy check:** an unchanged rule has share 0; a rule half of whose frames come from the distractor has share 0.5.
+- **Possible small share of the true rule:** the horizon is fitted from all car boxes, so deleting the truck can shift the lead's estimated depth slightly. Hence a threshold of 0.2, not 0.

@@ -2536,6 +2536,14 @@ def main():
                              "of this many pairs of --pr_int with its boxes deleted (perception only, no causal claim, "
                              "no re-simulation); 0: all pairs of the int split, -1: only the --pr_int_k pairs (the "
                              "pre-12-12 behaviour). The causal contrast always uses the --pr_int_k pairs")
+    parser.add_argument("--pr_int_rule_check", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-13) entity mode, the distractor no cause: in the re-search, a candidate rule is "
+                             "rejected before the near-copy pruning when its frames on the describe videos change "
+                             "with the distractor's boxes deleted (--pr_int_rule_frac); a near copy that does not use "
+                             "the distractor survives (veh.v:{Brake & in_lane & z<43} vs veh.v:{Brake & z<43})")
+    parser.add_argument("--pr_int_rule_frac", type=float, default=0.2,
+                        help="rule check: rejected when >= this share of the frames where it holds (with or without "
+                             "the distractor) change")
     parser.add_argument("--pr_int_desc_frac", type=float, default=0.5,
                         help="(2026-12-13) entity mode: an atom describes the distractor when, over the describe "
                              "videos, at least this share of the frames where it holds (with or without the "
@@ -3215,7 +3223,7 @@ def main():
                  "tnc", "tcov_train", "von", "vlb", "P0", "vpv", "sig_ok", "ok", "env_rep", "vev", "vprec_k", "idx",
                  "vp", "vn", "rank_lb", "rix_", "why_", "kept", "tr_rows", "pos_idx", "learned", "text")
 
-    def _pool(rules, trace_t):
+    def _pool(rules, trace_t, del_fn=None, del_out=None):
         tr_rows = None
         exc_rep = None
         if args.pr_exceptions == "True":
@@ -3301,6 +3309,25 @@ def main():
             vprec_k[pre] = eprec
             print(f"[Prim] val events of {len(pre)} candidates: {int(ok.sum())} pass; {time.time() - t_ev:.0f} s",
                   flush=True)
+        if del_fn is not None:              # (2026-12-13) the rule-level deletion check, before the pruning
+            cand_ = np.nonzero(ok)[0]
+            sh_ = np.array([del_fn(rules[i]) for i in cand_]) if len(cand_) else np.zeros(0)
+            rej_ = sh_ >= args.pr_int_rule_frac
+            ok = ok.copy()
+            ok[cand_[rej_]] = False
+            if del_out is not None:
+                o_ = np.argsort(-sh_, kind="stable")
+                del_out.update(checked=int(len(cand_)), rejected=int(rej_.sum()), frac=args.pr_int_rule_frac,
+                               hist=np.histogram(sh_, bins=[0, 0.01, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0001])[0].tolist(),
+                               rejected_rules=[{"rule": " & ".join(names[a] for a in sorted(rules[cand_[j]],
+                                                                                         key=lambda a: names[a])),
+                                                "share": round(float(sh_[j]), 3)} for j in o_[:int(rej_.sum())][:25]],
+                               passed_max=[{"rule": " & ".join(names[a] for a in sorted(rules[cand_[j]],
+                                                                                     key=lambda a: names[a])),
+                                            "share": round(float(sh_[j]), 3)} for j in o_[int(rej_.sum()):][:10]])
+            print(f"[Prim] rule deletion check (--pr_int_rule_check): {int(rej_.sum())} of {len(cand_)} passing "
+                  f"candidates change with the distractor deleted (share >= {args.pr_int_rule_frac:g}); rejected "
+                  f"before the pruning", flush=True)
         idx = np.nonzero(ok)[0]
         vp, vn = vb.masks(R[idx]) if len(idx) else (np.zeros((0, vb.P.shape[1]), bool), np.zeros((0, vb.Nb.shape[1]), np.uint8))
         rank_lb = vlb if vev is not None else wilson(vpc, vpc + w * vnc)
@@ -3859,6 +3886,7 @@ def main():
         n_desc = 0                                   # distractor's boxes changes it (frame-aligned)
         desc_chg = np.zeros(len(names), np.int64)    # (2026-12-13) frames where it changes /
         desc_on = np.zeros(len(names), np.int64)     # frames where it holds in either version
+        dpk1, dpk0 = [], []                          # (--pr_int_rule_check) every atom's frames, bit-packed
         xs_i = {}
         n_on_i = 0
         with ProcessPoolExecutor(args.pr_workers, initializer=_init,
@@ -3888,6 +3916,9 @@ def main():
                     X0 = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)[:, :len(names)]
                     chg_ = X1 != X0
                     desc += chg_.any(0)
+                    if args.pr_int_rule_check == "True":
+                        dpk1.append(np.packbits(X1.T, axis=1))
+                        dpk0.append(np.packbits(X0.T, axis=1))
                     desc_chg += chg_.sum(0)
                     desc_on += (X1 | X0).sum(0)
                     n_desc += 1
@@ -4045,14 +4076,32 @@ def main():
         # version, which uses a banned atom - g100 on 02: R fell back to bk:dist_junction). Search again with the
         # banned atoms forbidden and rebuild the pool with the same chain; the paired contrast is checked again on
         # the new kept rules (the same pairs, no new intervention).
-        if args.pr_int_research == "True" and fam_rep is not None and int_ban.any():
+        del_fn_, del_rep_ = None, {}
+        if (args.pr_int_rule_check == "True" and fam_rep is not None and fam_rep.get("no_cause")
+                and args.pr_int_mode == "entity" and dpk1):
+            D1_, D0_ = np.concatenate(dpk1, axis=1), np.concatenate(dpk0, axis=1)
+
+            def del_fn_(r_, D1_=D1_, D0_=D0_):
+                """Share of the rule's frames (with or without the distractor) that change when it is deleted."""
+                r_ = list(r_)
+                f1 = np.bitwise_and.reduce(D1_[r_], axis=0)
+                f0 = np.bitwise_and.reduce(D0_[r_], axis=0)
+                on_ = int(LUT[f1 | f0].sum())
+                return int(LUT[f1 ^ f0].sum()) / on_ if on_ else 0.0
+            hyp_sh_ = []                    # the hypotheses' shares (diagnosis: is the threshold between them?)
+            for (n_, t_, terms_) in hyps_i:
+                if len(terms_) == 1 and all(a in pos_of for a in terms_[0]):
+                    hyp_sh_.append({"name": n_, "share": round(del_fn_([pos_of[a] for a in terms_[0]]), 3)})
+            del_rep_["hyp"] = hyp_sh_
+            del_rep_["videos"] = len(dpk1)
+        if args.pr_int_research == "True" and fam_rep is not None and (int_ban.any() or del_fn_ is not None):
             t_rs = time.time()
             kept_txt1 = [text(rules[i]) for i in kept]
             forbid_ = np.union1d(np.nonzero(int_ban[:bits["train"].K])[0], np.asarray(diag_ix, np.int64))
             tr1_ = tr_rows
             trace2_ = {tg: {} for tg in trace_t} if trace_t else None
             rules2_ = _search_cached(forbid_, trace2_)
-            pool_ = _pool(rules2_, trace2_)
+            pool_ = _pool(rules2_, trace2_, del_fn=del_fn_, del_out=del_rep_)
             (rules, exc_rep, n_cn, t_se, L, K, R, Rcand, vb, vpc, vnc, vcov, vprec, tpc, tnc, tcov_train, von, vlb, P0,
              vpv, sig_ok, ok, env_rep, vev, vprec_k, idx, vp, vn, rank_lb, rix_, why_, kept, tr_rows, pos_idx, learned,
              text) = (pool_[k_] for k_ in POOL_KEYS)
@@ -4075,6 +4124,7 @@ def main():
                 "dropped_rules": [{"rule": text(rules[i_]), "more_with": int(u_), "more_without": int(d_),
                                    "banned": bool(b_)}
                                   for i_, u_, d_, c_, b_ in zip(kept_pre_, up2_, dn2_, bad2_, ban2_) if c_ or b_],
+                "rule_check": del_rep_ or None,
                 "trace_first": ([{"name": r_["name"], "kept": r_.get("kept", False)} for r_ in tr1_] if tr1_ else None),
                 "trace": ([{"name": r_["name"], "kept": r_.get("kept", False)} for r_ in tr_rows] if tr_rows else None)}
             rr_ = int_rep["research"]
@@ -6121,6 +6171,17 @@ def main():
                 md += ["| traced rule | kept, first search | kept, re-search |", "|---|---|---|"] + [
                     f"| {r_['name']} | {'yes' if f1_.get(r_['name']) else 'no'} | {'yes' if r_['kept'] else 'no'} |"
                     for r_ in rr_["trace"]] + [""]
+            rc_ = rr_.get("rule_check")
+            if rc_ and rc_.get("checked") is not None:     # (2026-12-13) --pr_int_rule_check
+                md += [f"Rule deletion check (--pr_int_rule_check, {rc_.get('videos')} describe videos): "
+                       f"{rc_['rejected']} of {rc_['checked']} passing candidates rejected (share of their frames that "
+                       f"change with the distractor deleted >= {rc_['frac']:g}). Share histogram "
+                       f"(0, .01, .05, .1, .2, .3, .5, .7, 1): {rc_['hist']}.", "",
+                       "Hypotheses: " + ("; ".join(f"{h['name']} {h['share']:.2f}" for h in rc_.get("hyp", [])) or "-"),
+                       "", "Rejected (highest share first): " + "; ".join(
+                           f"`{d['rule']}` {d['share']:.2f}" for d in rc_["rejected_rules"][:12]), "",
+                       "Passed, highest share: " + "; ".join(
+                           f"`{d['rule']}` {d['share']:.2f}" for d in rc_["passed_max"][:6]), ""]
             md += ["Kept after the re-search (up to 20): " + "; ".join(f"`{t_}`" for t_ in rr_["kept_rules"][:20]),
                    ""]
             if rr_["dropped_rules"]:
