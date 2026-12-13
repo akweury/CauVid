@@ -1,51 +1,57 @@
 {
  "true": [
   {
-   "name": "H1 lead brakes & close (z<43) & moving",
+   "name": "H1 lead brakes & close: one vehicle in my lane braking, < 43 m",
    "rule": [
-    "veh.lead:Brake@[0-20)",
-    "veh.lead:z<43",
+    "veh.v:{Brake@[0-20) & in_lane & z<43}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "H1 centre brakes & close (z<43) & moving",
+   "name": "H1n one vehicle braking and < 43 m (no lane)",
    "rule": [
-    "veh.centre:Brake@[0-20)",
-    "veh.centre:z<43",
+    "veh.v:{Brake@[0-20) & z<43}",
     "ego:AV-Mov"
    ]
   }
  ],
  "shortcut": [
   {
-   "name": "S truck (largest) brakes & moving",
+   "name": "S truck brakes (a braking vehicle out of my lane)",
    "rule": [
-    "veh.largest:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "S truck brakes & lead close",
    "rule": [
-    "veh.largest:Brake@[0-20)",
-    "veh.lead:z<43",
+    "veh.v:{Brake@[0-20) & out_lane}",
+    "veh.v:{in_lane & z<43}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "S truck brakes & lead brakes",
    "rule": [
-    "veh.largest:Brake@[0-20)",
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "S lead brakes & truck out of lane (distance via the truck)",
+   "name": "S lead brakes & a vehicle out of lane (distance via the truck)",
    "rule": [
-    "veh.lead:Brake@[0-20)",
-    "veh.largest:out_lane",
+    "veh.v:{Brake@[0-20) & in_lane}",
+    "veh.any:out_lane",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "S unbound: some vehicle brakes & some vehicle < 43 m (two vehicles)",
+   "rule": [
+    "veh.any:Brake@[0-20)",
+    "veh.any:z<43",
     "ego:AV-Mov"
    ]
   }
@@ -54,14 +60,14 @@
   {
    "name": "P parent: lead brakes (no distance)",
    "rule": [
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P parent: lead close (z<43, no brake)",
+   "name": "P parent: lead close (no brake)",
    "rule": [
-    "veh.lead:z<43",
+    "veh.v:{in_lane & z<43}",
     "ego:AV-Mov"
    ]
   },

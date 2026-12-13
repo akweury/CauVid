@@ -1,71 +1,77 @@
 {
- "source": "2026-12-11 V1g (sumo_confg_<R_s>, --confound_kind vehvehg, graded V1): the ego brakes (R3) only if the lead car vehc brakes AND is close (<= 45 m; departs ~25-35 m or ~55-75 m ahead). The truck vehd (adjacent lane) is in every video and brakes with P(D|E)=R_s, P(E|D)=P_s in train. The true rule needs two literals; each parent alone is weak; the truck's brake (alone P_s) and its conjunctions with one true literal compete. Distance literal: veh.lead:z<43 (default Z_CUTS; close leads ~33-42 m, far ~63-77 m at the trigger). With --pr_geo_cuts quantile check the name.",
+ "source": "2026-12-13 V1g, p7 language (no centre / largest / lead selectors; same-agent bound atoms veh.v:{...}). The ego brakes (R3) only if the lead car vehc (in the ego lane) brakes AND is close (< 43 m). The truck vehd (adjacent lane: out_lane) brakes with P(D|E)=R_s, P(E|D)=P_s in train. Diagnosis only: the bound atoms named here are computed but forbidden in the search and never GBM features.",
  "rules": [
   {
-   "name": "P1 H1 lead brakes & close (z<43) & moving",
+   "name": "P1 H1 lead brakes & close: one vehicle in my lane braking, < 43 m",
    "rule": [
-    "veh.lead:Brake@[0-20)",
-    "veh.lead:z<43",
+    "veh.v:{Brake@[0-20) & in_lane & z<43}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P3 H1 centre brakes & close (z<43) & moving",
+   "name": "P2 H1n one vehicle braking and < 43 m (no lane)",
    "rule": [
-    "veh.centre:Brake@[0-20)",
-    "veh.centre:z<43",
+    "veh.v:{Brake@[0-20) & z<43}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P4 S truck (largest) brakes & moving",
+   "name": "P3 S truck brakes (a braking vehicle out of my lane)",
    "rule": [
-    "veh.largest:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P5 S truck brakes & lead close",
+   "name": "P4 S truck brakes & lead close",
    "rule": [
-    "veh.largest:Brake@[0-20)",
-    "veh.lead:z<43",
+    "veh.v:{Brake@[0-20) & out_lane}",
+    "veh.v:{in_lane & z<43}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P6 S truck brakes & lead brakes",
+   "name": "P5 S truck brakes & lead brakes",
    "rule": [
-    "veh.largest:Brake@[0-20)",
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P7 P parent: lead brakes (no distance)",
+   "name": "P6 S lead brakes & a vehicle out of lane (distance via the truck)",
    "rule": [
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & in_lane}",
+    "veh.any:out_lane",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P8 P parent: lead close (z<43, no brake)",
-   "rule": [
-    "veh.lead:z<43",
-    "ego:AV-Mov"
-   ]
-  },
-  {
-   "name": "P9 A any vehicle brakes",
+   "name": "P7 S unbound: some vehicle brakes & some vehicle < 43 m (two vehicles)",
    "rule": [
     "veh.any:Brake@[0-20)",
+    "veh.any:z<43",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P10 S lead brakes & truck out of lane",
+   "name": "P8 P parent: lead brakes (no distance)",
    "rule": [
-    "veh.lead:Brake@[0-20)",
-    "veh.largest:out_lane",
+    "veh.v:{Brake@[0-20) & in_lane}",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P9 P parent: lead close (no brake)",
+   "rule": [
+    "veh.v:{in_lane & z<43}",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "P10 A any vehicle brakes",
+   "rule": [
+    "veh.any:Brake@[0-20)",
     "ego:AV-Mov"
    ]
   }
@@ -74,22 +80,28 @@
   {
    "name": "H1 cause: lead brakes & close",
    "rule": [
-    "veh.lead:Brake@[0-20)",
-    "veh.lead:z<43",
+    "veh.v:{Brake@[0-20) & in_lane & z<43}",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H1n cause without the lane",
+   "rule": [
+    "veh.v:{Brake@[0-20) & z<43}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "H1p parent: lead brakes",
    "rule": [
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "H1q parent: lead close",
    "rule": [
-    "veh.lead:z<43",
+    "veh.v:{in_lane & z<43}",
     "ego:AV-Mov"
    ]
   },
@@ -97,12 +109,11 @@
    "name": "H2 cause OR truck",
    "any_of": [
     [
-     "veh.lead:Brake@[0-20)",
-     "veh.lead:z<43",
+     "veh.v:{Brake@[0-20) & in_lane & z<43}",
      "ego:AV-Mov"
     ],
     [
-     "veh.largest:Brake@[0-20)",
+     "veh.v:{Brake@[0-20) & out_lane}",
      "ego:AV-Mov"
     ]
    ]
@@ -110,38 +121,46 @@
   {
    "name": "H3 truck brakes",
    "rule": [
-    "veh.largest:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "H3b truck brakes & lead close",
    "rule": [
-    "veh.largest:Brake@[0-20)",
-    "veh.lead:z<43",
+    "veh.v:{Brake@[0-20) & out_lane}",
+    "veh.v:{in_lane & z<43}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "H3c truck brakes & lead brakes",
    "rule": [
-    "veh.largest:Brake@[0-20)",
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "H4 lead brakes & truck out of lane (conf_bench rho 1 Form A)",
+   "name": "H4 lead brakes & a vehicle out of lane",
    "rule": [
-    "veh.lead:Brake@[0-20)",
-    "veh.largest:out_lane",
+    "veh.v:{Brake@[0-20) & in_lane}",
+    "veh.any:out_lane",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "H4b truck out of lane alone",
+   "name": "H4b a vehicle out of lane alone",
    "rule": [
-    "veh.largest:out_lane",
+    "veh.any:out_lane",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H5 unbound brake & distance (two vehicles)",
+   "rule": [
+    "veh.any:Brake@[0-20)",
+    "veh.any:z<43",
     "ego:AV-Mov"
    ]
   }

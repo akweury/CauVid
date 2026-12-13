@@ -18,9 +18,9 @@ Primitives (the background knowledge, fixed for every head and dataset):
               Xing* = Xing | XingFmLft | XingFmRht)
   events      any of the above became true a..b frames ago (RANGES over duration.BINS; gaps <= MIN_OFF joined),
               tracked per agent
-  selection   per class group: any agent (exists), the centre agent (its box spans the image centre line, the
-              largest such: the one in the ego's path / lane), the largest agent (the nearest); the traffic light:
-              the largest. A selected agent's events are its own (its age, not the scene's)
+  selection   per class group: any agent (exists); since p7 (2026-12-13) no centre / largest / lead selectors -
+              several states of one agent are bound on demand (--pr_bind: veh.v:{Brake & in_lane & z<43}). An
+              agent's events are its own (its age, not the scene's)
   negation    of the ego's labels, the counts and the "any" label states
   rules       conjunctions of up to --pr_max_len primitive atoms; head: an onset of the ego label --pr_head
 Rows: ego frames t; positive: the head's onset lies in [t + 1 + LEAD0, t + W + LEAD0] (W = WINDOW: since 2026-12-07 the
@@ -74,13 +74,16 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "p6"      # p6 (2026-12-06): depth-based closing speed / TTC / object speed / own lane, selector "lead"
+VERSION = "p7"      # p7 (2026-12-13, the user): no ranking selectors (centre / largest / lead) - "any" only, plus
+#                     same-agent bound atoms (--pr_bind); p6 (2026-12-06): depth-based closing speed / TTC / own lane
 FPS = 10
 GROUPS = {"veh": ("Car", "Bus", "MedVeh", "LarVeh", "EmVeh"), "ped": ("Ped",), "cyc": ("Cyc", "Mobike"),
           "tl": ("TL",)}
 GROUP_OF = {c: g for g, cs in GROUPS.items() for c in cs}
-SELECTORS = {"veh": ("any", "centre", "largest", "lead"), "ped": ("any", "centre", "largest"),
-             "cyc": ("any", "centre", "largest", "lead"), "tl": ("largest",)}     # lead: the nearest in the ego's lane
+# (2026-12-13, the user) no designed "the largest / the nearest / the centre one" concepts: every group has only
+# "any" (exists an agent); several states of the same agent are bound by --pr_bind (veh.v:{Brake & in_lane & z<43}).
+# select_index stays for the diagnostics (fail_viz).
+SELECTORS = {"veh": ("any",), "ped": ("any",), "cyc": ("any",), "tl": ("any",)}
 H_CUTS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32)
 OFF_CUTS = (0.025, 0.05, 0.1, 0.2, 0.4)
 Y_CUTS = (0.55, 0.6, 0.7, 0.8, 0.9)
@@ -118,8 +121,8 @@ BEAM_PER_ONSET = 3
 MIN_LABEL_FRAMES = 20
 CANONICAL = {"R1 (injected)": [("ego:AV-Mov", "ped.any:Xing*@[10-20)"), ("ego:AV-Mov", "ped.any:Xing*@[5-20)"),
                                ("ego:AV-Mov", "ped.any:Xing*@[0-20)")],
-             "R3 (injected)": [("ego:AV-Mov", "veh.centre:Brake@[5-20)"), ("ego:AV-Mov", "veh.centre:Brake@[0-20)"),
-                               ("ego:AV-Mov", "veh.centre:Brake@[5-10)")]}
+             "R3 (injected)": [("ego:AV-Mov", "veh.any:Brake@[5-20)"), ("ego:AV-Mov", "veh.any:Brake@[0-20)"),
+                               ("ego:AV-Mov", "veh.any:Brake@[5-10)")]}
 CAUSE_OF = {"R1 (injected)": "R1 pedestrian (injected)", "R3 (injected)": "R3 lead brakes (injected)"}
 LUT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
@@ -334,6 +337,100 @@ def _init(labels_json, vocab, ego_labels, head, neg_keep, names, bound=(), extra
     _G.update(labels=labels_json, vocab=vocab, ego_labels=ego_labels, head=head, neg_keep=neg_keep, names=names,
               bound=list(bound), extra=extra, inv=inv, names_prim=names_prim, truth=truth, bk=bk, ac=ac,
               ahead=agent_head(head))
+    _G["bind"] = json.loads(os.environ.get("PR_BIND") or "null")    # (2026-12-13) --pr_bind: the bound atoms
+    _G.pop("bind_parsed", None)
+
+
+# ---------------------------------------------------------------- same-agent bound atoms (p7, 2026-12-13)
+# The user: no "largest / nearest / centre" selectors; bind several states to one agent instead. A bound atom
+# "veh.v:{Brake@[0-5) & in_lane & z<43}" holds when one vehicle has all its literals at once (an agent's events are
+# its own). The literals are "any" atoms of one group without the "<group>.any:" prefix, sorted.
+BIND_GROUPS = ("veh", "ped", "cyc", "tl")
+
+
+def bind_literal(name):
+    """"veh.any:z<43@[0-5)" -> ("veh", "z<43@[0-5)"); None for negations and the other atoms."""
+    if name.startswith("!"):
+        return None
+    for g in BIND_GROUPS:
+        if name.startswith(f"{g}.any:"):
+            return g, name[len(g) + 5:]
+    return None
+
+
+def bind_name(g, lits):
+    return f"{g}.v:{{" + " & ".join(sorted(lits)) + "}"
+
+
+def bind_parse(lit, voc):
+    """A literal -> (state index in group_states(voc), window index in RANGE_NAMES or None)."""
+    st, _sep, win = lit.partition("@")
+    return group_states(voc).index(st), (RANGE_NAMES.index(win) if win else None)
+
+
+def bind_cols(T, agents):
+    """(T, len(_G["bind"])) bool: per bound atom, exists one agent of its group with all its literals."""
+    spec = _G.get("bind")
+    if not spec:
+        return np.zeros((T, 0), bool)
+    if "bind_parsed" not in _G:
+        _G["bind_parsed"] = [(b["g"], [bind_parse(l, _G["vocab"].get(b["g"], [])) for l in b["lits"]]) for b in spec]
+    out = np.zeros((T, len(spec)), bool)
+    per = {}
+    for g in {g for g, _l in _G["bind_parsed"]}:
+        voc = _G["vocab"].get(g, [])
+        fam = families(voc)
+        per[g] = [agent_state(r, agent_quantities(r["box"]), voc, fam, T) for r in agents.values() if r["group"] == g]
+    ages = {}
+    for j, (g, lits) in enumerate(_G["bind_parsed"]):
+        for a, st in enumerate(per[g]):
+            m = np.ones(T, bool)
+            for k, r in lits:
+                if r is None:
+                    m &= st[:, k]
+                else:
+                    if (g, a, k) not in ages:
+                        ages[(g, a, k)] = in_ranges(run_ages(st[:, [k]]))[:, 0, :]
+                    m &= ages[(g, a, k)][:, r]
+                if not m.any():
+                    break
+            out[:, j] |= m
+    return out
+
+
+def process_bind_units(path):
+    """The bound atoms of one video's rows, per unit (the rows of `process_units`, the same order)."""
+    _vid, T, agents, _ego, units = _video_rows(path)
+    B = bind_cols(T, agents)
+    return [B[u["t"]] if len(u["t"]) else np.zeros((0, B.shape[1]), bool) for u in units]
+
+
+def bind_requests(rules, names, lb, max_n, ext_n, ext_lits, max_size):
+    """The bound atoms to add: per candidate rule (best train bound first), its literals of one group (>= 2) bound
+    to one agent; then the ext_n best of them (size < max_size) each with one more state of the same agent (every
+    current state of the group: the descriptors, e.g. in_lane / left_of_me / IncomLane). -> [{"g", "lits"}]"""
+    seen, base = set(), []
+    for i in np.argsort(-np.asarray(lb), kind="stable"):
+        by_g = defaultdict(list)
+        for a in rules[i]:
+            bl = bind_literal(names[a])
+            if bl:
+                by_g[bl[0]].append(bl[1])
+        for g, ls in by_g.items():
+            key = (g, tuple(sorted(set(ls))))
+            if 2 <= len(key[1]) <= max_size and key not in seen:
+                seen.add(key)
+                base.append(key)
+        if len(base) >= max_n:
+            break
+    out = list(base)
+    for g, ls in [b for b in base if len(b[1]) < max_size][:ext_n]:
+        for d in ext_lits.get(g, []):
+            key = (g, tuple(sorted(set(ls) | {d})))
+            if len(key[1]) == len(ls) + 1 and key not in seen:
+                seen.add(key)
+                out.append(key)
+    return [{"g": g, "lits": list(ls)} for g, ls in out]
 
 
 def calibrate_horizon(agents):
@@ -959,7 +1056,7 @@ def base_atoms(T, agents, ego, vid=None):
     inv = _G.get("inv")
     if inv:
         X = np.concatenate([X, inv_cols(X, _G["names_prim"], inv)], axis=1)
-    return np.concatenate([X, extra_cols(T, agents), truth_cols(vid, T), bk_cols(vid, T)], axis=1)
+    return np.concatenate([X, extra_cols(T, agents), truth_cols(vid, T), bk_cols(vid, T), bind_cols(T, agents)], axis=1)
 
 
 def extra_cols(T, agents):
@@ -2530,6 +2627,14 @@ def main():
                              "that precision, <= --pr_hp_max rules, then a merge of rules that differ only in cuts / "
                              "windows when the merged rule stays at that precision; the completion uses the same bar)")
     parser.add_argument("--pr_hp_prec", type=float, default=0.9)
+    parser.add_argument("--pr_bind", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-13) same-agent bound atoms: after a first search over the any atoms, bind the "
+                             "literals of one group its candidates combine to one agent (veh.v:{Brake & z<43}) and "
+                             "search again (ego heads only)")
+    parser.add_argument("--pr_bind_max", type=int, default=300, help="bound literal sets taken from the candidates")
+    parser.add_argument("--pr_bind_ext", type=int, default=20,
+                        help="the best bound sets each extended by one more state of the same agent (a descriptor)")
+    parser.add_argument("--pr_bind_size", type=int, default=3, help="literals per bound atom at most")
     parser.add_argument("--pr_search_cache", type=str, default="True",
                         help="(2026-12-10) reuse the search's candidates (<output root>/_search_cache/<hash>.pkl) when the "
                              "train bits, atom names and search flags are unchanged")
@@ -3012,7 +3117,89 @@ def main():
             if s_cache is not None:
                 _cache_put(s_cache, rules)
         return rules
-    rules = _search_cached((), trace_t)
+    # ---- same-agent bound atoms (--pr_bind, p7, 2026-12-13, the user): the language has only "any" atoms; a first
+    # search over them, then the literals of one group that its candidates combine ("veh.any:Brake & veh.any:z<43":
+    # possibly two vehicles) are bound to one agent (veh.v:{Brake & z<43}), the best of them also with one more state
+    # of the same agent (in_lane, left_of_me, IncomLane, ...); the search runs again with the bound atoms. The workers
+    # read the bound atoms from PR_BIND, so every later pass over videos (val events, interventions, do arms, timing)
+    # computes them too.
+    bind_rep = None
+    diag_ix = []                # (bound atoms of the hypotheses only: forbidden in the search, never GBM features)
+    if args.pr_bind == "True" and ah is None:
+        t_b = time.time()
+        rules0 = _search_cached((), None)
+        t_s0 = time.time() - t_b
+        R0 = pad(rules0, max([args.pr_max_len] + [len(r) for r in rules0]), len(names))
+        pc0, nc0, _c0 = bits["train"].stats(R0)
+        ext_ = {g: list(group_states(vocab.get(g, []))) for g in BIND_GROUPS}
+        reqs = bind_requests(rules0, names, wilson(pc0, pc0 + w * nc0), args.pr_bind_max, args.pr_bind_ext, ext_,
+                             args.pr_bind_size)
+        have_ = {bind_name(b["g"], b["lits"]) for b in reqs}
+        diag_req = []               # bound atoms the hand-written hypotheses / trace / audit name: computed for the
+        for f_ in (args.pr_hyp, args.pr_trace, args.pr_audit_ref):     # diagnosis, never in the search / GBM
+            if not f_:
+                continue
+            p_ = Path(f_) if Path(f_).exists() else Path(__file__).resolve().parents[2] / f_
+            for m_ in re.finditer(r'"!?((veh|ped|cyc|tl)\.v:\{([^"}]*)\})"', p_.read_text()):
+                g_, lits_ = m_.group(2), [x.strip() for x in m_.group(3).split("&")]
+                try:
+                    [bind_parse(l_, vocab.get(g_, [])) for l_ in lits_]
+                except ValueError:
+                    print(f"[Prim] bind: {m_.group(1)} in {f_} names a state outside the vocabulary; skipped",
+                          flush=True)
+                    continue
+                if bind_name(g_, lits_) not in have_:
+                    have_.add(bind_name(g_, lits_))
+                    diag_req.append({"g": g_, "lits": sorted(lits_)})
+        reqs = reqs + diag_req
+        bind_rep = {"pass1_candidates": len(rules0), "pass1_search_s": round(t_s0, 1), "atoms_before": len(names),
+                    "diagnosis_only": len(diag_req),
+                    "requested": len(reqs), "pairs": sum(len(b["lits"]) == 2 for b in reqs),
+                    "max_size": args.pr_bind_size, "ext": args.pr_bind_ext}
+        if reqs:
+            os.environ["PR_BIND"] = json.dumps(reqs)
+            bn_ = [bind_name(b["g"], b["lits"]) for b in reqs]
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                     initargs=(labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names,
+                                               (), extra, inv, names_prim, truth, bk, ac)) as ex:
+                for s in ("train", "val", "test"):
+                    srcs = [(0, paths[s])] + [(k + 1, env_paths[e][s]) for k, e in enumerate(envs[1:])
+                                              if s in env_paths[e]]
+                    Bs = [Bu for _ei, ps in srcs for Bu in fmap(ex, process_bind_units, ps)]
+                    B_ = np.concatenate(Bs) if Bs else np.zeros((0, len(bn_)), bool)
+                    X_ = data[s]["X"]
+                    if len(B_) != len(X_):
+                        raise SystemExit(f"[Prim] --pr_bind: {s} has {len(X_)} rows, the bound pass {len(B_)}")
+                    data[s]["X"] = np.concatenate([X_[:, :K0], B_, X_[:, K0:]], axis=1)
+            names = names[:K0] + bn_ + names[K0:]
+            K0 += len(bn_)
+            pos_of = {n: i for i, n in enumerate(names)}
+            diag_ix = [pos_of[bind_name(b["g"], b["lits"])] for b in diag_req]
+            bits = {s: Bits(d["X"], d["keys"], w) for s, d in data.items()}
+            if args.pr_child_family > 0:
+                fk_ = {}
+                fam_ids = np.array([fk_.setdefault(atom_parts(n.lstrip("!"))[0] + ("!" if n.startswith("!") else ""),
+                                                   len(fk_)) for n in names[:bits["train"].K]], dtype=np.int64)
+            if args.pr_trace:
+                trace_t = {}
+                for h in trace_spec:
+                    miss_ = [a for a in h["rule"] if a not in pos_of]
+                    h["missing"] = miss_
+                    if not miss_:
+                        trace_t.setdefault(tuple(sorted(pos_of[a] for a in h["rule"])), {})
+            n_hold = data["train"]["X"][:, K0 - len(bn_):K0].any(0).sum()
+            bind_rep.update(atoms_added=len(bn_), atoms_after=len(names), holding_train=int(n_hold),
+                            extract_s=round(time.time() - t_b - t_s0, 1),
+                            examples=bn_[:12])
+        print(f"[Prim] bind (--pr_bind): pass 1 {len(rules0)} candidates ({t_s0:.0f} s); {len(reqs)} bound atoms "
+              f"({bind_rep['pairs']} pairs, the rest with a descriptor or 3 literals); atoms {bind_rep['atoms_before']}"
+              f" -> {len(names)}; {time.time() - t_b:.0f} s", flush=True)
+    t_s2 = time.time()
+    rules = _search_cached(tuple(diag_ix), trace_t)
+    if bind_rep is not None:
+        bind_rep["pass2_search_s"] = round(time.time() - t_s2, 1)
+        bind_rep["pass2_candidates"] = len(rules)
+        bind_rep["pass2_bound_candidates"] = sum(any(".v:{" in names[a] for a in r) for r in rules)
     # (2026-12-12) the candidate pool: keep test, invariance, val events, near-copy pruning, trace. A function so the
     # re-search after an intervention ban (--pr_int_research) runs the same chain on the new candidates.
     POOL_KEYS = ("rules", "exc_rep", "n_cn", "t_se", "L", "K", "R", "Rcand", "vb", "vpc", "vnc", "vcov", "vprec", "tpc",
@@ -3852,7 +4039,7 @@ def main():
         if args.pr_int_research == "True" and fam_rep is not None and int_ban.any():
             t_rs = time.time()
             kept_txt1 = [text(rules[i]) for i in kept]
-            forbid_ = np.nonzero(int_ban[:bits["train"].K])[0]
+            forbid_ = np.union1d(np.nonzero(int_ban[:bits["train"].K])[0], np.asarray(diag_ix, np.int64))
             tr1_ = tr_rows
             trace2_ = {tg: {} for tg in trace_t} if trace_t else None
             rules2_ = _search_cached(forbid_, trace2_)
@@ -3889,6 +4076,9 @@ def main():
             if rr_["trace"]:
                 print(f"[Prim] trace after the re-search: "
                       + ", ".join(f"{r_['name']} {'kept' if r_['kept'] else '-'}" for r_ in rr_["trace"]), flush=True)
+    if diag_ix:                 # the hypotheses' bound atoms: never features of the GBM / residual / timing
+        int_ban = int_ban.copy()
+        int_ban[diag_ix] = True
     # test
     tb = bits["test"]
     Rk = R[kept]
@@ -5380,6 +5570,14 @@ def main():
     ref = {"sumo_ped_l0s": "0.55 (best hand-made iteration: onset)", "sumo_ped_l1": "0.59 (base / onset+geosize / bp onsets)"}
     md = [f"# Rules over primitive predicates {VERSION} ({args.exp}, head {args.pr_head})", "",
           f"Atoms: {len(names)} ({len(neg_of)} negations) from the primitives; label vocabulary {vocab}.", "",
+          *([f"Same-agent bound atoms (--pr_bind): pass 1 {bind_rep['pass1_candidates']} candidates "
+             f"({bind_rep['pass1_search_s']:.0f} s); {bind_rep['requested']} bound atoms ({bind_rep['pairs']} pairs, "
+             f"the rest with a descriptor or 3 literals; {bind_rep.get('holding_train', 0)} hold on a train row); atoms "
+             f"{bind_rep['atoms_before']} -> {bind_rep.get('atoms_after', bind_rep['atoms_before'])}; pass 2 "
+             f"{bind_rep.get('pass2_candidates')} candidates ({bind_rep.get('pass2_search_s', 0):.0f} s), "
+             f"{bind_rep.get('pass2_bound_candidates')} with a bound atom; {bind_rep.get('diagnosis_only', 0)} bound "
+             f"atoms of the hypotheses (diagnosis only, not searched). "
+             f"Examples: " + ", ".join(f"`{x}`" for x in bind_rep.get("examples", [])[:6]), ""] if bind_rep else []),
           (f"**Agent head** ({ah[0]}, label {ah[1]}): one row per (target agent, frame); scene atoms + the agent's own "
            f"`self:` atoms" + (" + its background knowledge `abk:` (SUMO truth, tier C)" if abk_on else "")
            + f"; onsets after >= {AGENT_SEEN} visible frames; events per agent track, FA/min per agent-minute of "
@@ -6104,7 +6302,7 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep, "int_request": int_request,
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep, "int_request": int_request, "bind": bind_rep,
                    "audit": audit_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),

@@ -236,3 +236,27 @@ Next: on-demand specialisation of the flagged literals (any -> descriptors, at m
   - The selected R is `veh.centre:hw<5.9 & veh.centre:closing>0.21 & veh.lead:Brake@[0-5)`, a lead-bound equivalent (val P 0.95).
 - Do arms: frozen R is invariant (ped1 = ped0 = 0.96 / 0.99 / 0.06). noint still has ped0 recall 0.
 - At eps 0.1, frozen beats every baseline at the same budget; former+ban is the closest.
+
+## Language p7: no ranking selectors, same-agent binding (2026-12-13, the user; implemented, server run pending)
+
+The user: no designed concepts like "the largest / the nearest / the centre one". `veh.largest:Brake` silently meant "the truck"; after its boxes were deleted it meant the lead, so no atom-level ban could be stable.
+
+- **Language.** Every group (veh / ped / cyc / tl) has only `any` (some agent has the state). `select_index` stays for the diagnostics only.
+- **Bound atoms** (`--pr_bind True`, default):
+  1. A first search over the any atoms.
+  2. Per candidate (best train bound first), its literals of one group (>= 2) are bound to one agent: `veh.v:{Brake@[0-20) & z<43}`.
+  3. The `--pr_bind_ext` (20) best are each extended by one more state of the same agent: any current state of the group, e.g. `in_lane` / `out_lane` / `left_of_me` / `IncomLane`. At most `--pr_bind_size` (3) literals, at most `--pr_bind_max` (300) sets.
+  4. A pass over the videos computes them; the second search runs with them.
+- **Workers** read the bound atoms from `PR_BIND`, so every later pass (val events, interventions, do arms, timing) computes them too.
+- **Search-space growth** is reported in the md header and in `bind` in the JSON: atoms before / after, candidates and seconds of pass 1 / pass 2.
+- **Hypotheses are diagnosis only.** Bound atoms named only in `--pr_hyp / --pr_trace / --pr_audit_ref` are computed, but forbidden in the search and never GBM / residual / timing features. A traced bound rule therefore counts as a candidate only if the search requested the same atom itself.
+- **Hypothesis files rewritten** (`audit/trace_confg`, `audit/trace_conftl`):
+  - V1g:
+    - true `veh.v:{Brake@[0-20) & in_lane & z<43}`;
+    - truck `veh.v:{Brake@[0-20) & out_lane}`;
+    - the unbound two-vehicle shortcut `veh.any:Brake & veh.any:z<43`.
+  - V2:
+    - `tl.any:Red` (only the ego's signal head is in view);
+    - oncoming `veh.v:{Brake@[0-20) & IncomLane}`.
+- **Not representable yet:** left / right arm of a junction (topology). It is for predicate invention, not a hand atom.
+- **Toy check:** a braking off-centre truck and a centred lead that does not brake. The bound `Brake & off<0.05` is false; the any version would be true.
