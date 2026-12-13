@@ -290,3 +290,24 @@ The user: no designed concepts like "the largest / the nearest / the centre one"
 - **Report** (md and `int_rep.research.rule_check`): checked / rejected, a histogram of the shares, the share of each hypothesis (H1 vs H1n: is the threshold between them?), the rejected rules, and the passing rules with the highest share.
 - **Toy check:** an unchanged rule has share 0; a rule half of whose frames come from the distractor has share 0.5.
 - **Possible small share of the true rule:** the horizon is fitted from all car boxes, so deleting the truck can shift the lead's estimated depth slightly. Hence a threshold of 0.2, not 0.
+
+### Rule check, first run (2026-12-13 22:2x; `*/sync/20261213-22*_conf_noise_*`), budget 0.25
+
+- **Shares on 200 describe videos (eps 0):**
+  - H1 true `{Brake & in_lane & z<43}` 0.01; H1q lead close 0.04; H1p lead brakes 0.18;
+  - H1n no lane `{Brake & z<43}` 0.45; H5 unbound 0.45; truck rules 1.00.
+  - The criterion separates true from shortcut. 2194 of 3307 passing candidates were rejected at 0.2.
+- **g100 frozen improved but is not solved.** R = `veh.v:{Brake & h<0.16 & z<43}`.
+  - eps 0: flip 0.784 / 0.988 / 0.38 (was 0.613); ind (gban run) 0.818 / 0.986 / 0.30.
+  - Do arms: ped1 FA 0.23 vs ped0 0.00.
+  - eps 0.1: ind 0.882 / 0.957 / 0.17, flip 0.849 / 0.913 / 0.23. GBM 0.705 / 0.965 / 0.56; GBM+ban 0.690.
+  - Why it is not solved:
+    - R's share is below 0.2 (most of its frames are the lead), but in C=False videos all its alarms are the truck's.
+    - Near-copy pruning ranked by the val bound only, so it kept `{Brake & h<0.16 & z<43}` over the in-lane version (tied on the observational data).
+- **tl100: unchanged.** frozen eps 0.1 is 0.913 / 0.926 / 0.14 (flip 0.876 / 0.898 / 0.19); GBM+ban is 1.000 / 0.912 / 0.00.
+  - At the same FA budget R has the higher recall (0.926 vs 0.912). The GBM's precision is higher only because it uses less of the budget.
+- **Crash:** FileNotFoundError on os.replace. Every container's process is pid 1, so two runs used the same tmp name. Now a uuid.
+- **Changes (2026-12-13):**
+  - `--pr_int_rule_frac` default 0.05 (H1 0.01, H1q 0.04 pass);
+  - in the re-search, near copies are ranked by (bound - share), so the one least dependent on the distractor wins;
+  - the md lists every kept rule with its share.

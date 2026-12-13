@@ -607,7 +607,8 @@ def _atomic_write(path, text):
     """(2026-12-13) Write via a temporary file + os.replace: parallel runs (frozen / noint / gban / fban) share the
     deletion folders (int_drop_*, cs_drop_*); a reader saw a half-written file (JSONDecodeError)."""
     path = Path(path)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    import uuid             # (not the pid: every container's process is pid 1 - two runs used the same tmp name)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
 
@@ -2541,7 +2542,7 @@ def main():
                              "rejected before the near-copy pruning when its frames on the describe videos change "
                              "with the distractor's boxes deleted (--pr_int_rule_frac); a near copy that does not use "
                              "the distractor survives (veh.v:{Brake & in_lane & z<43} vs veh.v:{Brake & z<43})")
-    parser.add_argument("--pr_int_rule_frac", type=float, default=0.2,
+    parser.add_argument("--pr_int_rule_frac", type=float, default=0.05,
                         help="rule check: rejected when >= this share of the frames where it holds (with or without "
                              "the distractor) change")
     parser.add_argument("--pr_int_desc_frac", type=float, default=0.5,
@@ -3309,9 +3310,12 @@ def main():
             vprec_k[pre] = eprec
             print(f"[Prim] val events of {len(pre)} candidates: {int(ok.sum())} pass; {time.time() - t_ev:.0f} s",
                   flush=True)
+        del_sh = None
         if del_fn is not None:              # (2026-12-13) the rule-level deletion check, before the pruning
             cand_ = np.nonzero(ok)[0]
             sh_ = np.array([del_fn(rules[i]) for i in cand_]) if len(cand_) else np.zeros(0)
+            del_sh = np.zeros(len(rules))
+            del_sh[cand_] = sh_
             rej_ = sh_ >= args.pr_int_rule_frac
             ok = ok.copy()
             ok[cand_[rej_]] = False
@@ -3331,6 +3335,8 @@ def main():
         idx = np.nonzero(ok)[0]
         vp, vn = vb.masks(R[idx]) if len(idx) else (np.zeros((0, vb.P.shape[1]), bool), np.zeros((0, vb.Nb.shape[1]), np.uint8))
         rank_lb = vlb if vev is not None else wilson(vpc, vpc + w * vnc)
+        if del_sh is not None:      # (2026-12-13) among near copies the one that depends least on the distractor
+            rank_lb = rank_lb - del_sh      # (g100: {Brake & h<0.16 & z<43} share ~0.1 beat {Brake & in_lane & z<43})
         if env_rep is not None and args.pr_env_rank == "True":
             rank_lb = rank_lb + env_rep["sup"]          # more environments first, then the bound
         rix_ = {tuple(sorted(r)): i for i, r in enumerate(rules)}
@@ -3341,6 +3347,9 @@ def main():
             why_ = {pos_idx[rix_[tg]]: None for tg in trace_t if tg in rix_ and rix_[tg] in pos_idx}
         kept = idx[prune([rules[i] for i in idx], (vprec_k if vev is not None else vprec)[idx], rank_lb[idx], vp, vn,
                          args.pr_jaccard, why=why_)] if len(idx) else np.zeros(0, int)
+        if del_sh is not None and del_out is not None:
+            del_out["kept_share"] = [{"rule": " & ".join(names[a] for a in sorted(rules[i], key=lambda a: names[a])),
+                                      "share": round(float(del_sh[i]), 3)} for i in kept[:30]]
         if trace_t:                 # the trace: candidate, keep test, pruning, kept
             kset = set(int(i) for i in kept)
             tr_rows = []
@@ -3860,14 +3869,10 @@ def main():
                     if f"-{args.pr_int_agent}-" in k_ or k_.endswith(f"-{args.pr_int_agent}"):
                         d_["data"]["agent_tubes"].pop(k_)
                 o_ = dr_ / "gt" / f"{p_}__ped1_gt.json"
-                tmp_ = o_.with_name(f"{o_.name}.{os.getpid()}.tmp")   # (2026-12-13) atomic: parallel runs (frozen /
-                tmp_.write_text(json.dumps(d_))                        # gban / fban) share this folder; a reader saw
-                os.replace(tmp_, o_)                                   # a half-written file (JSONDecodeError)
+                _atomic_write(o_, json.dumps(d_))       # (2026-12-13) parallel runs share this folder
                 drop_paths.append((str(f_), str(o_)))
             shutil_lab = ds_i / "gt" / "label.json"
-            tmp_ = dr_ / "gt" / f"label.json.{os.getpid()}.tmp"
-            tmp_.write_text(shutil_lab.read_text())
-            os.replace(tmp_, dr_ / "gt" / "label.json")
+            _atomic_write(dr_ / "gt" / "label.json", shutil_lab.read_text())
             if truth is not None and truth.get("world_dir"):
                 tenv_[str(dr_)] = tenv_[str(ds_i)]          # the same world (the boxes only differ)
         if truth is not None and truth.get("world_dir"):
@@ -6182,6 +6187,9 @@ def main():
                            f"`{d['rule']}` {d['share']:.2f}" for d in rc_["rejected_rules"][:12]), "",
                        "Passed, highest share: " + "; ".join(
                            f"`{d['rule']}` {d['share']:.2f}" for d in rc_["passed_max"][:6]), ""]
+                if rc_.get("kept_share"):
+                    md += ["Kept rules with their share: " + "; ".join(
+                        f"`{d['rule']}` {d['share']:.2f}" for d in rc_["kept_share"][:15]), ""]
             md += ["Kept after the re-search (up to 20): " + "; ".join(f"`{t_}`" for t_ in rr_["kept_rules"][:20]),
                    ""]
             if rr_["dropped_rules"]:
