@@ -328,3 +328,7 @@ The user: no designed concepts like "the largest / the nearest / the centre one"
 - **Search-space growth:** 4826 -> 7754 atoms; pass 1 7 s, pass 2 31 s (see p7 first run).
 - **tl100: unchanged.** The light rule has no vehicle literal, so the rule check changes nothing. frozen eps 0.1: 0.913 / 0.926 / 0.14 vs GBM+ban 1.000 / 0.912 / 0.00.
 - g100 fban (former+ban) was not in the sync (still running or not synced).
+
+### 2026-12-14: budget-table threshold tie-break (g100 ind FA/min 0.16)
+
+g100 frozen, ind test, budget 0.25: R alone 0.993 / 0.986 / 0.01, R + timing at its default threshold 1.000 / 0.972 / 0.00, but R + timing in the budget table 0.891 / 0.986 / 0.16 (the same at every budget). Cause: `timed_budgets.pick` ranks (val detections, -val FA/min); val FA/min was 0 for many thresholds, the ascending scan kept the first = loosest one, which adds false alarms on test. Fix: on a full tie the strictest threshold (also for the GBM's val / test thresholds). Not a shortcut problem; the rule itself has FA/min 0.01.

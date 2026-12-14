@@ -2063,10 +2063,10 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
         return [(th, acc_at(S, th)) for th in grid(S)]
 
     def pick(cv, B):            # the most val detections at FA/min <= B; on a tie the fewest false alarms (2026-12-09:
-        best = None             # a lower threshold with the same detections only added false alarms)
-        for th, a in cv:
-            fa = a[1] / max(a[4] / FPS / 60, 1e-9)
-            if fa <= B and (best is None or (a[2], -fa) > (best[1], -best[2])):
+        best = None             # a lower threshold with the same detections only added false alarms); on a full
+        for th, a in cv:        # tie the strictest threshold (2026-12-14: val FA 0 everywhere picked the loosest one,
+            fa = a[1] / max(a[4] / FPS / 60, 1e-9)              # g100 ind test FA/min 0.16 vs 0.00 at R's)
+            if fa <= B and (best is None or (a[2], -fa, th) > (best[1], -best[2], best[0])):
                 best = (th, a[2], fa)
         return best
     out = []
