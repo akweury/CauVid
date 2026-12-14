@@ -16,6 +16,9 @@ DATA=$CAUVID_STORAGE/CauVid_Data/synthetic
 log() { echo "[chain $NAME] $* ($(date '+%F %T'))"; }
 mkdir -p logs
 
+# (2026-12-14) a new machine: docker image, atoms (pulled from the shared copy if needed); 1 = stop, 2 = not built yet
+bash scripts/preflight.sh $NAME ${NAME}_flip; pf=$?
+[ $pf -eq 1 ] && { log "preflight failed, stopping"; exit 1; }
 log "waiting for the atoms split.json of $NAME and ${NAME}_flip (2026-12-12: the flip runs were skipped when only $NAME waited) and the generation"
 until [ -f "$ROOT/$NAME/step_dataset_output/atoms/split.json" ] && \
       [ -f "$ROOT/${NAME}_flip/step_dataset_output/atoms/split.json" ] && \
