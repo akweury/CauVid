@@ -1,5 +1,5 @@
 # Fdb version 3
-["pdflatex"] 1797279727 "report_tables_standalone.tex" "report_tables_standalone.pdf" "report_tables_standalone" 1797279727
+["pdflatex"] 1797282525 "report_tables_standalone.tex" "report_tables_standalone.pdf" "report_tables_standalone" 1797282525
   "/usr/local/texlive/2022/texmf-dist/fonts/map/fontname/texfonts.map" 1577235249 3524 cb3e574dea2d1052e39280babc910dc8 ""
   "/usr/local/texlive/2022/texmf-dist/fonts/tfm/adobe/symbol/psyr.tfm" 1136768653 1408 5937f58aa508ea2cea4901c07d10f5fe ""
   "/usr/local/texlive/2022/texmf-dist/fonts/tfm/adobe/zapfding/pzdr.tfm" 1136768653 1528 f853c4d1b4e0550255e02831fdc8496f ""
@@ -44,13 +44,13 @@
   "/usr/local/texlive/2022/texmf-var/fonts/map/pdftex/updmap/pdftex.map" 1647878959 4410336 7d30a02e9fa9a16d7d1f8d037ba69641 ""
   "/usr/local/texlive/2022/texmf-var/web2c/pdftex/pdflatex.fmt" 1666086774 2826437 4aa4250f91def09d763985c9beea1c93 ""
   "/usr/local/texlive/2022/texmf.cnf" 1647878952 577 209b46be99c9075fd74d4c0369380e8c ""
-  "report_tables_standalone.aux" 1797279727 3903 54a266a25326a07db63d276e7130a792 "pdflatex"
+  "report_tables_standalone.aux" 1797282525 4003 e8091fc54c84180918d3859ecd57ce75 "pdflatex"
   "report_tables_standalone.tex" 1797279726 410 29cd8dc785a4ed307328081a18980668 ""
   "tab_horse_example.tex" 1797254762 1360 dee89ab4fc6add55a17cc2a948b6761c ""
-  "tab_main_before_after.tex" 1797279726 1177 b4a4ef09e0896129869dba493970e6f5 ""
-  "tab_main_fa.tex" 1797279418 9596 6f387a4d0ad9d48a49788fb216e563df ""
-  "tab_main_recall.tex" 1797279418 8066 55a1c5bdcf98f56cfc90351e4be7d09e ""
-  "tab_main_summary.tex" 1797279418 1209 efff9684ac9032f6ceba677c25415501 ""
+  "tab_main_before_after.tex" 1797282524 1177 729a76e613f27bcde21c8575c87b4da7 ""
+  "tab_main_fa.tex" 1797282516 9990 a94fb520d2c01a79324134f75c74c50a ""
+  "tab_main_recall.tex" 1797282516 8330 ec582dd9249ec97cc4f181e09b88d8e0 ""
+  "tab_main_summary.tex" 1797282516 1200 6dc4ef72f6c9b68e5b014458b2cd457d ""
   (generated)
   "report_tables_standalone.aux"
   "report_tables_standalone.log"

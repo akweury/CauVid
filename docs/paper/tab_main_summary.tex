@@ -9,15 +9,15 @@
 \cmidrule(lr){2-3}
 model & normal & with noise & FA/min & recall & recall in budget \\
 \midrule
-\textbf{ours (2 intervention pairs)} & \textbf{10 of 10} & \textbf{18 of 20} & \textbf{0.06} & \textbf{0.85} & \textbf{0.81} \\
-ours, no interventions & 7 of 10 & 4 of 20 & 0.59 & 0.79 & 0.33 \\
-GBM & 8 of 10 & 4 of 20 & 0.69 & 0.72 & 0.38 \\
-GBM + ban & 6 of 10 & 6 of 20 & 0.40 & \textbf{0.85} & 0.37 \\
-Transformer + ban & 8 of 10 & 8 of 20 & 0.40 & \textbf{0.85} & 0.47 \\
+\textbf{ours (2 intervention pairs)} & \textbf{11 of 11} & \textbf{20 of 22} & \textbf{0.06} & 0.84 & \textbf{0.80} \\
+ours, no interventions & 8 of 11 & 4 of 22 & 0.57 & 0.78 & 0.32 \\
+GBM & 9 of 11 & 5 of 22 & 0.64 & 0.72 & 0.39 \\
+GBM + ban & 6 of 11 & 8 of 22 & 0.40 & \textbf{0.85} & 0.38 \\
+Transformer + ban & 8 of 11 & 9 of 22 & 0.41 & \textbf{0.85} & 0.45 \\
 \bottomrule
 \end{tabular}
-\caption{\textbf{Summary} over the 30 settings of Tables~\ref{tab:main-fa} and \ref{tab:main-recall} in which all
-models finished (reversed test). \emph{In budget}: settings with at most 0.25 false alarms (FA) per minute, without (10) and with (20)
+\caption{\textbf{Summary} over the 33 settings of Tables~\ref{tab:main-fa} and \ref{tab:main-recall} in which all
+models finished (reversed test). \emph{In budget}: settings with at most 0.25 false alarms (FA) per minute, without (11) and with (22)
 perception noise. \emph{Recall in budget}: recall, 0 where the budget is broken. Our 2 misses (yield, noise 0.3: 0.26 and 0.27) come from the noise itself: the true rule is selected.}
 \label{tab:main-summary}
 \end{table}

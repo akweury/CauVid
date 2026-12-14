@@ -10,17 +10,17 @@
 \cmidrule(lr){3-4}
 model & use of the 2 intervention pairs & normal & with noise & FA/min \\
 \midrule
-\multirow{2}{*}{rules (ours)} & none & 7 of 10 & 4 of 20 & 0.59 \\
- & drop shortcut rules, re-search & \textbf{10 of 10} & \textbf{18 of 20} & \textbf{0.06} \\
+\multirow{2}{*}{rules (ours)} & none & 8 of 11 & 4 of 22 & 0.57 \\
+ & drop shortcut rules, re-search & \textbf{11 of 11} & \textbf{20 of 22} & \textbf{0.06} \\
 \midrule
-\multirow{2}{*}{GBM} & none & 8 of 10 & 4 of 20 & 0.69 \\
- & ban the implicated atoms & 6 of 10 & 6 of 20 & 0.40 \\
+\multirow{2}{*}{GBM} & none & 9 of 11 & 5 of 22 & 0.64 \\
+ & ban the implicated atoms & 6 of 11 & 8 of 22 & 0.40 \\
 \midrule
 \multirow{2}{*}{Transformer} & none & -- & -- & -- \\
- & ban the implicated atoms & 8 of 10 & 8 of 20 & 0.40 \\
+ & ban the implicated atoms & 8 of 11 & 9 of 22 & 0.41 \\
 \bottomrule
 \end{tabular}
-\caption{\textbf{Before $\rightarrow$ after the interventions} (reversed test, same 30 settings as
+\caption{\textbf{Before $\rightarrow$ after the interventions} (reversed test, same 33 settings as
 Table~\ref{tab:main-summary}). \emph{In budget}: at most 0.25 false alarms per minute. With the same 2 pairs, the rules
 reach the budget almost everywhere; the black boxes gain little.}
 \label{tab:main-before-after}
