@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-13: p7 + rule-level deletion check (0.05) + share ranking: V1g g100 frozen flip 0.940 / 0.988 / 0.09 (eps 0), 0.952 / 0.913 / 0.06 (eps 0.1), invariant on the do arms; GBM / GBM+ban flip FA ~1.0. R = veh.v:{Brake & off<0.025 & z<43}. Open: ind FA 0.16. V2 tl100 unchanged.
 - 2026-12-13: language p7 (the user): centre / largest / lead removed, same-agent bound atoms (--pr_bind); also atomic deletion files (parallel-run JSONDecodeError). All V1g / V2 runs need a rerun in p7.
 - 2026-12-13: describe test on 200 deletion videos: tl100 eps 0.1 frozen 0.913 / 0.926 / 0.14 and invariant (GBM+ban 1.0 / 0.91 / 0); g100 regressed to 0.915 (veh.lead stems banned) -> share criterion --pr_int_desc_frac 0.5, rerun pending.
 - 2026-12-12: re-search after the ban works. V1g g100: frozen 0.993 / 0.993 / 0.01 (flip 0.972), invariant on the do arms; eps 0.1 beats every baseline. V2 tl100: frozen 1.0 at eps 0 (light rule recovered); at eps 0.1 noise-patch rules use unbanned selectors of the oncoming car (ban from only 2 pairs) -> describe-test over more deletion videos proposed.

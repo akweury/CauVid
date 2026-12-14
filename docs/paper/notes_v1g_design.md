@@ -311,3 +311,20 @@ The user: no designed concepts like "the largest / the nearest / the centre one"
   - `--pr_int_rule_frac` default 0.05 (H1 0.01, H1q 0.04 pass);
   - in the re-search, near copies are ranked by (bound - share), so the one least dependent on the distractor wins;
   - the md lists every kept rule with its share.
+
+### Rule check at 0.05 + share ranking (2026-12-13 23:0x; `*/sync/20261213-230*_conf_noise_*`), budget 0.25
+
+| g100 | test | frozen R | noint (18:19 run) | GBM | GBM+ban |
+|---|---|---|---|---|---|
+| eps 0 | ind | 0.891 / 0.986 / 0.16 | 0.720 / 0.986 / 0.51 | 0.682 / 1.000 / 0.66 | 0.698 / 1.000 / 0.59 |
+| eps 0 | flip | **0.940 / 0.988 / 0.09** | 0.613 / 0.988 / 0.87 | 0.590 / 0.994 / 1.01 | 0.575 / 0.994 / 1.05 |
+| eps 0.1 | ind | 0.927 / 0.901 / 0.10 | 0.693 / 0.943 / 0.56 | 0.705 / 0.965 / 0.56 | 0.690 / 0.965 / 0.58 |
+| eps 0.1 | flip | **0.952 / 0.913 / 0.06** | 0.564 / 0.913 / 0.98 | 0.584 / 0.913 / 0.92 | 0.583 / 0.913 / 0.91 |
+
+- **R** = `veh.v:{Brake & off<0.025 & z<43}`: one vehicle near the image centre line, braking, < 43 m (`off` = horizontal offset of the box centre; a lane-like descriptor the search chose itself, share 0.00).
+- **Do arms:** ped1 = ped0 = 1.000 / 1.000 / 0.00 (eps 0), 1.000 / 0.920 / 0.00 (eps 0.1). Invariant; the truck no longer matters.
+- **Rule check:** 2795 of 3307 rejected at 0.05. Every kept rule has share 0.00. Hypotheses: H1 0.01, H1n 0.45.
+- **Open: ind FA 0.16 at eps 0**, vs 0.02 for the hand H1 (`in_lane`). The do arms have FA 0, so it is not the truck of the do pairs. To check: which ind videos (D only? curved roads where `off<0.025` catches another car?), and R alone vs R + timing.
+- **Search-space growth:** 4826 -> 7754 atoms; pass 1 7 s, pass 2 31 s (see p7 first run).
+- **tl100: unchanged.** The light rule has no vehicle literal, so the rule check changes nothing. frozen eps 0.1: 0.913 / 0.926 / 0.14 vs GBM+ban 1.000 / 0.912 / 0.00.
+- g100 fban (former+ban) was not in the sync (still running or not synced).
