@@ -2611,6 +2611,9 @@ def main():
                         help="(2026-12-14) cause mode: ban the atom families the dropped rules use unless a rule that "
                              "follows the cause needs them, then search again (--pr_int_research); False: rule-level "
                              "drops only")
+    parser.add_argument("--pr_int_cause_rounds", type=int, default=3,
+                        help="(2026-12-14) cause families: at most this many re-searches; each bans the families of "
+                             "the rules the same pairs contradict in the new pool, until a round bans none")
     parser.add_argument("--pr_int_cause_pairs", type=int, default=1,
                         help="(2026-12-14) cause mode: drop a rule that alarms in the cause-off arm of at least this "
                              "many pairs. Default 1: that arm has no brake by construction, so one alarm there is a "
@@ -4051,20 +4054,24 @@ def main():
                     st_ += c0_[1] > 0
                     fo_ += (c1_[0] > 0) and not c0_[1] > 0
                 return fo_ > 0 and st_ == 0
-            implicated_ = {}
-            for j in np.nonzero(bad_i)[0]:
-                for a_ in Rk_[j]:
-                    for f_ in fams_of(a_):
-                        implicated_[f_] = implicated_.get(f_, 0) + 1
-            followers_ = np.nonzero((up_r > 0) & (dn_r == 0))[0]
-            acquit_ = {}
-            for j in followers_:
-                fs_ = set().union(*(fams_of(a_) for a_ in Rk_[j])) & set(implicated_)
-                for f_ in fs_:
-                    rest_ = [a_ for a_ in Rk_[j] if f_ not in fams_of(a_)]
-                    if not follows_(rest_):
-                        acquit_.setdefault(f_, text(rules[kept[j]]))
-            ban_f_ = sorted(f_ for f_ in implicated_ if f_ not in acquit_)
+            def cause_fams(Rk, bad, up, dn, kept_, rules_, text_, acquitted_before=()):
+                """(implicated families with counts, acquitted {family: rule}, banned families, followers) of a pool."""
+                imp_ = {}
+                for j in np.nonzero(bad)[0]:
+                    for a_ in Rk[j]:
+                        for f_ in fams_of(a_):
+                            imp_[f_] = imp_.get(f_, 0) + 1
+                fol_ = np.nonzero((up > 0) & (dn == 0))[0]
+                acq_ = {}
+                for j in fol_:
+                    fs_ = set().union(*(fams_of(a_) for a_ in Rk[j])) & set(imp_)
+                    for f_ in fs_:
+                        rest_ = [a_ for a_ in Rk[j] if f_ not in fams_of(a_)]
+                        if not follows_(rest_):
+                            acq_.setdefault(f_, text_(rules_[kept_[j]]))
+                ban_ = sorted(f_ for f_ in imp_ if f_ not in acq_ and f_ not in acquitted_before)
+                return imp_, acq_, ban_, fol_
+            implicated_, acquit_, ban_f_, followers_ = cause_fams(Rk_, bad_i, up_r, dn_r, kept, rules, text)
             int_ban = np.array([bool(fams_of(j) & set(ban_f_)) for j in range(len(names))], bool)
             uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
             bad_i = bad_i | uses_ban
@@ -4217,11 +4224,17 @@ def main():
                     hyp_sh_.append({"name": n_, "share": round(del_fn_([pos_of[a] for a in terms_[0]]), 3)})
             del_rep_["hyp"] = hyp_sh_
             del_rep_["videos"] = len(dpk1)
+        cause_iter_ = (args.pr_int_mode == "cause" and fam_rep is not None and fam_rep.get("mode") == "cause_family")
+        rounds_ = []                        # (2026-12-14) cause families: one entry per extra round
         if args.pr_int_research == "True" and fam_rep is not None and (int_ban.any() or del_fn_ is not None):
-            t_rs = time.time()
-            kept_txt1 = [text(rules[i]) for i in kept]
+          t_rs = time.time()
+          kept_txt1 = [text(rules[i]) for i in kept]
+          tr1_ = tr_rows
+          for round_ in range(max(1, args.pr_int_cause_rounds if cause_iter_ else 1)):
+            # (2026-12-14) cause mode: iterate implicate -> ban -> re-search -> contrast on the same pairs until a
+            # round bans no new family (tlc100: round 1 left oncoming-car STATE families that no dropped rule of the
+            # first pool used - veh:IncomLane, veh:Jun - so they were never implicated; flip FA 0.30 / 0.66)
             forbid_ = np.union1d(np.nonzero(int_ban[:bits["train"].K])[0], np.asarray(diag_ix, np.int64))
-            tr1_ = tr_rows
             trace2_ = {tg: {} for tg in trace_t} if trace_t else None
             rules2_ = _search_cached(forbid_, trace2_)
             pool_ = _pool(rules2_, trace2_, del_fn=del_fn_, del_out=del_rep_)
@@ -4261,6 +4274,29 @@ def main():
             if rr_["trace"]:
                 print(f"[Prim] trace after the re-search: "
                       + ", ".join(f"{r_['name']} {'kept' if r_['kept'] else '-'}" for r_ in rr_["trace"]), flush=True)
+            if not cause_iter_:
+                break
+            # (2026-12-14) next round: the families of this pool's contradicted rules (a family once acquitted
+            # stays acquitted: it is needed by a rule that follows the cause)
+            imp2_, acq2_, ban2f_, _fol2 = cause_fams(Rk2_, bad2_, up2_, dn2_, kept_pre_, rules, text,
+                                                      acquitted_before=set(fam_rep["acquitted"]))
+            for k_, v_ in acq2_.items():
+                fam_rep["acquitted"].setdefault(k_, v_)
+            new_f_ = [f_ for f_ in ban2f_ if f_ not in fam_rep["stems"]]
+            rounds_.append({"round": round_ + 2, "dropped_contrast": int(bad2_.sum()), "kept": len(kept),
+                            "implicated": dict(sorted(imp2_.items(), key=lambda kv: -kv[1])), "new_banned": new_f_,
+                            "kept_rules": [text(rules[i]) for i in kept][:40]})
+            fam_rep["rounds"] = rounds_
+            print(f"[Prim] cause families, round {round_ + 2}: {int(bad2_.sum())} rules contradicted; new banned "
+                  f"families: {', '.join(new_f_) or 'none'}", flush=True)
+            if not new_f_:
+                break
+            fam_rep["stems"] = sorted(set(fam_rep["stems"]) | set(new_f_))
+            int_ban = np.array([bool(fams_of(j) & set(fam_rep["stems"])) for j in range(len(names))], bool)
+            fam_rep["banned_atoms"] = int(int_ban.sum())
+            uses2_ = np.array([bool(int_ban[np.asarray(rules[i])].any()) for i in kept], bool) if len(kept) \
+                else np.zeros(0, bool)
+            kept = kept[~uses2_]             # (the last round: no re-search left, but no banned atom stays in R)
     if diag_ix:                 # the hypotheses' bound atoms: never features of the GBM / residual / timing
         int_ban = int_ban.copy()
         int_ban[diag_ix] = True
@@ -6267,6 +6303,10 @@ def main():
                        f"`{k}` {v}" for k, v in list(fr_["implicated"].items())[:30]), "",
                    "Acquitted (needed by): " + (", ".join(f"`{k}` (`{v}`)" for k, v in fr_["acquitted"].items())
                                                 or "none"), ""]
+            for rd_ in fr_.get("rounds", []):       # (2026-12-14) --pr_int_cause_rounds
+                md += [f"Round {rd_['round']}: {rd_['dropped_contrast']} rules of the new pool contradicted by the same "
+                       f"pairs; new banned families: " + (", ".join(f"`{x}`" for x in rd_["new_banned"]) or "none")
+                       + f"; {rd_['kept']} kept.", ""]
             fr_ = None
         if fr_ and fr_.get("mode") == "entity":
             md += [f"Entity (--pr_int_mode entity): the with-distractor arms re-read with its boxes deleted "
