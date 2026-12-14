@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-14 16:25: V1 rho 0.9 rerun (R-alone budget table): ours flip 1.000 / 0.00, 0.911 / 0.06, 0.694 / 0.09 (unchanged); noint 1.000 / 0.00, 0.911 / 0.54, 0.694 / 0.72 (was 1.36 / 1.42 with the old budget table: still fooled); former+ban 0.911 / 0.34, 0.720 / 0.49; flip eps 0 OOM again (40 GB card). Main tables: no dagger left; summary over 20 settings: ours 6/6 + 14/14 in budget, mean FA 0.05.
 - 2026-12-14 16:20: g60 former+ban eps 0.1 rerun: flip 0.942 / 0.17 (in budget). do(green) with cause families (one round): flip FA 0.00 / 0.30 / 0.66 (was 0.00 / 1.29 / 1.46); leftovers = oncoming-car state families not implicated in round 1. Summary table now 18 settings (ours 6/6 + 12/12 in budget).
 - 2026-12-14 16:03: V1 rho 1 frozen / noint rerun with the R-alone budget table: identical flip numbers (ours 1.000 / 1.000 / 0.00, 1.000 / 0.904 / 0.00, 0.872 / 0.694 / 0.15; noint 0.27 / 1.61 / 1.61); dagger removed from the rho 1 rows. eps 0.3: R +2 rules, do arms 0.710 / 0.700.
 - 2026-12-14 (late): v90_fban: 3 of 6 jobs (flip eps 0 / 0.3, ind eps 0.3) CUDA OOM on a 40 GB card (6 former jobs at once). int_chain.sh: FBAN_PAR (default 2) former jobs at a time; predict batch 1024. Rerun pending.
