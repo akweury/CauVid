@@ -343,3 +343,15 @@ Question: does a noisier cause make the shortcut look better in the data? From t
 ### 2026-12-14: g100 former+ban never finished on the CPU
 
 12 g100 prim_rules containers from 12-13 (18:xx, 22:xx, 23:xx; the fban runs whose results were "missing from the sync") were still running on gallus after 14-19 h, mostly at 100 % CPU (one thread), plus the 3 fban jobs of 12-14. The former baseline (baselines/prim_former.py) trained on the CPU only. Now it uses the GPU when the container has one: `FBAN_GPU=0` in int_chain -> `GPU=0` in conf_noise -> `run_roadpp_docker.sh --gpu 0`. frozen / noint / gban of the 12-14 grid finished (12:03-12:06).
+
+### g100 p7 grid with the new budget table (2026-12-14 13:45; `sumo_confg_100/sync/20261214-13451*_conf_noise_{frozen,noint}`), flip, budget 0.25
+
+| eps | frozen (R alone chosen) | noint | GBM | ind frozen |
+|---|---|---|---|---|
+| 0 | 1.000 / 0.988 / 0.00 | 0.613 / 0.988 / 0.87 | 0.590 / 0.994 / 1.01 | 0.993 / 0.986 / 0.01 |
+| 0.1 | 0.988 / 0.913 / 0.02 | 0.594 / 0.913 / 0.87 | 0.584 / 0.913 / 0.92 | 0.992 / 0.901 / 0.01 |
+| 0.3 | 1.000 / 0.699 / 0.00 | 0.504 / 0.711 / 0.97 | 0.529 / 0.763 / 1.03 | 0.990 / 0.709 / 0.01 |
+
+- frozen R = `veh.v:{Brake & off<0.025 & z<43}` at every eps; do arms invariant. The ind FA 0.16 is gone (R alone wins on val).
+- noint is fooled at every eps: eps 0 / 0.1 `veh.v:{Brake & closing>0.21 & z<43}` (no lane: the truck also matches), eps 0.3 `veh.any:out_lane & veh.v:{Brake@[0-5) & h<0.32 & z<57}` (do arm ped0 recall 0).
+- Noise table: H1's onset recall 0.98 -> 0.89 -> 0.70, precision 1.00; truck H3 0.97 at every eps. Same monotone mechanism as tl100.

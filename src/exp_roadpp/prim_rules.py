@@ -3851,8 +3851,12 @@ def main():
             hix = lab_i.index(args.pr_head) if args.pr_head in lab_i else None
             for p_ in pairs_i:
                 c_ = 0
-                for a_ in (1, 0):
-                    f_ = ds_i / "gt" / f"{p_}__ped{a_}_gt.json"
+                # (2026-12-14) do(cause): every on arm brakes, so count the brakes of the SOURCE video - turn the
+                # cause off where the effect happened (tl100: k = 2 drew one source without a brake, only one pair
+                # could show the shortcut alarming without the cause)
+                arms_ = ([dataset / "gt" / f"{p_}_gt.json"] if args.pr_int_mode == "cause" else
+                         [ds_i / "gt" / f"{p_}__ped{a_}_gt.json" for a_ in (1, 0)])
+                for f_ in arms_:
                     if hix is None or not f_.exists():
                         continue
                     fr_ = json.loads(f_.read_text())["data"]["frames"]

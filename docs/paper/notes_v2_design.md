@@ -227,3 +227,9 @@ oncoming car (it then brakes earlier, but farther away).
 - Budget table (the user agreed): R + timing's candidates are the corrector's thresholds above its lowest armed score (theta 0 = R's alarms held 6 s, not a corrector) plus R alone (preferred on a full tie; marked "(R alone)" in the table). Changes g100's 0.16 too.
 - Cause side: `run.py --do_target cause` existed (arm `__ped1` = ego red, `__ped0` = ego green, the oncoming car's light as in the source). New `--pr_int_mode cause` (auto when do_pairs.json says target cause): a kept rule that has a false episode in the cause-off arm of >= `--pr_int_pairs` (2) of the pairs whose on arm has more brakes is dropped. No describe / ban / re-search (nothing to delete). Expected: `tl.any:Red & ...` silent in the green arm; the oncoming-brake rules and the `!veh.any:Jun` patch rule (problem 2) alarm there.
 - int_chain: `DO_TARGET=cause` -> do-pairs `<name>_docause`, summaries `*_conf_noise_<run>_cause`; new run `gdata` (GBM with the do-pair rows, the fair baseline for a cause-side intervention: a ban is empty here).
+
+### 2026-12-14 13:40: tl100 rerun + first do(green) run
+
+- Distractor side with the new budget table: frozen flip eps 0.3 now 0.835 / 0.643 / 0.19 (R alone chosen; was 0.465 / 0.643 / 1.12). noint fooled at 0.1 / 0.3 (flip 0.00 / 0.00 / 1.65).
+- do(green), first run: ran (audit requested do(tl, veh); class tl), 2 pairs, 0 rules dropped: same R as noint (shortcut at eps 0.1 / 0.3). Cause: the k = 2 pairs had one source with the cause (D red) and one without (D green: the oncoming car drives through, nothing alarms in the green arm); the shortcut alarmed in the green arm of 1 pair, threshold 2. On all 200 pairs the evidence is clear (shortcut R: green-arm FA 1.50; sources with C: 3.00).
+- Fix: in cause mode the brakes-first order counts the brakes of the source video (turn the cause off where the effect happened), not of the arms (every red arm brakes).
