@@ -1,5 +1,5 @@
 # Fdb version 3
-["pdflatex"] 1797259277 "report_tables_standalone.tex" "report_tables_standalone.pdf" "report_tables_standalone" 1797259277
+["pdflatex"] 1797260668 "report_tables_standalone.tex" "report_tables_standalone.pdf" "report_tables_standalone" 1797260668
   "/usr/local/texlive/2022/texmf-dist/fonts/map/fontname/texfonts.map" 1577235249 3524 cb3e574dea2d1052e39280babc910dc8 ""
   "/usr/local/texlive/2022/texmf-dist/fonts/tfm/adobe/symbol/psyr.tfm" 1136768653 1408 5937f58aa508ea2cea4901c07d10f5fe ""
   "/usr/local/texlive/2022/texmf-dist/fonts/tfm/adobe/zapfding/pzdr.tfm" 1136768653 1528 f853c4d1b4e0550255e02831fdc8496f ""
@@ -44,11 +44,11 @@
   "/usr/local/texlive/2022/texmf-var/fonts/map/pdftex/updmap/pdftex.map" 1647878959 4410336 7d30a02e9fa9a16d7d1f8d037ba69641 ""
   "/usr/local/texlive/2022/texmf-var/web2c/pdftex/pdflatex.fmt" 1666086774 2826437 4aa4250f91def09d763985c9beea1c93 ""
   "/usr/local/texlive/2022/texmf.cnf" 1647878952 577 209b46be99c9075fd74d4c0369380e8c ""
-  "report_tables_standalone.aux" 1797259277 3139 f7f6fab84fbbc9aa9e0233c698c7ccb2 "pdflatex"
+  "report_tables_standalone.aux" 1797260668 3187 ba12273bc41eafd3d8075ef34f5c15e8 "pdflatex"
   "report_tables_standalone.tex" 1797258822 380 1b4d520c6faa9a8dc095d64acc2fbc43 ""
   "tab_horse_example.tex" 1797254762 1360 dee89ab4fc6add55a17cc2a948b6761c ""
-  "tab_main_fa.tex" 1797258402 6461 6e3a564173dbbd2ea2e694cfad52b10b ""
-  "tab_main_recall.tex" 1797258402 5331 bf8c93c9c5aab643793c6935b3b13b52 ""
+  "tab_main_fa.tex" 1797260668 6479 7b84c794a773942e019836ba9bac837f ""
+  "tab_main_recall.tex" 1797260650 5301 b83c650e2a2a1025540604ccfc079e60 ""
   "tab_main_summary.tex" 1797259277 1100 b9d16a95e469260f92d7b131dad21452 ""
   (generated)
   "report_tables_standalone.aux"
