@@ -1,0 +1,23 @@
+% Main table, summary: one row per model over the 17 finished settings (2026-12-14). Needs booktabs.
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{l cc ccc}
+\toprule
+& \multicolumn{2}{c}{in budget} & & & \\
+\cmidrule(lr){2-3}
+model & normal & with noise & FA/min & recall & recall in budget \\
+\midrule
+\textbf{ours (2 intervention pairs)} & \textbf{6 of 6} & \textbf{11 of 11} & \textbf{0.04} & \textbf{0.86} & \textbf{0.86} \\
+ours, no interventions & 3 of 6 & 1 of 11 & 0.82 & 0.78 & 0.22 \\
+GBM & 4 of 6 & 1 of 11 & 0.92 & 0.63 & 0.29 \\
+GBM + ban & 2 of 6 & 3 of 11 & 0.48 & \textbf{0.86} & 0.27 \\
+Transformer + ban & 5 of 6 & 5 of 11 & 0.46 & \textbf{0.86} & 0.52 \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Summary} over the 17 settings of Tables~\ref{tab:main-fa} and \ref{tab:main-recall} in which all
+models finished (reversed test). \emph{In budget}: settings with at most 0.25 false alarms (FA) per minute, without (6) and with (11)
+perception noise. \emph{Recall in budget}: recall, 0 where the budget is broken.}
+\label{tab:main-summary}
+\end{table}

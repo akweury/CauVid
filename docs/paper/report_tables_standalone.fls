@@ -180,6 +180,13 @@ INPUT /usr/local/texlive/2022/texmf-dist/fonts/tfm/public/cm/cmti10.tfm
 INPUT /usr/local/texlive/2022/texmf-dist/fonts/tfm/public/cm/cmbx10.tfm
 INPUT /usr/local/texlive/2022/texmf-dist/fonts/tfm/public/cm/cmbx10.tfm
 INPUT /usr/local/texlive/2022/texmf-dist/fonts/tfm/public/cm/cmti10.tfm
+INPUT ./tab_main_summary.tex
+INPUT ./tab_main_summary.tex
+INPUT ./tab_main_summary.tex
+INPUT tab_main_summary.tex
+INPUT ./tab_main_summary.tex
+INPUT ./tab_main_summary.tex
+INPUT tab_main_summary.tex
 INPUT ./tab_main_fa.tex
 INPUT ./tab_main_fa.tex
 INPUT ./tab_main_fa.tex
