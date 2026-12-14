@@ -2606,7 +2606,12 @@ def main():
     parser.add_argument("--pr_int_pairs", type=int, default=2,
                         help="pair mode: drop a rule if |pairs where it alarms more with the distractor - pairs where "
                              "it alarms more without| >= this, over the pairs whose two arms have the same onsets; cause "
-                             "mode: drop a rule that alarms in the cause-off arm of at least this many pairs")
+                             "mode: see --pr_int_cause_pairs")
+    parser.add_argument("--pr_int_cause_pairs", type=int, default=1,
+                        help="(2026-12-14) cause mode: drop a rule that alarms in the cause-off arm of at least this "
+                             "many pairs. Default 1: that arm has no brake by construction, so one alarm there is a "
+                             "certain counterexample (with 2, a shortcut variant that alarmed in 1 of 2 pairs survived "
+                             "into R on tlc100: flip FA 1.87)")
     parser.add_argument("--pr_envs", type=str, default="",
                         help="rule-level invariance (2026-12-07): comma list of further exps (e.g. sumo_ego_l0) whose "
                              "train / val videos join the search and the keep test as environments of their own; a "
@@ -3996,7 +4001,7 @@ def main():
         prec_i = np.where(ep_ > 0, acc_r[:, 0] / np.maximum(ep_, 1), np.nan)
         fam_rep = None
         if args.pr_int_mode == "cause":
-            bad_i = dn_r >= args.pr_int_pairs
+            bad_i = dn_r >= args.pr_int_cause_pairs
         elif args.pr_int_mode in ("pair", "family", "entity"):
             bad_i = (np.abs(up_r - dn_r) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk_), bool)
         else:
@@ -4098,7 +4103,7 @@ def main():
                        1) / FPS / 60
         int_rep = {"family": fam_rep, "dataset": args.pr_int, "pairs": len(pairs_i), "videos": len(paths_i), "onsets": n_on_i,
                    "prec": args.pr_int_prec, "seed": args.pr_int_seed, "kept_before": len(kept),
-                   "mode": args.pr_int_mode, "min_pairs": args.pr_int_pairs, "pairs_same_onsets": n_pairs_ok,
+                   "mode": args.pr_int_mode, "min_pairs": (args.pr_int_cause_pairs if args.pr_int_mode == "cause" else args.pr_int_pairs), "pairs_same_onsets": n_pairs_ok,
                    "dropped": int(bad_i.sum()), "silent": int((ep_ == 0).sum()),
                    "dropped_rules": sorted(({"rule": text(rules[kept[j]]), "int_true": int(acc_r[j, 0]),
                                              "int_false": int(acc_r[j, 1]), "val_precision": float(vprec[kept[j]]),
@@ -4112,7 +4117,7 @@ def main():
         kept = kept[~bad_i]
         print(f"[Prim] interventions (--pr_int {args.pr_int}): {len(pairs_i)} pairs, {len(paths_i)} videos, {n_on_i} "
               f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted ("
-              + (f"alarm in the cause-off arm of >= {args.pr_int_pairs} of {n_pairs_ok} pairs"
+              + (f"alarm in the cause-off arm of >= {args.pr_int_cause_pairs} of {n_pairs_ok} pairs"
                  if args.pr_int_mode == "cause" else
                  f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode in ("pair", "family", "entity")
                  else f"event precision < {args.pr_int_prec}")

@@ -233,3 +233,7 @@ oncoming car (it then brakes earlier, but farther away).
 - Distractor side with the new budget table: frozen flip eps 0.3 now 0.835 / 0.643 / 0.19 (R alone chosen; was 0.465 / 0.643 / 1.12). noint fooled at 0.1 / 0.3 (flip 0.00 / 0.00 / 1.65).
 - do(green), first run: ran (audit requested do(tl, veh); class tl), 2 pairs, 0 rules dropped: same R as noint (shortcut at eps 0.1 / 0.3). Cause: the k = 2 pairs had one source with the cause (D red) and one without (D green: the oncoming car drives through, nothing alarms in the green arm); the shortcut alarmed in the green arm of 1 pair, threshold 2. On all 200 pairs the evidence is clear (shortcut R: green-arm FA 1.50; sources with C: 3.00).
 - Fix: in cause mode the brakes-first order counts the brakes of the source video (turn the cause off where the effect happened), not of the arms (every red arm brakes).
+
+### 2026-12-14 evening: do(green) rerun with source-brake ordering, and the cause-side threshold
+- Pairs now informative (H1 red: follows 2 / alarms with the cause off 0; H3 oncoming brakes: 0 / 2); 63 of 199 kept rules dropped. But `veh.v:{Brake@[5-20) & hw<7.1@[5-20) & hw>=5.2}` alarmed in the green arm of < 2 pairs, survived and entered R: flip R + T 0.420 / 0.892 / 1.87 (eps 0.1), 0.360 / 0.580 / 1.57 (0.3). gdata (GBM + do rows): 1.64 / 1.66.
+- Fix: `--pr_int_cause_pairs` (default 1) replaces `--pr_int_pairs` in cause mode. The cause-off arm has no brake by construction, so one alarm there is a certain counterexample. Rerun tlc100 frozen + gdata pending.
