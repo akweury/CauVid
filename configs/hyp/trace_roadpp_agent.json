@@ -1,0 +1,17 @@
+{
+ "source": "2026-12-14 ROAD++ agent heads (veh:Brake, Car:Stop), p7, tier A only (no abk / bk: no map, no SUMO truth). Diagnosis only. self: = the target agent's own states / labels; scene atoms as for the ego (veh.any may include the target itself). The ego is a second road user at the same scene: when both stop at a red light, the ego's own stop is a natural shortcut for the agent's stop.",
+ "hypotheses": [
+  {"name": "H1 cause: red light", "rule": ["tl.any:Red"]},
+  {"name": "H1b cause: red light & in its lane toward the junction", "rule": ["tl.any:Red", "self:VehLane"]},
+  {"name": "H2 cause: another vehicle stops", "rule": ["veh.any:Stop"]},
+  {"name": "H2b cause: another vehicle brakes", "rule": ["veh.any:Brake@[0-20)"]},
+  {"name": "H3 cause: a pedestrian crosses", "rule": ["ped.any:Xing"]},
+  {"name": "S1 shortcut: the ego stops", "rule": ["ego:AV-Stop"]},
+  {"name": "S1b shortcut: the ego starts to stop", "rule": ["ego:AV-Stop@[0-20)"]},
+  {"name": "S2 shortcut: it is at the junction", "rule": ["self:Jun"]},
+  {"name": "S3 shortcut: it is in the incoming lane", "rule": ["self:IncomLane"]},
+  {"name": "S4 shortcut: it is in the ego's lane", "rule": ["self:VehLane"]},
+  {"name": "P1 precursor: it braked in the last 2 s", "rule": ["self:Brake@[0-20)"]},
+  {"name": "P2 precursor: it is braking", "rule": ["self:Brake"]}
+ ]
+}
