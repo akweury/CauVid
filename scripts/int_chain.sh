@@ -27,7 +27,9 @@ bash scripts/preflight.sh $NAME ${NAME}_flip; pf=$?
 log "waiting for the atoms split.json of $NAME and ${NAME}_flip (2026-12-12: the flip runs were skipped when only $NAME waited) and the generation"
 until [ -f "$ROOT/$NAME/step_dataset_output/atoms/split.json" ] && \
       [ -f "$ROOT/${NAME}_flip/step_dataset_output/atoms/split.json" ] && \
-      grep -qE '"stop": "(targets|--num)' "$DATA/$NAME/meta/generation.json" 2>/dev/null; do sleep 120; done
+      { grep -qE '"stop": "(targets|--num)' "$DATA/$NAME/meta/generation.json" 2>/dev/null || \
+        ! grep -q '"stop"' "$DATA/$NAME/meta/generation.json" 2>/dev/null; }; do sleep 120; done
+# (2026-12-14) a dataset from before 2026-12-12 (E1, B1b) has no "stop" in generation.json: complete, no wait
 log "dataset ready"
 
 if [ -f "$DATA/$DO/meta/do_split.json" ]; then
@@ -40,7 +42,9 @@ else
 fi
 [ -f "$DATA/$DO/meta/do_split.json" ] || { log "no do_split.json after the do step"; exit 1; }
 
-B="--pr_audit True --pr_audit_ref configs/hyp/audit_$CFG.json --pr_hyp configs/hyp/trace_$CFG.json --pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_cs_cause_agent $CAUSE"
+B="--pr_audit True --pr_audit_ref configs/hyp/audit_$CFG.json --pr_hyp configs/hyp/trace_$CFG.json --pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75"
+# (2026-12-14) CAUSE=none: the cause is not an agent (E1: junction control, bk) - no strongest-shortcut CS run
+[ "$CAUSE" != none ] && B="$B --pr_cs_cause_agent $CAUSE"
 I="--pr_int $DO --pr_int_agent $DIST --pr_int_class $CLASS --pr_int_k 2 --pr_int_on_request True"
 for T in $RUNS; do
   case $T in

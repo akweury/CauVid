@@ -44,12 +44,12 @@ Columns:
 
 | id | gen | scene | do | CS | method | no-int | GBM | GBM+int | former | notes |
 |---|---|---|---|---|---|---|---|---|---|---|
-| E1 | ✅ | ✅ | ✅ | ✅ 0.49-0.66 (rho 1), 0.03-0.52 (rho 0.9) | ✅ | ⬜ | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_confounding_noise.md` |
-| B1 | ✅ | ✅ | ✅ 0 / 40 changed | ⚠️ 0.00 (rho 1 and 0.9, every eps): not confounded at the events | ✅ | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14 |
-| B1b | ✅ | ✅ | ✅ 2 / 46 changed | ⚠️ 0.02-0.07 (rho 1 and 0.9): weak at the events | ✅ | ✅ flipped FA 0.13-0.56 | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 10-17 |
-| V1 | ✅ (felis; 3009 videos, train 2040 / val 360 / ind 281 / flip 327) | ✅ small run 3 | ✅ 0 / 100 changed (200 pairs, ego deviation 0) | ✅ 1.00 (rho 1), 0.00-0.79 (rho 0.9) | ✅ binding passes: P 1.00, FA 0 (rho 1) | ✅ fooled with noise (FA 1.61) | ✅ rho 1 fooled (flipped R 0.00, FA 1.53); rho 0.9 perfect | ✅ ban recovers; data does not | ✅ none fooled; ban recovers | `notes_v1_design.md` |
-| V1g | ✅ (2389 train / 422 val / 325 ind / 384 flip per R_s) | ✅ small run 3 | ⬜ | ⬜ | ⬜ default run: P 0.95-0.99, FA <= 0.07; R_s 1: distance literal bound to the truck (`veh.largest:out_lane`) | ⬜ | ✅ fooled at R_s 1 (flip P 0.54, FA 0.88); 0.8 / 0.6 ok | ⬜ | ⬜ | `notes_v1g_design.md` |
-| V2 | 🔄 full generation (rho 1 / 0.9) | ✅ small run (6 / 6 criteria) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `notes_v2_design.md` |
+| E1 | ✅ | ✅ | ✅ | ✅ 0.49-0.66 (rho 1), 0.03-0.52 (rho 0.9) | ⚠️ old rule language; p7 rerun 🔄 | ⬜ (p7 rerun) | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_confounding_noise.md`; 2026-12-14: p7 rerun of the int chain (frozen / noint / gban / fban, eps 0 / 0.1 / 0.3) |
+| B1 | ✅ | ✅ | ✅ 0 / 40 changed | ⚠️ 0.00 (rho 1 and 0.9, every eps): not confounded at the events | ✅ (old language) | ⬜ | ✅ | ⬜ | ⬜ | `notes_b1_design.md` sec. 1-9, 14; not rerun in p7 (too weakly confounded to be a benchmark) |
+| B1b | ✅ | ✅ | ✅ 2 / 46 changed | ⚠️ 0.02-0.07 (rho 1 and 0.9): weak at the events | ⚠️ old rule language; p7 rerun 🔄 | ✅ flipped FA 0.13-0.56 (old) | ✅ | ✅ ban / data / balance | ✅ none / ban | `notes_b1_design.md` sec. 10-17; 2026-12-14: p7 rerun of the int chain |
+| V1 | ✅ | ✅ | ✅ 0 / 100 changed | ✅ 1.00 (rho 1), 0.00-0.79 (rho 0.9) | ⚠️ p7 grid done, budget table before the R-alone fix: frozen / noint rerun 🔄 | ⚠️ same | ✅ fooled at rho 1 (flip FA 1.5-1.7) | ✅ ban | ✅ ban rho 1; rho 0.9 eps 0 / 0.3 rerun 🔄 (OOM) | `notes_v1_design.md` |
+| V1g | ✅ R_s 1 / 0.8 / 0.6 | ✅ | ✅ | ✅ noise table (truck 0.96) | ✅ R_s 1 / 0.8 / 0.6 x eps 0 / 0.1 / 0.3: flip FA <= 0.06 | ✅ fooled at R_s 1 / 0.8 | ✅ | ✅ ban | ✅ ban; R_s 0.6 eps 0.1 rerun 🔄 (OOM) | `notes_v1g_design.md` |
+| V2 | ✅ rho 1 / 0.9 | ✅ | ✅ do(remove) + do(green) | ✅ noise table | ✅ rho 1 (flip FA 0.19 with noise) / 0.9 (0.00) | ✅ fooled with noise | ✅ | ✅ ban; data (do(green)) fooled | ✅ ban | `notes_v2_design.md`; do(green) with cause families 🔄 |
 | V3 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | V4 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | M1 | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
