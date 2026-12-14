@@ -7,7 +7,7 @@
 source "$(dirname "$0")/storage_env.sh"
 R=${R:-100}; PREFIX=${PREFIX:-sumo_confg_}; CFG=${CFG:-confg}
 CAUSE=${CAUSE:-vehc}; DIST=${DIST:-vehd}; CLASS=${CLASS:-veh}
-NOISE_ARG=${NOISE_ARG:-"--pr_obj_drop vehc:"}; NOISES=${NOISES:-"0 0.1"}; WORKERS=${WORKERS:-12}
+NOISE_ARG=${NOISE_ARG:-"--pr_obj_drop vehc:"}; NOISES=${NOISES:-"0 0.1 0.3"}  # (2026-12-14) + 0.3; WORKERS=${WORKERS:-12}
 TAG0=${TAG0:-g$R}               # screen names <TAG0>_<tag>
 RUNS=${RUNS:-"frozen noint gban fban"}   # (2026-12-12) which of the four runs
 NAME=$PREFIX$R

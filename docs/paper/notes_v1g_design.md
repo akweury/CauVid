@@ -332,3 +332,10 @@ The user: no designed concepts like "the largest / the nearest / the centre one"
 ### 2026-12-14: budget-table threshold tie-break (g100 ind FA/min 0.16)
 
 g100 frozen, ind test, budget 0.25: R alone 0.993 / 0.986 / 0.01, R + timing at its default threshold 1.000 / 0.972 / 0.00, but R + timing in the budget table 0.891 / 0.986 / 0.16 (the same at every budget). Cause: `timed_budgets.pick` ranks (val detections, -val FA/min); val FA/min was 0 for many thresholds, the ascending scan kept the first = loosest one, which adds false alarms on test. Fix: on a full tie the strictest threshold (also for the GBM's val / test thresholds). Not a shortcut problem; the rule itself has FA/min 0.01.
+
+### 2026-12-14: cause vs shortcut per eps (scripts/noise_table.py, appended to every conf_noise summary)
+
+Question: does a noisier cause make the shortcut look better in the data? From the existing runs (eps 0 / 0.1; eps 0.3 added to int_chain's default):
+- g100 (frozen 12-13 23:07): the noise lowers the true cause's onset recall, not its precision. H1 train / val P stays 1.00, but recall 0.98 / 0.99 -> 0.89 / 0.90. H3 truck brakes stays at 1.00, recall 0.97 / 0.96. So at eps 0.1 the shortcut covers more train onsets than the true rule at equal precision.
+- tl100 (noint 12-13 18:14): red already has a low rule precision at eps 0 (0.51; red is on long after the brake), oncoming brakes 0.97; eps 0.1 lowers red's recall 1.00 -> 0.89. noint switches from `tl.v:{Red & tau<6 & ...}` (eps 0) to `veh.v:{Brake & h<0.08 & z>=47}` (eps 0.1; do arm ped0 recall 0.00, flip 0.00 / 0.00 / 1.65).
+- Two points only, one seed; the monotone claim needs eps 0.3.

@@ -63,5 +63,8 @@ for R in $RHOS; do
       fi
     done; done
   } > "$OUT/summary.md"
+  # (2026-12-14) cause vs shortcut hypotheses per eps, R, do arms, flip (stdlib python on the host)
+  { echo; python3 scripts/noise_table.py "$OUT" "$PREFIX$R" "$NOISES"; } > "$OUT/noise_table.md" 2>&1 || true
+  cat "$OUT/noise_table.md" >> "$OUT/summary.md"
   log "rho $R: $OUT/summary.md (./sync_results.sh -e $PREFIX$R)"
 done
