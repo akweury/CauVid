@@ -53,10 +53,14 @@ for T in $RUNS; do
     gdata) X="$B $I --pr_gbm_int data" ;;
     gban) X="$B $I --pr_gbm_int ban" ;;
     fban) X="$B $I --pr_baseline_model former --pr_gbm_int ban" ;;
+    fplain) X="$B --pr_do_eval_from $DO --pr_baseline_model former" ;;   # (2026-12-14) the Transformer without
+                                    # the intervention information (as noint for the rules, plain GBM for the GBM)
   esac
-  G=none; [ $T = fban ] && G=${FBAN_GPU:-none}     # (2026-12-14) the former on a GPU: FBAN_GPU=0
+  G=none; case $T in fban|fplain) G=${FBAN_GPU:-none} ;; esac     # (2026-12-14) the former on a GPU: FBAN_GPU=0
   # (2026-12-14) at most FBAN_PAR former jobs at once on that GPU: 6 at once ran out of memory (40 GB and 80 GB cards)
-  P=${PAR:-8}; [ $T = fban ] && P=${FBAN_PAR:-2}
-  screen -dmS ${TAG0}_$T bash -c "PAR=$P GPU=$G PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh; exec bash"
-  log "started screen ${TAG0}_$T"
+  P=${PAR:-8}; case $T in fban|fplain) P=${FBAN_PAR:-2} ;; esac
+  C="PAR=$P GPU=$G PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh"
+  # (2026-12-14) FG=1: run in this shell, one after the other (several datasets queued on one GPU without OOM)
+  if [ "${FG:-0}" = 1 ]; then log "running ${TAG0}_$T"; bash -c "$C"; log "done ${TAG0}_$T"
+  else screen -dmS ${TAG0}_$T bash -c "$C; exec bash"; log "started screen ${TAG0}_$T"; fi
 done
