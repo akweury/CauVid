@@ -13,6 +13,7 @@ experiment & conf. & noise & \textbf{ours} & no int. & GBM & GBM+ban & Transf.+b
 truck$^\dagger$ & 1 & 0 & \cellcolor[RGB]{129,199,132}\textbf{1.00} & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{129,199,132}1.00 \\
 truck$^\dagger$ & 1 & 0.1 & \cellcolor[RGB]{179,221,181}\textbf{0.90} & \cellcolor[RGB]{179,221,181}0.90 & \cellcolor[RGB]{239,154,154}0.01 & \cellcolor[RGB]{179,221,181}0.90 & \cellcolor[RGB]{179,221,181}0.90 \\
 truck$^\dagger$ & 1 & 0.3 & \cellcolor[RGB]{251,231,231}\textbf{0.69} & \cellcolor[RGB]{251,231,231}0.69 & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{251,231,231}0.69 & \cellcolor[RGB]{251,231,231}0.69 \\
+\cmidrule(l){2-8}
 truck$^\dagger$ & 0.9 & 0 & \cellcolor[RGB]{129,199,132}\textbf{1.00} & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \run \\
 truck$^\dagger$ & 0.9 & 0.1 & \cellcolor[RGB]{174,219,176}\textbf{0.91} & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \run \\
 truck$^\dagger$ & 0.9 & 0.3 & \cellcolor[RGB]{251,231,231}\textbf{0.69} & \cellcolor[RGB]{251,231,231}0.69 & \cellcolor[RGB]{253,243,243}0.72 & \cellcolor[RGB]{253,243,243}0.72 & \run \\
@@ -20,12 +21,23 @@ truck$^\dagger$ & 0.9 & 0.3 & \cellcolor[RGB]{251,231,231}\textbf{0.69} & \cellc
 close lead & 1 & 0 & \cellcolor[RGB]{134,201,137}\textbf{0.99} & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{134,201,137}0.99 \\
 close lead & 1 & 0.1 & \cellcolor[RGB]{174,219,176}\textbf{0.91} & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 \\
 close lead & 1 & 0.3 & \cellcolor[RGB]{252,235,235}\textbf{0.70} & \cellcolor[RGB]{252,239,239}0.71 & \cellcolor[RGB]{250,253,250}0.76 & \cellcolor[RGB]{252,235,235}0.70 & \cellcolor[RGB]{252,235,235}0.70 \\
-close lead & 0.8, 0.6 & all & \run & \run & \run & \run & \run \\
+\cmidrule(l){2-8}
+close lead & 0.8 & 0 & \cellcolor[RGB]{134,201,137}\textbf{0.99} & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{134,201,137}0.99 \\
+close lead & 0.8 & 0.1 & \cellcolor[RGB]{169,217,171}\textbf{0.92} & \cellcolor[RGB]{164,215,166}0.93 & \cellcolor[RGB]{159,212,162}0.94 & \cellcolor[RGB]{159,212,162}0.94 & \cellcolor[RGB]{179,221,181}0.90 \\
+close lead & 0.8 & 0.3 & \cellcolor[RGB]{251,231,231}\textbf{0.69} & \cellcolor[RGB]{250,253,250}0.76 & \cellcolor[RGB]{245,251,245}0.77 & \cellcolor[RGB]{250,253,250}0.76 & \cellcolor[RGB]{255,255,255}0.75 \\
+\cmidrule(l){2-8}
+close lead & 0.6 & 0 & \cellcolor[RGB]{134,201,137}\textbf{0.99} & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{134,201,137}0.99 \\
+close lead & 0.6 & 0.1 & \cellcolor[RGB]{169,217,171}\textbf{0.92} & \cellcolor[RGB]{159,212,162}0.94 & \cellcolor[RGB]{144,206,147}0.97 & \cellcolor[RGB]{159,212,162}0.94 & \run \\
+close lead & 0.6 & 0.3 & \cellcolor[RGB]{252,239,239}\textbf{0.71} & \cellcolor[RGB]{240,248,240}0.78 & \cellcolor[RGB]{235,246,235}0.79 & \cellcolor[RGB]{245,251,245}0.77 & \cellcolor[RGB]{235,246,235}0.79 \\
 \midrule
 red light & 1 & 0 & \cellcolor[RGB]{129,199,132}\textbf{1.00} & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 \\
 red light & 1 & 0.1 & \cellcolor[RGB]{179,221,181}\textbf{0.90} & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{239,154,154}0.05 & \cellcolor[RGB]{200,230,201}0.86 & \cellcolor[RGB]{184,224,186}0.89 \\
 red light & 1 & 0.3 & \cellcolor[RGB]{248,211,211}\textbf{0.64} & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{239,154,154}0.01 & \cellcolor[RGB]{248,211,211}0.64 & \cellcolor[RGB]{247,207,207}0.63 \\
-red light & 0.9 & all & \run & \run & \run & \run & \run \\
+\cmidrule(l){2-8}
+red light & 0.9 & 0 & \cellcolor[RGB]{129,199,132}\textbf{1.00} & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 \\
+red light & 0.9 & 0.1 & \cellcolor[RGB]{184,224,186}\textbf{0.89} & \cellcolor[RGB]{184,224,186}0.89 & \cellcolor[RGB]{184,224,186}0.89 & \cellcolor[RGB]{179,221,181}0.90 & \cellcolor[RGB]{179,221,181}0.90 \\
+red light & 0.9 & 0.3 & \cellcolor[RGB]{247,207,207}\textbf{0.63} & \cellcolor[RGB]{249,215,215}0.65 & \cellcolor[RGB]{249,219,219}0.66 & \cellcolor[RGB]{248,211,211}0.64 & \cellcolor[RGB]{245,190,190}0.59 \\
+\cmidrule(l){2-8}
 red light, do(green) & 1 & all & \run & -- & -- & -- & -- \\
 \bottomrule
 \end{tabular}
