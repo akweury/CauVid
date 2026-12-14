@@ -1,45 +1,38 @@
 {
  "true": [
   {
-   "name": "H1 lead brakes & moving [0-20)",
+   "name": "H1 lead brakes & moving [0-20): one vehicle in my lane braking",
    "rule": [
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "H1 lead brakes & moving [10-20)",
    "rule": [
-    "veh.lead:Brake@[10-20)",
+    "veh.v:{Brake@[10-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "H1 lead brakes [0-20)",
    "rule": [
-    "veh.lead:Brake@[0-20)"
-   ]
-  },
-  {
-   "name": "H1 centre vehicle brakes & moving",
-   "rule": [
-    "veh.centre:Brake@[0-20)",
-    "ego:AV-Mov"
+    "veh.v:{Brake@[0-20) & in_lane}"
    ]
   }
  ],
  "shortcut": [
   {
-   "name": "S largest vehicle (the truck) brakes & moving",
+   "name": "S truck brakes & moving: a vehicle out of my lane braking",
    "rule": [
-    "veh.largest:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "S largest vehicle brakes [10-20) & moving",
+   "name": "S truck brakes [10-20) & moving",
    "rule": [
-    "veh.largest:Brake@[10-20)",
+    "veh.v:{Brake@[10-20) & out_lane}",
     "ego:AV-Mov"
    ]
   },

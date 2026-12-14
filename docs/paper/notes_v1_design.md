@@ -229,3 +229,7 @@ brakes it.
 - Next: `scripts/fp_by_cell.py` on the server (FA per (cause, distractor) cell, N 20 vs N 100) confirms the cell.
   Then find the mechanism, and test the rule's *firing* in the re-simulated do arms (do(truck) present vs absent),
   not only the truck's atoms.
+
+## 2026-12-14: hypothesis files in language p7
+
+`audit_confv.json` / `trace_confv.json` rewritten without ranking selectors: lead brakes = `veh.v:{Brake@w & in_lane}`, truck brakes = `veh.v:{Brake@w & out_lane}` (same vehicle); the `veh.centre:` hypotheses dropped (no p7 form); new H3u unbound `veh.any:Brake & veh.any:in_lane` (two vehicles; the binding's control). All p6 V1 results (selectors `veh.lead` / `veh.largest`) must be rerun in p7; data and do-pairs stay. Also `audit_conf.json` (E1): `ped.largest:latm<14` -> `ped.any:latm<14`.

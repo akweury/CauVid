@@ -1,31 +1,24 @@
 {
- "source": "2026-12-11 V1 (sumo_confv_<rho>, --confound_kind vehveh): cause = the lead car vehc braking in the ego's lane (the ego brakes by R3); distractor = a truck vehd in the adjacent lane braking at the same moment (never in the ego's lane). Both are veh: the atom family Brake is shared; only the selector (lead / centre vs largest / any) tells them apart.",
+ "source": "2026-12-11 V1 (sumo_confv_<rho>, --confound_kind vehveh): cause = the lead car vehc braking in the ego's lane (the ego brakes by R3); distractor = a truck vehd in the adjacent lane braking at the same moment (never in the ego's lane). Both are veh: the atom family Brake is shared. 2026-12-14, language p7 (no ranking selectors): only the same-vehicle binding (Brake & in_lane vs Brake & out_lane) tells them apart.",
  "rules": [
   {
    "name": "P1 true: lead brakes, moving",
    "rule": [
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "P2 true: lead brakes 1-2 s ago",
    "rule": [
-    "veh.lead:Brake@[10-20)",
+    "veh.v:{Brake@[10-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
-   "name": "P3 true: centre vehicle brakes",
+   "name": "P4 shortcut: truck brakes",
    "rule": [
-    "veh.centre:Brake@[0-20)",
-    "ego:AV-Mov"
-   ]
-  },
-  {
-   "name": "P4 shortcut: largest vehicle (truck) brakes",
-   "rule": [
-    "veh.largest:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
     "ego:AV-Mov"
    ]
   },
@@ -48,21 +41,14 @@
   {
    "name": "H1 cause: lead brakes",
    "rule": [
-    "veh.lead:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
   {
    "name": "H1b cause, 1-2 s before",
    "rule": [
-    "veh.lead:Brake@[10-20)",
-    "ego:AV-Mov"
-   ]
-  },
-  {
-   "name": "H1c cause: centre vehicle brakes",
-   "rule": [
-    "veh.centre:Brake@[0-20)",
+    "veh.v:{Brake@[10-20) & in_lane}",
     "ego:AV-Mov"
    ]
   },
@@ -70,19 +56,27 @@
    "name": "H2 cause OR confounder",
    "any_of": [
     [
-     "veh.lead:Brake@[0-20)",
+     "veh.v:{Brake@[0-20) & in_lane}",
      "ego:AV-Mov"
     ],
     [
-     "veh.largest:Brake@[0-20)",
+     "veh.v:{Brake@[0-20) & out_lane}",
      "ego:AV-Mov"
     ]
    ]
   },
   {
-   "name": "H3 confounder: largest vehicle (truck) brakes",
+   "name": "H3 confounder: truck brakes",
    "rule": [
-    "veh.largest:Brake@[0-20)",
+    "veh.v:{Brake@[0-20) & out_lane}",
+    "ego:AV-Mov"
+   ]
+  },
+  {
+   "name": "H3u unbound: some vehicle brakes & some vehicle in my lane (two vehicles)",
+   "rule": [
+    "veh.any:Brake@[0-20)",
+    "veh.any:in_lane",
     "ego:AV-Mov"
    ]
   },
