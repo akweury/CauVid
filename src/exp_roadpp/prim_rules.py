@@ -2607,6 +2607,10 @@ def main():
                         help="pair mode: drop a rule if |pairs where it alarms more with the distractor - pairs where "
                              "it alarms more without| >= this, over the pairs whose two arms have the same onsets; cause "
                              "mode: see --pr_int_cause_pairs")
+    parser.add_argument("--pr_int_cause_family", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-14) cause mode: ban the atom families the dropped rules use unless a rule that "
+                             "follows the cause needs them, then search again (--pr_int_research); False: rule-level "
+                             "drops only")
     parser.add_argument("--pr_int_cause_pairs", type=int, default=1,
                         help="(2026-12-14) cause mode: drop a rule that alarms in the cause-off arm of at least this "
                              "many pairs. Default 1: that arm has no brake by construction, so one alarm there is a "
@@ -4006,6 +4010,68 @@ def main():
             bad_i = (np.abs(up_r - dn_r) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk_), bool)
         else:
             bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
+        if args.pr_int_mode == "cause" and args.pr_int_cause_family == "True" and len(Rk_):
+            # (2026-12-14) the cause-side verdict generalised to atom families, as the distractor side does (a
+            # rule-level test only refutes the rules that fire on the k pairs: tlc100 kept oncoming-brake variants that
+            # were silent on its 2 pairs, flip FA 1.29 / 1.46). A family (agent group + primitive, selector, cut and
+            # window ignored; a bound atom has one per literal: veh.v:{Brake & hw<7.1} -> veh:Brake, veh:hw) is
+            # implicated when a dropped rule uses it, and acquitted when a rule that follows the cause (alarms in an
+            # on arm, never in an off arm) needs it: without that family's atoms the rest of the rule no longer
+            # follows (it alarms in an off arm, or is empty). Implicated and not acquitted -> banned; every kept rule
+            # with a banned atom is dropped and the search runs again without them (--pr_int_research).
+            fam_cache_ = {}
+
+            def fams_of(j_):
+                if j_ not in fam_cache_:
+                    b_ = names[j_].lstrip("!")
+                    g_, _s, rest_ = b_.partition(".")
+                    out_ = set()
+                    if (g_ in GROUPS or g_ == "tl") and ":" in rest_:
+                        body_ = rest_.split(":", 1)[1]
+                        lits_ = body_[1:-1].split(" & ") if body_.startswith("{") and body_.endswith("}") else [body_]
+                        for l_ in lits_:
+                            st_ = re.sub(r"(>=|<|>)$", "", atom_parts(l_.strip())[0])
+                            out_.add(f"{g_}:{st_}")
+                    fam_cache_[j_] = frozenset(out_)
+                return fam_cache_[j_]
+
+            def follows_(r_):
+                """(follows in >= 1 pair, alarms in no off arm) of the conjunction r_ on the pairs."""
+                if not r_:
+                    return False
+                fo_ = st_ = 0
+                for p_ in pairs_i:
+                    v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
+                    if v1 not in xs_i or v0 not in xs_i or on_v[v1] <= on_v[v0]:
+                        continue
+                    c1_ = event_counts(xs_i[v1][0][:, r_].all(1), xs_i[v1][1], xs_i[v1][2], args.pr_episode_gap,
+                                       args.pr_event_lead)
+                    c0_ = event_counts(xs_i[v0][0][:, r_].all(1), xs_i[v0][1], xs_i[v0][2], args.pr_episode_gap,
+                                       args.pr_event_lead)
+                    st_ += c0_[1] > 0
+                    fo_ += (c1_[0] > 0) and not c0_[1] > 0
+                return fo_ > 0 and st_ == 0
+            implicated_ = {}
+            for j in np.nonzero(bad_i)[0]:
+                for a_ in Rk_[j]:
+                    for f_ in fams_of(a_):
+                        implicated_[f_] = implicated_.get(f_, 0) + 1
+            followers_ = np.nonzero((up_r > 0) & (dn_r == 0))[0]
+            acquit_ = {}
+            for j in followers_:
+                fs_ = set().union(*(fams_of(a_) for a_ in Rk_[j])) & set(implicated_)
+                for f_ in fs_:
+                    rest_ = [a_ for a_ in Rk_[j] if f_ not in fams_of(a_)]
+                    if not follows_(rest_):
+                        acquit_.setdefault(f_, text(rules[kept[j]]))
+            ban_f_ = sorted(f_ for f_ in implicated_ if f_ not in acquit_)
+            int_ban = np.array([bool(fams_of(j) & set(ban_f_)) for j in range(len(names))], bool)
+            uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
+            bad_i = bad_i | uses_ban
+            fam_rep = {"mode": "cause_family", "stems": ban_f_, "banned_atoms": int(int_ban.sum()),
+                       "rules_with_banned": int(uses_ban.sum()), "followers": int(len(followers_)),
+                       "implicated": dict(sorted(implicated_.items(), key=lambda kv: -kv[1])),
+                       "acquitted": acquit_}
         if args.pr_int_mode == "entity":    # (2026-12-10) which atoms describe the distractor is exact (they change
             base_of = lambda n_: n_.lstrip("!")      # when its boxes are deleted, frame-aligned); whether it is a cause
             agent_atom = np.array([base_of(n_).split(".", 1)[0] in GROUPS or base_of(n_).startswith("tl.")  # is
@@ -4121,7 +4187,10 @@ def main():
                  if args.pr_int_mode == "cause" else
                  f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode in ("pair", "family", "entity")
                  else f"event precision < {args.pr_int_prec}")
-              + (f"; family: {fam_rep['flagged_atoms']} atoms follow the distractor, {fam_rep['banned_atoms']} banned "
+              + (f"; cause families: banned {', '.join(fam_rep['stems']) or 'none'} ({fam_rep['banned_atoms']} atoms), "
+                 f"{fam_rep['rules_with_banned']} kept rules use them; acquitted {', '.join(fam_rep['acquitted']) or 'none'}"
+                 if fam_rep and fam_rep.get("mode") == "cause_family" else
+                 f"; family: {fam_rep['flagged_atoms']} atoms follow the distractor, {fam_rep['banned_atoms']} banned "
                  f"({len(fam_rep['stems'])} families), {fam_rep['rules_with_banned']} kept rules use them"
                  if fam_rep else "")
               + f"), {int_rep['silent']} never fire; {len(kept)} kept", flush=True)
@@ -4164,8 +4233,11 @@ def main():
             per2_ = {v_: np.array([event_counts(Xf_[:, r_].all(1), o_, a_, args.pr_episode_gap, args.pr_event_lead)
                                    for r_ in Rk2_], np.int64).reshape(len(Rk2_), 5)
                      for v_, (Xf_, o_, a_) in xs_i.items()}
-            up2_, dn2_, _n = pair_signs(per2_, len(Rk2_))
-            bad2_ = (np.abs(up2_ - dn2_) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk2_), bool)
+            up2_, dn2_, _n = sig_fn(per2_, len(Rk2_))
+            if args.pr_int_mode == "cause":         # (2026-12-14) the cause-side test on the new pool
+                bad2_ = dn2_ >= args.pr_int_cause_pairs
+            else:
+                bad2_ = (np.abs(up2_ - dn2_) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk2_), bool)
             ban2_ = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk2_], bool) if len(Rk2_) \
                 else np.zeros(0, bool)               # (an exception literal can still name a banned atom)
             n_new_, kept_pre_ = len(kept), kept
@@ -6186,6 +6258,16 @@ def main():
                 f"{h.get('more_with', '-')} / {h.get('more_without', '-')} |"
                 for h in int_rep["hyp"]] + [""]
         fr_ = int_rep.get("family")
+        if fr_ and fr_.get("mode") == "cause_family":     # (2026-12-14) --pr_int_cause_family
+            md += [f"Cause families (--pr_int_cause_family): a family (agent group + primitive) used by a dropped rule is "
+                   f"banned unless a rule that follows the cause ({fr_['followers']} rules) needs it. Banned: "
+                   + (", ".join(f"`{x}`" for x in fr_["stems"]) or "none")
+                   + f" ({fr_['banned_atoms']} atoms; {fr_['rules_with_banned']} kept rules use them, dropped).", "",
+                   "Implicated (dropped rules using it): " + ", ".join(
+                       f"`{k}` {v}" for k, v in list(fr_["implicated"].items())[:30]), "",
+                   "Acquitted (needed by): " + (", ".join(f"`{k}` (`{v}`)" for k, v in fr_["acquitted"].items())
+                                                or "none"), ""]
+            fr_ = None
         if fr_ and fr_.get("mode") == "entity":
             md += [f"Entity (--pr_int_mode entity): the with-distractor arms re-read with its boxes deleted "
                    f"({fr_['drop_videos']} videos): {fr_['flagged_atoms']} agent atoms change, i.e. describe it. "
