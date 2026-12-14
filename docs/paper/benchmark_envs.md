@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-14: V2 tl100 p7 grid eps 0 / 0.1 / 0.3: frozen R = red & near (invariant on the do arms); noint and GBM fooled at 0.1 / 0.3; frozen R alone flip 0.835 / 0.643 / 0.19 at 0.3 (former+ban 0.925 / 0.631 / 0.08, GBM+ban 0.658 / 0.643 / 0.51). Open: budget-table timing threshold theta 0 exceeds the budget on test at 0.3 (FA 1.12); a noise-patch rule with `!veh.any:Jun` (distractor state) is invisible to do(remove). g100 ind FA 0.16 = the same theta 0, accepted. noise_table.py + preflight.sh added.
 - 2026-12-13: p7 + rule-level deletion check (0.05) + share ranking: V1g g100 frozen flip 0.940 / 0.988 / 0.09 (eps 0), 0.952 / 0.913 / 0.06 (eps 0.1), invariant on the do arms; GBM / GBM+ban flip FA ~1.0. R = veh.v:{Brake & off<0.025 & z<43}. Open: ind FA 0.16. V2 tl100 unchanged.
 - 2026-12-13: language p7 (the user): centre / largest / lead removed, same-agent bound atoms (--pr_bind); also atomic deletion files (parallel-run JSONDecodeError). All V1g / V2 runs need a rerun in p7.
 - 2026-12-13: describe test on 200 deletion videos: tl100 eps 0.1 frozen 0.913 / 0.926 / 0.14 and invariant (GBM+ban 1.0 / 0.91 / 0); g100 regressed to 0.915 (veh.lead stems banned) -> share criterion --pr_int_desc_frac 0.5, rerun pending.

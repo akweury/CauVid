@@ -204,3 +204,20 @@ oncoming car (it then brakes earlier, but farther away).
   - The atom-level ban is the wrong unit for selector atoms.
 - tl100 is unchanged, and the share of 1.0 everywhere is correct: the scene has only the one oncoming car. frozen eps 0.1: 0.913 / 0.926 / 0.14 (flip 0.876); GBM+ban 1.000 / 0.912 / 0.00.
 - Proposal: a rule-level deletion check instead of an atom ban. Each candidate that passes the keep test is evaluated on the 200 ped1 arms with and without the distractor's boxes. A rule whose alarms change is rejected before the near-copy pruning, so an invariant near copy (the lead-bound true rule) survives.
+
+### tl100 full grid eps 0 / 0.1 / 0.3, p7 (2026-12-14, /storage-02; `sumo_conftl_100/sync/20261214-1[12]*_conf_noise_*`), budget 0.25, P / R / FA
+
+| eps | test | frozen R alone | frozen R + T (budget table) | noint | GBM | GBM+ban | former+ban |
+|---|---|---|---|---|---|---|---|
+| 0 | ind | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 |
+| 0 | flip | - | 1.000 / 1.000 / 0.00 | 1.000 / 0.981 / 0.00 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 |
+| 0.1 | ind | 0.913 / 0.926 / 0.14 | 0.913 / 0.926 / 0.14 | 0.475 / 0.566 / 0.96 | 0.435 / 0.566 / 1.13 | 1.000 / 0.912 / 0.00 | 0.925 / 0.912 / 0.11 |
+| 0.1 | flip | 0.876 / 0.898 / 0.19 | 0.876 / 0.898 / 0.19 | 0.000 / 0.000 / 1.72 | 0.033 / 0.045 / 1.97 | 1.000 / 0.860 / 0.00 | 0.870 / 0.892 / 0.20 |
+| 0.3 | ind | 0.894 / 0.743 / 0.14 | 0.616 / 0.743 / 0.71 | 0.487 / 0.566 / 0.91 | 0.487 / 0.566 / 0.91 | 0.766 / 0.721 / 0.34 | 0.969 / 0.699 / 0.03 |
+| 0.3 | flip | 0.835 / 0.643 / 0.19 | 0.465 / 0.643 / 1.12 | 0.000 / 0.000 / 1.65 | 0.006 / 0.006 / 1.70 | 0.658 / 0.643 / 0.51 | 0.925 / 0.631 / 0.08 |
+
+- frozen R (every eps): `tl.any:Red & bk:t_junction<2@[0-5)` (val P 1.00), at eps > 0 plus `tl.any:tau<6@[5-10) & bk:t_junction<1.3@[0-20) & !veh.any:Jun` (val P 0.90, 28 onsets). Do arms invariant (eps 0.3: 0.821 / 0.690 / 0.24 with and without the car).
+- noint: eps 0 the light (`tl.v:{Red & tau<6 & tau<6@[0-20)}`); eps 0.1 and 0.3 the oncoming car (`veh.v:{Brake & h<0.08 & z>=47}`, ped0 recall 0, flip 0.00). GBM fooled at 0.1 / 0.3 (flip FA 1.7-2.0).
+- Noise table (mechanism): red's onset recall 1.00 -> 0.89 -> 0.69 (val), its precision unchanged (0.51); oncoming brakes 0.97 / 1.00 at every eps. Monotone: supports "a noisier cause makes the shortcut cover relatively more".
+- **Problem 1, budget table at eps 0.3**: the timing threshold chosen on val is theta 0 (= alarm whenever R fired in the last 6 s) at every budget; on test this gives FA 0.71 (ind) / 1.12 (flip), far above the 0.25 budget, while R alone has 0.14 / 0.19. Same theta 0 as in g100 (12-14), where it cost only 0.16.
+- **Problem 2, the second rule's `!veh.any:Jun`** (no vehicle in the junction): under the confounding the oncoming car stops at red, so "no vehicle in the junction" is a state of the distractor that equals its absence. do(remove the car) cannot reveal it (describe share 0.00, the rule check passes it); it costs FA 0.14 -> 0.19 on flip. Needs an intervention on the distractor's state or the cause side (do(ego light green)), not removal.
