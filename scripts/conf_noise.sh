@@ -18,6 +18,7 @@ EXTRA=${EXTRA:-}                 # further prim_rules flags (e.g. "--pr_child_co
 TAG=${TAG:-}                     # a name for them (log / summary names)
 WORKERS=${WORKERS:-24}           # --pr_workers per job (felis: 256 threads; 8 jobs x 24 = 192)
 PAR=${PAR:-8}                    # jobs at a time (2026-12-10: a rolling pool, not batches of 4)
+GPU=${GPU:-none}                 # (2026-12-14) e.g. 0: the former baseline trains on that GPU (CPU: > 14 h on g100)
 mkdir -p logs
 log() { echo "[cn] $* ($(date '+%F %T'))"; }
 JOBS=()
@@ -27,7 +28,7 @@ k=0
 for j in "${JOBS[@]}"; do
   E=${j%%:*}; N=${j##*:}
   [ -d "$OUT_ROOT/$E/step_dataset_output/atoms" ] || { log "missing dataset of $E (scripts/conf_bench.sh first)"; continue; }
-  ( ./run_roadpp_docker.sh --gpu none --prim_rules -- --exp $E --machine dgx-jing --pr_workers $WORKERS --pr_head AV-Brake \
+  ( ./run_roadpp_docker.sh --gpu $GPU --prim_rules -- --exp $E --machine dgx-jing --pr_workers $WORKERS --pr_head AV-Brake \
       --pr_timing True --pr_scorecard False ${NOISE_ARG}$N $EXTRA > logs/cn${TAG}_${E}_n$N.log 2>&1 \
       || log "$E eps $N FAILED (logs/cn${TAG}_${E}_n$N.log)"
     log "$E eps $N done" ) & sleep 3

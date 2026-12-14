@@ -50,6 +50,7 @@ for T in $RUNS; do
     gban) X="$B $I --pr_gbm_int ban" ;;
     fban) X="$B $I --pr_baseline_model former --pr_gbm_int ban" ;;
   esac
-  screen -dmS ${TAG0}_$T bash -c "PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh; exec bash"
+  G=none; [ $T = fban ] && G=${FBAN_GPU:-none}     # (2026-12-14) the former on a GPU: FBAN_GPU=0
+  screen -dmS ${TAG0}_$T bash -c "GPU=$G PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh; exec bash"
   log "started screen ${TAG0}_$T"
 done

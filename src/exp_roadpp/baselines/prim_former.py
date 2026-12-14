@@ -55,18 +55,21 @@ class PrimFormer:
         self.epochs, self.batch, self.lr, self.wd, self.threads, self.seed = epochs, batch, lr, wd, threads, seed
         self.net = None
         self.flat = torch.as_tensor(self.pos[:, 0] * len(self.bases) + self.pos[:, 1])
+        # (2026-12-14) a GPU when the container has one (run_roadpp_docker.sh --gpu N): g100 on the CPU ran > 14 h
+        self.dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def _tokens(self, X):
         X = torch.as_tensor(np.asarray(X, np.float32))
         tok = torch.zeros(len(X), len(self.wins) * len(self.bases))
         tok[:, self.flat] = X
-        return tok.view(len(X), len(self.wins), len(self.bases))
+        return tok.view(len(X), len(self.wins), len(self.bases)).to(self.dev)
 
     def fit(self, X, y, sample_weight=None):
         torch.set_num_threads(self.threads)
         torch.manual_seed(self.seed)
         rng = np.random.default_rng(self.seed)
-        self.net = _Net(len(self.wins), len(self.bases), **self.kw)
+        self.net = _Net(len(self.wins), len(self.bases), **self.kw).to(self.dev)
+        print(f"[Prim] former on {self.dev}", flush=True)
         opt = torch.optim.AdamW(self.net.parameters(), lr=self.lr, weight_decay=self.wd)
         y = np.asarray(y, np.float32)
         sw = np.ones(len(y), np.float32) if sample_weight is None else np.asarray(sample_weight, np.float32)
@@ -79,8 +82,9 @@ class PrimFormer:
             for i in range(0, len(y), self.batch):
                 b = perm[i:i + self.batch]
                 logit = self.net(self._tokens(X[b]))
-                loss = (F.binary_cross_entropy_with_logits(logit, torch.as_tensor(y[b]), reduction="none")
-                        * torch.as_tensor(sw[b])).mean()
+                loss = (F.binary_cross_entropy_with_logits(logit, torch.as_tensor(y[b], device=self.dev),
+                                                           reduction="none")
+                        * torch.as_tensor(sw[b], device=self.dev)).mean()
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
@@ -93,6 +97,6 @@ class PrimFormer:
     @torch.no_grad()
     def predict_proba(self, X):
         torch.set_num_threads(self.threads)
-        p = np.concatenate([torch.sigmoid(self.net(self._tokens(X[i:i + 4096]))).numpy()
+        p = np.concatenate([torch.sigmoid(self.net(self._tokens(X[i:i + 4096]))).cpu().numpy()
                             for i in range(0, len(X), 4096)]) if len(X) else np.zeros(0, np.float32)
         return np.stack([1 - p, p], 1)

@@ -339,3 +339,7 @@ Question: does a noisier cause make the shortcut look better in the data? From t
 - g100 (frozen 12-13 23:07): the noise lowers the true cause's onset recall, not its precision. H1 train / val P stays 1.00, but recall 0.98 / 0.99 -> 0.89 / 0.90. H3 truck brakes stays at 1.00, recall 0.97 / 0.96. So at eps 0.1 the shortcut covers more train onsets than the true rule at equal precision.
 - tl100 (noint 12-13 18:14): red already has a low rule precision at eps 0 (0.51; red is on long after the brake), oncoming brakes 0.97; eps 0.1 lowers red's recall 1.00 -> 0.89. noint switches from `tl.v:{Red & tau<6 & ...}` (eps 0) to `veh.v:{Brake & h<0.08 & z>=47}` (eps 0.1; do arm ped0 recall 0.00, flip 0.00 / 0.00 / 1.65).
 - Two points only, one seed; the monotone claim needs eps 0.3.
+
+### 2026-12-14: g100 former+ban never finished on the CPU
+
+12 g100 prim_rules containers from 12-13 (18:xx, 22:xx, 23:xx; the fban runs whose results were "missing from the sync") were still running on gallus after 14-19 h, mostly at 100 % CPU (one thread), plus the 3 fban jobs of 12-14. The former baseline (baselines/prim_former.py) trained on the CPU only. Now it uses the GPU when the container has one: `FBAN_GPU=0` in int_chain -> `GPU=0` in conf_noise -> `run_roadpp_docker.sh --gpu 0`. frozen / noint / gban of the 12-14 grid finished (12:03-12:06).
