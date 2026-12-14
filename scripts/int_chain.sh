@@ -51,6 +51,8 @@ for T in $RUNS; do
     fban) X="$B $I --pr_baseline_model former --pr_gbm_int ban" ;;
   esac
   G=none; [ $T = fban ] && G=${FBAN_GPU:-none}     # (2026-12-14) the former on a GPU: FBAN_GPU=0
-  screen -dmS ${TAG0}_$T bash -c "GPU=$G PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh; exec bash"
+  # (2026-12-14) at most FBAN_PAR former jobs at once on that GPU: 6 at once ran out of memory (40 GB and 80 GB cards)
+  P=${PAR:-8}; [ $T = fban ] && P=${FBAN_PAR:-2}
+  screen -dmS ${TAG0}_$T bash -c "PAR=$P GPU=$G PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh; exec bash"
   log "started screen ${TAG0}_$T"
 done
