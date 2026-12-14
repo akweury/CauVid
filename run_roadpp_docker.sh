@@ -334,7 +334,9 @@ if [[ -t 0 && -t 1 ]]; then TTY_ARGS=(-it); else TTY_ARGS=(); fi
 # The dataset and output dirs are mounted at the *same* absolute paths as on
 # the dgx host so config.py's hardcoded "dgx" dataset_path/output_dir resolve
 # correctly inside the container without any code changes.
-docker run --rm "${TTY_ARGS[@]}" \
+# --init (2026-12-14): tini as PID 1 forwards signals and reaps the worker processes; without it a killed run left
+# zombie containers that `docker stop` cannot remove (felis, V1 fban)
+docker run --rm --init "${TTY_ARGS[@]}" \
     "${GPU_DOCKER_ARGS[@]}" \
     -v "$SCRIPT_DIR/src:/app/src" \
     -v "$SCRIPT_DIR/configs:/app/configs" \
