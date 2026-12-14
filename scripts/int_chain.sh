@@ -4,13 +4,18 @@
 # its generation finished, makes <prefix><R>_do (unless it exists), then starts the four screens g<R>_<tag>.
 #   R=100 PREFIX=sumo_confg_ CFG=confg CAUSE=vehc DIST=vehd CLASS=veh NOISE_ARG="--pr_obj_drop vehc:" \
 #     screen -dmS chain_g100 bash -c "bash scripts/int_chain.sh 2>&1 | tee logs/chain_g100.log; exec bash"
+#   V2 cause side (2026-12-14): DO_TARGET=cause DIST=__tl__ CLASS=tl TAG0=tlc100 RUNS="frozen gdata" ...
 source "$(dirname "$0")/storage_env.sh"
 R=${R:-100}; PREFIX=${PREFIX:-sumo_confg_}; CFG=${CFG:-confg}
 CAUSE=${CAUSE:-vehc}; DIST=${DIST:-vehd}; CLASS=${CLASS:-veh}
-NOISE_ARG=${NOISE_ARG:-"--pr_obj_drop vehc:"}; NOISES=${NOISES:-"0 0.1 0.3"}  # (2026-12-14) + 0.3; WORKERS=${WORKERS:-12}
+NOISE_ARG=${NOISE_ARG:-"--pr_obj_drop vehc:"}; WORKERS=${WORKERS:-12}
+NOISES=${NOISES:-"0 0.1 0.3"}   # (2026-12-14) + 0.3
+DO_TARGET=${DO_TARGET:-distractor}   # (2026-12-14) cause: do(cause) pairs <name>_docause (V2: the ego's light
+                                     # forced red / green), prim_rules --pr_int_mode cause; DIST=__tl__ CLASS=tl
 TAG0=${TAG0:-g$R}               # screen names <TAG0>_<tag>
-RUNS=${RUNS:-"frozen noint gban fban"}   # (2026-12-12) which of the four runs
+RUNS=${RUNS:-"frozen noint gban fban"}   # (2026-12-12) which runs; gdata (2026-12-14): GBM + the do-pair rows
 NAME=$PREFIX$R
+if [ "$DO_TARGET" = cause ]; then DO=${NAME}_docause; SFX=_cause; else DO=${NAME}_do; SFX=; fi
 ROOT=$CAUVID_STORAGE/CauVid_output/roadpp
 DATA=$CAUVID_STORAGE/CauVid_Data/synthetic
 log() { echo "[chain $NAME] $* ($(date '+%F %T'))"; }
@@ -25,25 +30,26 @@ until [ -f "$ROOT/$NAME/step_dataset_output/atoms/split.json" ] && \
       grep -qE '"stop": "(targets|--num)' "$DATA/$NAME/meta/generation.json" 2>/dev/null; do sleep 120; done
 log "dataset ready"
 
-if [ -f "$DATA/${NAME}_do/meta/do_split.json" ]; then
-  log "do-pairs exist"
+if [ -f "$DATA/$DO/meta/do_split.json" ]; then
+  log "do-pairs exist ($DO)"
 else
-  log "do-pairs ${NAME}_do"
-  ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name ${NAME}_do --do_from $NAME \
+  log "do-pairs $DO (do($DO_TARGET))"
+  ./run_roadpp_docker.sh --gpu none --sumo_gen -- --name $DO --do_from $NAME --do_target $DO_TARGET \
       --do_split_file "$CAUVID_STORAGE_CT/CauVid_output/roadpp/$NAME/step_dataset_output/atoms/split.json" \
-      --workers 8 > logs/chain_${NAME}_do.log 2>&1 || { log "do-pairs FAILED (logs/chain_${NAME}_do.log)"; exit 1; }
+      --workers 8 > logs/chain_$DO.log 2>&1 || { log "do-pairs FAILED (logs/chain_$DO.log)"; exit 1; }
 fi
-[ -f "$DATA/${NAME}_do/meta/do_split.json" ] || { log "no do_split.json after the do step"; exit 1; }
+[ -f "$DATA/$DO/meta/do_split.json" ] || { log "no do_split.json after the do step"; exit 1; }
 
 B="--pr_audit True --pr_audit_ref configs/hyp/audit_$CFG.json --pr_hyp configs/hyp/trace_$CFG.json --pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_cs_cause_agent $CAUSE"
-I="--pr_int ${NAME}_do --pr_int_agent $DIST --pr_int_class $CLASS --pr_int_k 2 --pr_int_on_request True"
+I="--pr_int $DO --pr_int_agent $DIST --pr_int_class $CLASS --pr_int_k 2 --pr_int_on_request True"
 for T in $RUNS; do
   case $T in
     frozen) X="$B $I" ;;
-    noint) X="$B --pr_do_eval_from ${NAME}_do" ;;
+    noint) X="$B --pr_do_eval_from $DO" ;;
+    gdata) X="$B $I --pr_gbm_int data" ;;
     gban) X="$B $I --pr_gbm_int ban" ;;
     fban) X="$B $I --pr_baseline_model former --pr_gbm_int ban" ;;
   esac
-  screen -dmS ${TAG0}_$T bash -c "PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T EXTRA='$X' bash scripts/conf_noise.sh; exec bash"
+  screen -dmS ${TAG0}_$T bash -c "PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh; exec bash"
   log "started screen ${TAG0}_$T"
 done

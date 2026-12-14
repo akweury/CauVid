@@ -2026,11 +2026,14 @@ def tm_bool(X_, n_cols, n_rules):
                            X_[:, -1:] > 0.5], axis=1)
 
 
-def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=None):
+def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=None, val_u=None, test_u=None):
     """R + timing corrector vs the GBM at fixed FA/min budgets (the paper protocol): per budget and system the
     threshold with the most val detections at val FA/min <= budget, then the test events at it; the GBM also with its
     test-chosen threshold (an upper bound). Scores: lists of (score per frame, onsets, active[, video]); with the
-    video and `cause` also the detected onsets per brake cause (2026-12-08) at each budget's threshold."""
+    video and `cause` also the detected onsets per brake cause (2026-12-08) at each budget's threshold.
+    (2026-12-14) R + timing's candidates: the corrector's thresholds above its lowest armed score (a lower one alarms
+    on every armed frame = R's alarms held 6 s, no corrector: tl100 eps 0.3 val FA <= 0.25 but test 1.12) and R alone
+    (val_u / test_u: R's alarms as 1 / -1 scores; preferred on a tie)."""
     def acc_at(S, th):
         a = [0, 0, 0, 0, 0]
         for sc, o_, ac_, *_r in S:
@@ -2066,18 +2069,26 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
         best = None             # a lower threshold with the same detections only added false alarms); on a full
         for th, a in cv:        # tie the strictest threshold (2026-12-14: val FA 0 everywhere picked the loosest one,
             fa = a[1] / max(a[4] / FPS / 60, 1e-9)              # g100 ind test FA/min 0.16 vs 0.00 at R's)
-            if fa <= B and (best is None or (a[2], -fa, th) > (best[1], -best[2], best[0])):
+            if fa <= B and (best is None or (a[2], -fa, np.inf if th is None else th)
+                            > (best[1], -best[2], np.inf if best[0] is None else best[0])):
                 best = (th, a[2], fa)
         return best
     out = []
-    cv_t = curve(val_s)
+    v_ = np.concatenate([sc[sc >= 0] for sc, *_r in val_s]) if val_s else np.zeros(0)
+    vmin = float(v_.min()) if len(v_) else 0.0
+    cv_t = [(th, a) for th, a in curve(val_s) if th > vmin]
+    if val_u:                   # R alone: one more candidate, marked by theta None; first, so it wins a full tie
+        cv_t = [(None, acc_at(val_u, 0.5))] + cv_t
     cv_g = curve(gval_s) if gval_s else []
     cv_gt = curve(gtest_s) if gtest_s else []
     for B in budgets:
         row = {"budget": B}
         b_ = pick(cv_t, B)
-        if b_ is not None:
-            row["timed"] = dict(ev(acc_at(test_s, b_[0])), theta=float(b_[0]))
+        if b_ is not None and b_[0] is None:    # R alone chosen on val
+            row["timed"] = dict(ev(acc_at(test_u, 0.5)), theta=None, system="R")
+            row["timed_cause"] = cz_at(test_u, 0.5)
+        elif b_ is not None:
+            row["timed"] = dict(ev(acc_at(test_s, b_[0])), theta=float(b_[0]), system="R+T")
             row["timed_cause"] = cz_at(test_s, b_[0])
         b_ = pick(cv_g, B) if cv_g else None
         if b_ is not None:
@@ -2562,7 +2573,7 @@ def main():
                              "applied to the GBM (the banned atoms removed from its features)")
     parser.add_argument("--pr_int_seed", type=int, default=-1, help=">= 0: the pairs shuffled with this seed first")
     parser.add_argument("--pr_int_prec", type=float, default=0.7)
-    parser.add_argument("--pr_int_mode", type=str, default="entity", choices=["prec", "pair", "family", "entity"],
+    parser.add_argument("--pr_int_mode", type=str, default="entity", choices=["prec", "pair", "family", "entity", "cause"],
                         help="(default entity since 2026-12-10: stem scope, 2 pairs with brakes match 10 family pairs) prec: drop rules with event precision < --pr_int_prec on the interventional videos; "
                              "pair (2026-12-09): the paired contrast, drop rules whose alarms follow do(distractor) "
                              "while the brakes do not (see --pr_int_pairs)")
@@ -2594,7 +2605,8 @@ def main():
                              "ego / bk atom is a measurement the distractor disturbs, reported, not banned")
     parser.add_argument("--pr_int_pairs", type=int, default=2,
                         help="pair mode: drop a rule if |pairs where it alarms more with the distractor - pairs where "
-                             "it alarms more without| >= this, over the pairs whose two arms have the same onsets")
+                             "it alarms more without| >= this, over the pairs whose two arms have the same onsets; cause "
+                             "mode: drop a rule that alarms in the cause-off arm of at least this many pairs")
     parser.add_argument("--pr_envs", type=str, default="",
                         help="rule-level invariance (2026-12-07): comma list of further exps (e.g. sumo_ego_l0) whose "
                              "train / val videos join the search and the keep test as environments of their own; a "
@@ -3823,6 +3835,14 @@ def main():
                              f"arms; regenerate with the current synth/sumo/run.py --do_from)")
         order_i = json.loads((ds_i / "meta" / "do_split.json").read_text())["splits"]["int"]
         pairs_i = list(dict.fromkeys(re.sub(r"__ped[01]$", "", v) for v in order_i))
+        try:                # (2026-12-14) do(cause) pairs (run.py --do_target cause): __ped1 = cause on, __ped0 = off
+            tgt_i = json.loads((ds_i / "meta" / "do_pairs.json").read_text()).get("target", "distractor")
+        except (OSError, ValueError):
+            tgt_i = "distractor"
+        if tgt_i == "cause" and args.pr_int_mode != "cause":
+            print(f"[Prim] --pr_int {args.pr_int} intervenes on the cause: --pr_int_mode cause (was "
+                  f"{args.pr_int_mode})", flush=True)
+            args.pr_int_mode = "cause"
         if args.pr_int_seed >= 0:
             random.Random(args.pr_int_seed).shuffle(pairs_i)
         n_brk = {}
@@ -3950,12 +3970,30 @@ def main():
                 s_ = (per[v1][:, 2] + per[v1][:, 1]) - (per[v0][:, 2] + per[v0][:, 1])
                 up, dn = up + (s_ > 0), dn + (s_ < 0)
             return up, dn, n_
-        up_r, dn_r, n_pairs_ok = pair_signs(per_r, len(Rk_))
-        up_h, dn_h, _n = pair_signs(per_h, len(hyps_i))
+        def cause_signs(per, m_):
+            """(2026-12-14) do(cause) pairs: the cause-on arm has more brakes than the cause-off arm. A rule that
+            follows the cause alarms only in the on arm; one that alarms in the off arm (a false episode there) holds
+            without the cause - it rests on something the intervention left alone (the distractor, its state)."""
+            fol, stay = np.zeros(m_, np.int64), np.zeros(m_, np.int64)
+            n_ = 0
+            for p_ in pairs_i:
+                v1, v0 = f"{p_}__ped1", f"{p_}__ped0"
+                if v1 not in per or v0 not in per or on_v[v1] <= on_v[v0]:
+                    continue
+                n_ += 1
+                st_ = per[v0][:, 1] > 0
+                stay += st_
+                fol += (per[v1][:, 0] > 0) & ~st_
+            return fol, stay, n_
+        sig_fn = cause_signs if args.pr_int_mode == "cause" else pair_signs
+        up_r, dn_r, n_pairs_ok = sig_fn(per_r, len(Rk_))
+        up_h, dn_h, _n = sig_fn(per_h, len(hyps_i))
         ep_ = acc_r[:, 0] + acc_r[:, 1]
         prec_i = np.where(ep_ > 0, acc_r[:, 0] / np.maximum(ep_, 1), np.nan)
         fam_rep = None
-        if args.pr_int_mode in ("pair", "family", "entity"):
+        if args.pr_int_mode == "cause":
+            bad_i = dn_r >= args.pr_int_pairs
+        elif args.pr_int_mode in ("pair", "family", "entity"):
             bad_i = (np.abs(up_r - dn_r) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk_), bool)
         else:
             bad_i = (ep_ > 0) & (prec_i < args.pr_int_prec)
@@ -4070,7 +4108,9 @@ def main():
         kept = kept[~bad_i]
         print(f"[Prim] interventions (--pr_int {args.pr_int}): {len(pairs_i)} pairs, {len(paths_i)} videos, {n_on_i} "
               f"onsets; {int_rep['dropped']} of {int_rep['kept_before']} kept rules contradicted ("
-              + (f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode in ("pair", "family", "entity")
+              + (f"alarm in the cause-off arm of >= {args.pr_int_pairs} of {n_pairs_ok} pairs"
+                 if args.pr_int_mode == "cause" else
+                 f"paired contrast >= {args.pr_int_pairs} over {n_pairs_ok} pairs" if args.pr_int_mode in ("pair", "family", "entity")
                  else f"event precision < {args.pr_int_prec}")
               + (f"; family: {fam_rep['flagged_atoms']} atoms follow the distractor, {fam_rep['banned_atoms']} banned "
                  f"({len(fam_rep['stems'])} families), {fam_rep['rules_with_banned']} kept rules use them"
@@ -5252,6 +5292,7 @@ def main():
                     early_fixed = early = 0
                     tm_cases = {}
                     ttest = []              # (R + timing score, -1 where not armed), onsets, active: the budgets
+                    ttest_u = []            # (2026-12-14) R alone as 1 / -1, the budgets' R-alone candidate
                     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
                         for vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["test"]):
                             Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
@@ -5261,6 +5302,7 @@ def main():
                                 p_[armed] = tm.predict_proba(X_[armed])[:, 1]
                             g = armed & (p_ >= th)
                             ttest.append((np.where(armed, p_, -1.0), onsets, active, vid))
+                            ttest_u.append((np.where(u, 1.0, -1.0), onsets, active, vid))
                             ec_ = event_counts(g, onsets, active, args.pr_episode_gap, args.pr_event_lead)
                             video_ev[vid]["T"] = list(ec_)
                             accT = [x + y for x, y in zip(accT, ec_)]
@@ -5347,7 +5389,8 @@ def main():
                     # fixed FA/min budgets (the paper protocol): thresholds of R + timing and of the GBM on val
                     tmr["budgets"] = timed_budgets(
                         [(np.where(a_, p_, -1.0), o_, ac_) for p_, a_, _u, o_, ac_ in vals], ttest,
-                        gval, [(g_[0], g_[1], g_[2], g_[3]) for g_ in gbm_scores], args, cause=cause)
+                        gval, [(g_[0], g_[1], g_[2], g_[3]) for g_ in gbm_scores], args, cause=cause,
+                        val_u=[(np.where(u_, 1.0, -1.0), o_, ac_) for _p, _a, u_, o_, ac_ in vals], test_u=ttest_u)
             if args.pr_tm_rules == "True":         # the same features as binary atoms, rules instead of the GBM
                 tmr["rules"] = timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause,
                                             rule_text)
@@ -5863,12 +5906,15 @@ def main():
             md = md[:-2]                # (the cause table's header follows the budgets)
             md_b = ["### R + timing corrector vs GBM at fixed FA/min budgets (thresholds on val)", "",
                     "Per budget and system the threshold with the most val detections at val FA/min <= budget; test "
-                    "events at it. GBM (test threshold): the best test detections at test FA/min <= budget (an upper "
-                    "bound for the GBM).", "",
+                    "events at it. R + timing's candidates (2026-12-14): the corrector's thresholds above its lowest "
+                    "armed score, and R alone (marked; preferred on a tie). GBM (test threshold): the best test "
+                    "detections at test FA/min <= budget (an upper bound for the GBM).", "",
                     "| FA/min budget | R + timing: P / R / FA/min | GBM (val threshold) | GBM (test threshold) |",
                     "|---|---|---|---|"]
             for row in tmr["budgets"]:
-                md_b.append(f"| {row['budget']:g} | {f_(row.get('timed'))} | {f_(row.get('gbm_val'))} | "
+                md_b.append(f"| {row['budget']:g} | {f_(row.get('timed'))}"
+                            + (" (R alone)" if (row.get("timed") or {}).get("system") == "R" else "")
+                            + f" | {f_(row.get('gbm_val'))} | "
                             f"{f_(row.get('gbm_test'))} |")
             md += md_b + [""]
             de_ = inv_rep.get("do_eval")
@@ -6111,17 +6157,22 @@ def main():
                   "not requested, skipped (budget 0)."), ""]
     if int_rep:
         md += ["## Interventional selection (--pr_int)", "",
-               f"{int_rep['pairs']} do(distractor) pairs of {int_rep['dataset']} ({int_rep['videos']} videos, "
+               f"{int_rep['pairs']} do({'cause' if int_rep.get('mode') == 'cause' else 'distractor'}) pairs of "
+               f"{int_rep['dataset']} ({int_rep['videos']} videos, "
                f"{int_rep['onsets']} onsets; seed {int_rep['seed']}): {int_rep['dropped']} of {int_rep['kept_before']} "
-               + (f"kept rules fail the paired contrast (|pairs where the rule alarms more with the distractor - "
+               + (f"kept rules alarm in the cause-off arm (no brake there) of >= {int_rep['min_pairs']} of the "
+                  f"{int_rep['pairs_same_onsets']} pairs whose on arm has more brakes"
+                  if int_rep.get("mode") == "cause" else
+                  f"kept rules fail the paired contrast (|pairs where the rule alarms more with the distractor - "
                   f"pairs where it alarms more without| >= {int_rep['min_pairs']}, over the "
                   f"{int_rep['pairs_same_onsets']} pairs whose arms have the same onsets)"
                   if int_rep.get("mode") in ("pair", "family", "entity") else
                   f"kept rules have event precision < {int_rep['prec']:g} on them")
                + f" and are dropped before the compression; {int_rep['silent']} never fire on them (kept).", ""]
         if int_rep["hyp"]:
-            md += ["| hypothesis | rule | interventional event P / R / FA/min | pairs: more alarms with / without "
-                   "the distractor |", "|---|---|---|---|"] + [
+            md += ["| hypothesis | rule | interventional event P / R / FA/min | "
+                   + ("pairs: follows the cause / alarms with the cause off |" if int_rep.get("mode") == "cause" else
+                      "pairs: more alarms with / without the distractor |"), "|---|---|---|---|"] + [
                 f"| {h['name']} | `{h['rule']}` | {h['event'][0]:.2f} / {h['event'][1]:.2f} / {h['event'][2]:.2f} | "
                 f"{h.get('more_with', '-')} / {h.get('more_without', '-')} |"
                 for h in int_rep["hyp"]] + [""]
