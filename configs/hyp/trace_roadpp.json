@@ -1,0 +1,21 @@
+{
+ "source": "2026-12-14 ROAD++ (ROAD-Waymo) AV-Stop, p7 language, tier A atoms only (boxes + ROAD++ labels, no bk / world). Diagnosis only: which plausible causes and which natural shortcuts are as precise as the learned rules. Missing atoms are reported as missing (label names differ per release).",
+ "hypotheses": [
+  {"name": "H1 cause: red light", "rule": ["tl.any:Red", "ego:AV-Mov"]},
+  {"name": "H1b cause: red light turns on", "rule": ["tl.any:Red@[0-20)", "ego:AV-Mov"]},
+  {"name": "H2 cause: a vehicle in my lane stops", "rule": ["veh.v:{Stop & in_lane}", "ego:AV-Mov"]},
+  {"name": "H2b cause: a vehicle in my lane brakes", "rule": ["veh.v:{Brake@[0-20) & in_lane}", "ego:AV-Mov"]},
+  {"name": "H3 cause: a pedestrian crosses", "rule": ["ped.any:Xing", "ego:AV-Mov"]},
+  {"name": "H3b cause: a pedestrian crosses from the left", "rule": ["ped.any:XingFmLft", "ego:AV-Mov"]},
+  {"name": "H3c cause: a pedestrian crosses from the right", "rule": ["ped.any:XingFmRht", "ego:AV-Mov"]},
+  {"name": "H4 cause OR: red, lead stops, pedestrian crosses", "any_of": [
+    ["tl.any:Red", "ego:AV-Mov"], ["veh.v:{Stop & in_lane}", "ego:AV-Mov"], ["ped.any:Xing", "ego:AV-Mov"]]},
+  {"name": "S1 shortcut: an oncoming vehicle stops", "rule": ["veh.v:{Stop & IncomLane}", "ego:AV-Mov"]},
+  {"name": "S2 shortcut: a vehicle at the junction", "rule": ["veh.any:Jun", "ego:AV-Mov"]},
+  {"name": "S3 shortcut: a pedestrian waits to cross", "rule": ["ped.any:Wait2X", "ego:AV-Mov"]},
+  {"name": "S4 shortcut: any vehicle stops (not mine)", "rule": ["veh.any:Stop", "ego:AV-Mov"]},
+  {"name": "S5 shortcut: a parked vehicle", "rule": ["veh.any:parking", "ego:AV-Mov"]},
+  {"name": "A1 a traffic light in view", "rule": ["tl.count>=1", "ego:AV-Mov"]},
+  {"name": "A2 moving (base rate)", "rule": ["ego:AV-Mov"]}
+ ]
+}
