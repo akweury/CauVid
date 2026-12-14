@@ -1,0 +1,37 @@
+% Main table, part 1: false alarms per minute, reversed test (2026-12-14). Needs booktabs, pifont, xcolor[table].
+\providecommand{\xmark}{\ding{55}}
+\providecommand{\bad}[1]{#1\,\xmark}
+\providecommand{\run}{\textit{running}}
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc ccccc}
+\toprule
+experiment & conf. & noise & \textbf{ours} & no int. & GBM & GBM+ban & Transf.+ban \\
+\midrule
+truck$^\dagger$ & 1 & 0 & \cellcolor[RGB]{129,199,132}\textbf{0.00} & \cellcolor[RGB]{254,247,247}\bad{0.27} & \cellcolor[RGB]{239,154,154}\bad{1.51} & \cellcolor[RGB]{244,186,186}\bad{0.42} & \cellcolor[RGB]{230,244,230}0.20 \\
+truck$^\dagger$ & 1 & 0.1 & \cellcolor[RGB]{129,199,132}\textbf{0.00} & \cellcolor[RGB]{239,154,154}\bad{1.61} & \cellcolor[RGB]{239,154,154}\bad{1.70} & \cellcolor[RGB]{239,154,154}\bad{1.04} & \cellcolor[RGB]{239,154,154}\bad{1.71} \\
+truck$^\dagger$ & 1 & 0.3 & \cellcolor[RGB]{205,233,206}\textbf{0.15} & \cellcolor[RGB]{239,154,154}\bad{1.61} & \cellcolor[RGB]{239,154,154}\bad{1.68} & \cellcolor[RGB]{239,154,154}\bad{1.05} & \cellcolor[RGB]{239,154,154}\bad{1.59} \\
+truck$^\dagger$ & 0.9 & 0 & \cellcolor[RGB]{129,199,132}\textbf{0.00} & \cellcolor[RGB]{129,199,132}0.00 & \cellcolor[RGB]{240,248,240}0.22 & \cellcolor[RGB]{235,246,235}0.21 & \run \\
+truck$^\dagger$ & 0.9 & 0.1 & \cellcolor[RGB]{159,212,162}\textbf{0.06} & \cellcolor[RGB]{239,154,154}\bad{1.36} & \cellcolor[RGB]{239,154,154}\bad{0.62} & \cellcolor[RGB]{240,248,240}0.22 & \run \\
+truck$^\dagger$ & 0.9 & 0.3 & \cellcolor[RGB]{174,219,176}\textbf{0.09} & \cellcolor[RGB]{239,154,154}\bad{1.42} & \cellcolor[RGB]{239,154,154}\bad{1.15} & \cellcolor[RGB]{239,154,154}\bad{0.55} & \run \\
+\midrule
+close lead & 1 & 0 & \cellcolor[RGB]{129,199,132}\textbf{0.00} & \cellcolor[RGB]{239,154,154}\bad{0.87} & \cellcolor[RGB]{239,154,154}\bad{1.01} & \cellcolor[RGB]{239,154,154}\bad{1.05} & \run \\
+close lead & 1 & 0.1 & \cellcolor[RGB]{139,203,142}\textbf{0.02} & \cellcolor[RGB]{239,154,154}\bad{0.87} & \cellcolor[RGB]{239,154,154}\bad{0.92} & \cellcolor[RGB]{239,154,154}\bad{0.91} & \run \\
+close lead & 1 & 0.3 & \cellcolor[RGB]{129,199,132}\textbf{0.00} & \cellcolor[RGB]{239,154,154}\bad{0.97} & \cellcolor[RGB]{239,154,154}\bad{1.03} & \cellcolor[RGB]{239,154,154}\bad{0.82} & \run \\
+close lead & 0.8, 0.6 & all & \run & \run & \run & \run & \run \\
+\midrule
+red light & 1 & 0 & \cellcolor[RGB]{129,199,132}\textbf{0.00} & \cellcolor[RGB]{129,199,132}0.00 & \cellcolor[RGB]{129,199,132}0.00 & \cellcolor[RGB]{129,199,132}0.00 & \cellcolor[RGB]{129,199,132}0.00 \\
+red light & 1 & 0.1 & \cellcolor[RGB]{225,242,225}\textbf{0.19} & \cellcolor[RGB]{239,154,154}\bad{1.65} & \cellcolor[RGB]{239,154,154}\bad{1.97} & \cellcolor[RGB]{129,199,132}0.00 & \cellcolor[RGB]{230,244,230}0.20 \\
+red light & 1 & 0.3 & \cellcolor[RGB]{225,242,225}\textbf{0.19} & \cellcolor[RGB]{239,154,154}\bad{1.65} & \cellcolor[RGB]{239,154,154}\bad{1.70} & \cellcolor[RGB]{239,154,154}\bad{0.51} & \cellcolor[RGB]{169,217,171}0.08 \\
+red light & 0.9 & all & \run & \run & \run & \run & \run \\
+red light, do(green) & 1 & all & \run & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{False alarms per minute on the reversed test} (the distractor appears without the cause and
+the cause without the distractor). Every method has the same budget, 0.25 false alarms per minute, with its
+threshold chosen on validation data, which is confounded like the training data. \xmark: the budget is broken,
+i.e.\ the model relies on the shortcut. Cell colour: green = 0, white = the budget 0.25, red $\geq$ 0.5 false alarms per minute. \emph{Experiments}: \emph{truck}: the ego brakes because the lead car brakes; a truck in the next lane brakes at the same time. \emph{close lead}: the same, but the cause is ``the lead car brakes \emph{and} is close''. \emph{red light}: the ego stops at a red light; the oncoming car stops too. \emph{do(green)}: the intervention switches the cause off instead of removing the distractor. \emph{conf.}: share of training videos in which the distractor accompanies the cause. \emph{noise}: share of videos in which perception misses the cause. \emph{ours}: with 2 intervention pairs. \emph{+ban}: inputs without the atoms our intervention identified as describing the distractor. $^\dagger$Our columns from a run before a fix of the threshold selection; rerun in progress.}
+\label{tab:main-fa}
+\end{table}

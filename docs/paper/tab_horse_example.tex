@@ -1,0 +1,31 @@
+% Toy example: the horse and the word "horse" (2026-12-14). Needs booktabs, multirow.
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{llccc}
+\toprule
+ & image & label & \emph{horse} (detector) & \emph{word ``horse''} \\
+\midrule
+\multirow{3}{*}{\shortstack[l]{A: full\\confounding}}
+ & horse + word ($\times 3$) & $+$ & 1 & 1 \\
+ & cat, empty & $-$ & 0 & 0 \\
+ & \emph{recall (precision)} & & 3/3 (1) & 3/3 (1) \\
+\midrule
+\multirow{4}{*}{\shortstack[l]{B: + perception\\noise}}
+ & horse + word ($\times 2$) & $+$ & 1 & 1 \\
+ & horse (\textbf{missed}) + word & $+$ & \textbf{0} & 1 \\
+ & cat, empty & $-$ & 0 & 0 \\
+ & \emph{recall (precision)} & & 2/3 (1) & \textbf{3/3} (1) \\
+\midrule
+intervention & horse, word \textbf{erased} & $+$ & 1 & \textbf{0} \\
+\bottomrule
+\end{tabular}
+\caption{The horse and the word ``horse''. Positive images show a horse; some also carry the word in a corner.
+\textbf{A:} the two rules tie, so no statistic on the data can separate them.
+\textbf{B:} the detector misses one horse (the label stays correct); the rule on the word now has the higher
+recall, so the data \emph{prefer} the shortcut.
+\textbf{Intervention:} erase the word and ask the world; the image is still positive, so the rule on the word
+is refuted. One or two such pairs suffice in both A and B.}
+\label{tab:horse}
+\end{table}

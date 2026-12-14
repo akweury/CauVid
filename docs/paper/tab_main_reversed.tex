@@ -1,0 +1,49 @@
+% Main table: reversed-confounder test at a fixed false-alarm budget (2026-12-14; numbers from the synced
+% conf_noise runs, see notes_v1_design.md, notes_v1g_design.md, notes_v2_design.md). Needs booktabs, multirow, pifont.
+\providecommand{\xmark}{\ding{55}}
+\providecommand{\bad}[1]{#1\,\xmark}
+\providecommand{\run}{\textit{running}}
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcc ccccc}
+\toprule
+ & cause vs.\ distractor & conf. & noise & \textbf{ours (2 pairs)} & ours, no int. & GBM & GBM + ban & Transformer + ban \\
+\midrule
+\multirow{6}{*}{V1$^\dagger$} & \multirow{6}{*}{\shortstack[l]{lead car brakes vs.\\truck in next lane brakes}}
+ & 1 & 0   & \textbf{1.00 / 0.00} & \bad{1.00 / 0.27} & \bad{0.00 / 1.51} & \bad{0.99 / 0.42} & 1.00 / 0.20 \\
+ & & 1 & 0.1 & \textbf{0.90 / 0.00} & \bad{0.90 / 1.61} & \bad{0.01 / 1.70} & \bad{0.90 / 1.04} & \bad{0.90 / 1.71} \\
+ & & 1 & 0.3 & \textbf{0.69 / 0.15} & \bad{0.69 / 1.61} & \bad{0.00 / 1.68} & \bad{0.69 / 1.05} & \bad{0.69 / 1.59} \\
+\cmidrule(l){3-9}
+ & & 0.9 & 0   & \textbf{1.00 / 0.00} & 1.00 / 0.00 & 1.00 / 0.22 & 1.00 / 0.21 & \run \\
+ & & 0.9 & 0.1 & \textbf{0.91 / 0.06} & \bad{0.91 / 1.36} & \bad{0.91 / 0.62} & 0.91 / 0.22 & \run \\
+ & & 0.9 & 0.3 & \textbf{0.69 / 0.09} & \bad{0.69 / 1.42} & \bad{0.72 / 1.15} & \bad{0.72 / 0.55} & \run \\
+\midrule
+\multirow{4}{*}{V1g} & \multirow{4}{*}{\shortstack[l]{lead car brakes \emph{and is close}\\vs.\ truck brakes}}
+ & 1 & 0   & \textbf{0.99 / 0.00} & \bad{0.99 / 0.87} & \bad{0.99 / 1.01} & \bad{0.99 / 1.05} & \run \\
+ & & 1 & 0.1 & \textbf{0.91 / 0.02} & \bad{0.91 / 0.87} & \bad{0.91 / 0.92} & \bad{0.91 / 0.91} & \run \\
+ & & 1 & 0.3 & \textbf{0.70 / 0.00} & \bad{0.71 / 0.97} & \bad{0.76 / 1.03} & \bad{0.70 / 0.82} & \run \\
+ & & 0.8, 0.6 & all & \run & \run & \run & \run & \run \\
+\midrule
+\multirow{5}{*}{V2} & \multirow{5}{*}{\shortstack[l]{red light vs.\\oncoming car stops}}
+ & 1 & 0   & \textbf{1.00 / 0.00} & 1.00 / 0.00 & 1.00 / 0.00 & 1.00 / 0.00 & 1.00 / 0.00 \\
+ & & 1 & 0.1 & \textbf{0.90 / 0.19} & \bad{0.00 / 1.65} & \bad{0.05 / 1.97} & 0.86 / 0.00 & 0.89 / 0.20 \\
+ & & 1 & 0.3 & \textbf{0.64 / 0.19} & \bad{0.00 / 1.65} & \bad{0.01 / 1.70} & \bad{0.64 / 0.51} & 0.63 / 0.08 \\
+ & & 0.9 & all & \run & \run & \run & \run & \run \\
+ & \multicolumn{3}{l}{\quad intervention on the cause (light turned green)} & \run & -- & -- & -- & -- \\
+\midrule
+\multicolumn{4}{l}{E1, B1, B1b (pedestrian benchmarks)} & \multicolumn{5}{l}{to be rerun with the current rule language} \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Did the model learn the cause or the shortcut?} Test set with the confounder \emph{reversed}: the
+distractor appears without the cause and the cause without the distractor. Cells: \emph{recall / false alarms per
+minute}. Every method gets the same budget of 0.25 false alarms per minute, with its threshold chosen on validation
+data, which is confounded like the training data. \xmark: the budget is broken on the reversed test, i.e.\ the model
+relies on the shortcut. \emph{conf.}: share of training videos in which the distractor accompanies the cause (1: always).
+\emph{noise}: share of videos in which perception misses the cause (labels stay correct); recall is then bounded by
+about $1-$noise. \emph{+ ban}: the model's inputs exclude the atoms our intervention identified as describing the
+distractor. Recall: brake onsets warned of within the 2\,s before. $^\dagger$Our columns from a run before a fix of the
+threshold selection; rerun in progress.}
+\label{tab:main}
+\end{table*}

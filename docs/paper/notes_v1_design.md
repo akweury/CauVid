@@ -233,3 +233,21 @@ brakes it.
 ## 2026-12-14: hypothesis files in language p7
 
 `audit_confv.json` / `trace_confv.json` rewritten without ranking selectors: lead brakes = `veh.v:{Brake@w & in_lane}`, truck brakes = `veh.v:{Brake@w & out_lane}` (same vehicle); the `veh.centre:` hypotheses dropped (no p7 form); new H3u unbound `veh.any:Brake & veh.any:in_lane` (two vehicles; the binding's control). All p6 V1 results (selectors `veh.lead` / `veh.largest`) must be rerun in p7; data and do-pairs stay. Also `audit_conf.json` (E1): `ped.largest:latm<14` -> `ped.any:latm<14`.
+
+## 2026-12-14: V1 in p7, grid eps 0 / 0.1 / 0.3 (felis, /storage-02; `sumo_confv_{100,90}/sync/20261214-13*_conf_noise_*`), flip, budget 0.25
+
+frozen / noint / gban ran with the old budget table (R alone not a candidate); the numbers below for the rules are "R (rules alone)", GBM columns unaffected. fban (former + ban, GPU) rho 1 done; rho 0.9 running.
+
+| rho | eps | frozen R | noint R | GBM | GBM+ban | former+ban |
+|---|---|---|---|---|---|---|
+| 1 | 0 | 1.000 / 1.000 / 0.00 | 0.849 / 1.000 / 0.27 | 0.000 / 0.000 / 1.51 | 0.781 / 0.994 / 0.42 | 0.883 / 1.000 / 0.20 |
+| 1 | 0.1 | 1.000 / 0.904 / 0.00 | 0.455 / 0.904 / 1.61 | 0.006 / 0.006 / 1.70 | 0.567 / 0.904 / 1.04 | 0.441 / 0.904 / 1.71 |
+| 1 | 0.3 | 0.872 / 0.694 / 0.15 | 0.391 / 0.694 / 1.61 | 0.000 / 0.000 / 1.68 | 0.500 / 0.694 / 1.05 | 0.404 / 0.694 / 1.59 |
+| 0.9 | 0 | 1.000 / 1.000 / 0.00 | 1.000 / 1.000 / 0.00 | 0.874 / 1.000 / 0.22 | 0.878 / 1.000 / 0.21 | running |
+| 0.9 | 0.1 | 0.960 / 0.911 / 0.06 | 0.500 / 0.911 / 1.36 | 0.688 / 0.911 / 0.62 | 0.865 / 0.911 / 0.22 | running |
+| 0.9 | 0.3 | 0.924 / 0.694 / 0.09 | 0.421 / 0.694 / 1.42 | 0.487 / 0.720 / 1.15 | 0.676 / 0.720 / 0.55 | running |
+
+- **p7 passes V1 without selectors**: frozen R = `veh.v:{Brake@[0-5) & hw>=2.4 & off<0.025}` (rho 1, eps 0): the braking vehicle is the one with a small lateral offset (in my lane), bound to the same vehicle. Do arms invariant (eps 0: 1.000 / 1.000; eps 0.3: 0.710 / 0.700).
+- noint: rho 1 partly fooled at eps 0 (FA 0.27) and fully at 0.1 / 0.3 (`veh.v:{Brake@[0-20) & size_steady}`, the truck: FA 1.61). rho 0.9: correct at eps 0 (10 % decorrelation suffices), fooled at eps 0.1 / 0.3 (FA 1.36 / 1.42): **the noise turns a partial confounder back into a working shortcut**.
+- Mechanism (noise table, rho 1): H1 lead brakes onset recall 1.00 -> 0.90 -> 0.66 (val), precision 1.00; truck H3 1.00 at every eps.
+- To do: rerun frozen / noint with the current budget table for the final table (cheap; the gban / fban GBM columns stay).

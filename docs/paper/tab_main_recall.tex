@@ -1,0 +1,37 @@
+% Main table, part 2: recall, reversed test (2026-12-14). Needs booktabs, pifont, xcolor[table].
+\providecommand{\xmark}{\ding{55}}
+\providecommand{\bad}[1]{#1\,\xmark}
+\providecommand{\run}{\textit{running}}
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc ccccc}
+\toprule
+experiment & conf. & noise & \textbf{ours} & no int. & GBM & GBM+ban & Transf.+ban \\
+\midrule
+truck$^\dagger$ & 1 & 0 & \cellcolor[RGB]{129,199,132}\textbf{1.00} & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{129,199,132}1.00 \\
+truck$^\dagger$ & 1 & 0.1 & \cellcolor[RGB]{179,221,181}\textbf{0.90} & \cellcolor[RGB]{179,221,181}0.90 & \cellcolor[RGB]{239,154,154}0.01 & \cellcolor[RGB]{179,221,181}0.90 & \cellcolor[RGB]{179,221,181}0.90 \\
+truck$^\dagger$ & 1 & 0.3 & \cellcolor[RGB]{251,231,231}\textbf{0.69} & \cellcolor[RGB]{251,231,231}0.69 & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{251,231,231}0.69 & \cellcolor[RGB]{251,231,231}0.69 \\
+truck$^\dagger$ & 0.9 & 0 & \cellcolor[RGB]{129,199,132}\textbf{1.00} & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \run \\
+truck$^\dagger$ & 0.9 & 0.1 & \cellcolor[RGB]{174,219,176}\textbf{0.91} & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \run \\
+truck$^\dagger$ & 0.9 & 0.3 & \cellcolor[RGB]{251,231,231}\textbf{0.69} & \cellcolor[RGB]{251,231,231}0.69 & \cellcolor[RGB]{253,243,243}0.72 & \cellcolor[RGB]{253,243,243}0.72 & \run \\
+\midrule
+close lead & 1 & 0 & \cellcolor[RGB]{134,201,137}\textbf{0.99} & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{134,201,137}0.99 & \cellcolor[RGB]{134,201,137}0.99 & \run \\
+close lead & 1 & 0.1 & \cellcolor[RGB]{174,219,176}\textbf{0.91} & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \cellcolor[RGB]{174,219,176}0.91 & \run \\
+close lead & 1 & 0.3 & \cellcolor[RGB]{252,235,235}\textbf{0.70} & \cellcolor[RGB]{252,239,239}0.71 & \cellcolor[RGB]{250,253,250}0.76 & \cellcolor[RGB]{252,235,235}0.70 & \run \\
+close lead & 0.8, 0.6 & all & \run & \run & \run & \run & \run \\
+\midrule
+red light & 1 & 0 & \cellcolor[RGB]{129,199,132}\textbf{1.00} & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 & \cellcolor[RGB]{129,199,132}1.00 \\
+red light & 1 & 0.1 & \cellcolor[RGB]{179,221,181}\textbf{0.90} & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{239,154,154}0.05 & \cellcolor[RGB]{200,230,201}0.86 & \cellcolor[RGB]{184,224,186}0.89 \\
+red light & 1 & 0.3 & \cellcolor[RGB]{248,211,211}\textbf{0.64} & \cellcolor[RGB]{239,154,154}0.00 & \cellcolor[RGB]{239,154,154}0.01 & \cellcolor[RGB]{248,211,211}0.64 & \cellcolor[RGB]{247,207,207}0.63 \\
+red light & 0.9 & all & \run & \run & \run & \run & \run \\
+red light, do(green) & 1 & all & \run & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{Recall on the reversed test}: share of brake onsets warned of within the 2\,s before, at the same
+thresholds as Table~\ref{tab:main-fa}. With noise the cause is invisible in that share of videos, so recall is
+bounded by about $1-$noise. A model can reach full recall by relying on the shortcut; read it together with
+its false alarms. Cell colour: green = 1, white = 0.75, red $\leq$ 0.5.}
+\label{tab:main-recall}
+\end{table}
