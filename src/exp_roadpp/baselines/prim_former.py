@@ -97,6 +97,7 @@ class PrimFormer:
     @torch.no_grad()
     def predict_proba(self, X):
         torch.set_num_threads(self.threads)
-        p = np.concatenate([torch.sigmoid(self.net(self._tokens(X[i:i + 4096]))).cpu().numpy()
-                            for i in range(0, len(X), 4096)]) if len(X) else np.zeros(0, np.float32)
+        # (2026-12-14) 1024 rows per batch (was 4096): g60 fban eps 0.1 ran out of GPU memory with 6 runs on one GPU
+        p = np.concatenate([torch.sigmoid(self.net(self._tokens(X[i:i + 1024]))).cpu().numpy()
+                            for i in range(0, len(X), 1024)]) if len(X) else np.zeros(0, np.float32)
         return np.stack([1 - p, p], 1)
