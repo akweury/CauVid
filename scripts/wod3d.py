@@ -73,7 +73,7 @@ def iou(a, b):
 def segment(root, seg):
     """The components of one segment as DataFrames (FRONT camera rows only where a camera is named)."""
     d = {}
-    for c in ("camera_box", "vehicle_pose", "lidar_box", "camera_to_lidar_box_association"):
+    for c in ("camera_box", "vehicle_pose", "lidar_box", "camera_to_lidar_box_association", "camera_calibration"):
         df = pd.read_parquet(Path(root) / c / f"{seg}.parquet")
         cn = col(df, "key.camera_name", required=False)
         if cn is not None:
@@ -130,6 +130,35 @@ def obj_kin(lb, ts, M):
     return out
 
 
+def calib(cal):
+    """(fu, fv, cu, cv, camera_from_vehicle 4x4) of the FRONT camera (pinhole; the small lens distortion ignored)."""
+    r = cal.iloc[0]
+    g = lambda *s_: float(r[col(cal, *s_)])
+    E = np.asarray(r[col(cal, "extrinsic.transform")], dtype=float).reshape(4, 4)      # vehicle_from_camera
+    return g("intrinsic.f_u"), g("intrinsic.f_v"), g("intrinsic.c_u"), g("intrinsic.c_v"), np.linalg.inv(E)
+
+
+def project(lb_rows, K):
+    """(n, 4) normalised image boxes of lidar boxes (ego frame) in the FRONT camera; nan if behind / off-image.
+    Waymo camera frame: x forward, y left, z up; u = c_u - f_u y / x, v = c_v - f_v z / x."""
+    fu, fv, cu, cv, C = K
+    out = np.full((len(lb_rows), 4), np.nan)
+    sg = np.array([[sx, sy, sz] for sx in (-.5, .5) for sy in (-.5, .5) for sz in (-.5, .5)])
+    for i, (cx, cy, cz, lx, ly, lz, hd) in enumerate(lb_rows):
+        c, s_ = np.cos(hd), np.sin(hd)
+        loc = sg * np.array([lx, ly, lz])
+        pts = np.stack([cx + c * loc[:, 0] - s_ * loc[:, 1], cy + s_ * loc[:, 0] + c * loc[:, 1], cz + loc[:, 2],
+                        np.ones(8)], 1) @ C.T
+        if (pts[:, 0] < 0.5).any():
+            continue
+        u = cu - fu * pts[:, 1] / pts[:, 0]; v = cv - fv * pts[:, 2] / pts[:, 0]
+        b = np.array([u.min(), v.min(), u.max(), v.max()])
+        if b[2] < 0 or b[0] > W or b[3] < 0 or b[1] > H:
+            continue
+        out[i] = np.clip(b, 0, [W, H, W, H]) / np.array([W, H, W, H])
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--road", default="/storage-01/ml-jsha/CauVid_Data/roadpp/road_waymo_trainval_v1.0.json")
@@ -138,6 +167,7 @@ def main():
     ap.add_argument("--out", default="/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d")
     ap.add_argument("--min_rate", type=float, default=0.5)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--proj_iou", type=float, default=0.3, help="IoU of a camera box with a projected lidar box")
     ap.add_argument("--schema", action="store_true", help="print the columns of each component and exit")
     a = ap.parse_args()
     if a.schema:
@@ -145,7 +175,8 @@ def main():
         for c in COMP:
             df = pd.read_parquet(Path(a.wod) / c / f"{seg}.parquet")
             print(f"== {c} ({len(df)} rows)"); [print("  ", x) for x in df.columns]
-            print("  first row:", {k: (str(v)[:60]) for k, v in df.iloc[0].items()})
+            if len(df):
+                print("  first row:", {k: (str(v)[:60]) for k, v in df.iloc[0].items()})
         return
     t0 = time.time()
     m = json.loads(Path(a.match).read_text())
@@ -168,6 +199,18 @@ def main():
         a_cam, a_las = col(asc, "key.camera_object_id"), col(asc, "key.laser_object_id")
         cam2las = dict(zip(asc[a_cam], asc[a_las]))
         tix = {int(x): k for k, x in enumerate(ts)}
+        # (2026-12-15) no association rows in many segments: the lidar boxes projected into the FRONT camera, matched
+        # to the camera boxes per frame by IoU (greedy, >= --proj_iou)
+        proj_fr = {}
+        if not cam2las:
+            K = calib(d["camera_calibration"])
+            lb = d["lidar_box"]
+            l_ts, l_id = col(lb, "key.frame_timestamp_micros"), col(lb, "key.laser_object_id")
+            lc = [col(lb, f"box.center.{x}") for x in "xyz"] + [col(lb, f"box.size.{x}") for x in "xyz"] + [col(lb, "box.heading")]
+            for tt, g in lb.groupby(l_ts):
+                k = tix.get(int(tt))
+                if k is not None:
+                    proj_fr[k] = (project(g[lc].to_numpy(dtype=float), K), g[l_id].to_numpy())
         cam_fr = {}
         for tt, g in cb.groupby(cb_ts):
             k = tix.get(int(tt))
@@ -175,7 +218,19 @@ def main():
                 continue
             gx, gy, gw, gh = (g[c_].to_numpy(dtype=float) for c_ in (cx, cy, sx, sy))
             bx = np.stack([(gx - gw / 2) / W, (gy - gh / 2) / H, (gx + gw / 2) / W, (gy + gh / 2) / H], 1)
-            cam_fr[k] = (bx, g[cb_id].to_numpy())
+            ids_ = g[cb_id].to_numpy()
+            if not cam2las and k in proj_fr:     # camera object -> laser object of this frame
+                pb, lids = proj_fr[k]
+                okp = np.isfinite(pb[:, 0])
+                m_ = {}
+                if okp.any() and len(bx):
+                    I = iou(bx, pb[okp]); lids_ = lids[okp]
+                    while I.size and I.max() >= a.proj_iou:
+                        q, r_ = np.unravel_index(I.argmax(), I.shape)
+                        m_[ids_[q]] = lids_[r_]; I[q, :] = -1; I[:, r_] = -1
+                cam_fr[k] = (bx, ids_, m_)
+            else:
+                cam_fr[k] = (bx, ids_, None)
         data = db[v]
         T = int(data.get("numf") or 0)
         ego = np.full((T, 3), np.nan)
@@ -194,13 +249,14 @@ def main():
             if not an:
                 continue
             rb = np.asarray([x["box"] for x in an], dtype=float)
-            bx, ids = cam_fr[j]
+            bx, ids, m_fr = cam_fr[j]
             M_ = iou(rb, bx) if len(bx) else np.zeros((len(rb), 0))
             for q, x in enumerate(an):
                 n_box += 1
                 if not M_.shape[1] or M_[q].max() < 0.5:
                     continue
-                las = cam2las.get(ids[int(M_[q].argmax())])
+                cid = ids[int(M_[q].argmax())]
+                las = cam2las.get(cid) if m_fr is None else m_fr.get(cid)
                 if las is None or las not in objs:
                     continue
                 u = x["tube_uid"]
@@ -213,7 +269,7 @@ def main():
                             obj=(np.stack(obj) if obj else np.zeros((0, T, len(OBJ_COLS)))).astype(np.float32),
                             obj_cols=np.array(OBJ_COLS))
         e = ego[np.isfinite(ego[:, 0])]
-        summ[v] = {"segment": seg, "offset": off, "frames": T, "boxes": n_box, "with_lidar": n_hit,
+        summ[v] = {"segment": seg, "offset": off, "assoc": "table" if cam2las else "projection", "frames": T, "boxes": n_box, "with_lidar": n_hit,
                    "share": round(n_hit / max(n_box, 1), 3), "tubes": len(uids),
                    "ego_speed_med": float(np.median(e[:, 0])) if len(e) else None,
                    "ego_acc_p5_p95": [float(np.percentile(e[:, 1], 5)), float(np.percentile(e[:, 1], 95))] if len(e) else None}
