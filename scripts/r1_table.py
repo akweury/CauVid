@@ -44,7 +44,7 @@ REPO = Path(__file__).resolve().parents[1]
 FPS_DEFAULT = 10
 D_INFO = {"lpark": ("veh", "LftParking"), "rpav": ("ped", "RhtPav"), "rpark": ("veh", "rightParking")}
 RHO_RUNS = ("noint", "ours", "forced", "rban1", "rban2", "gban", "fplain", "fban")
-NAT_RUNS = ("clean", "cleanours")
+NAT_RUNS = ("clean", "cleanours", "fclean")
 RUN_ORDER = RHO_RUNS + NAT_RUNS
 RHO_ORDER = ("100", "90", "nat")
 TAG_RE = re.compile(r"^sc_([a-z0-9]+)_f(\d+)_([a-z0-9]+)_([a-z]+\d*)$")
@@ -122,7 +122,7 @@ def truthy(v):
 def run_type_from_args(a, nat):
     """The run type of rpp_shortcut.sh from prim_rules' args (contract 6)."""
     if str(a.get("pr_baseline_model", "hgb")) == "former":
-        return "fban" if str(a.get("pr_gbm_int", "none")) == "ban" else "fplain"
+        return "fban" if str(a.get("pr_gbm_int", "none")) == "ban" else ("fclean" if nat else "fplain")
     try:
         rb = int(a.get("pr_int_random_ban", -1))
     except (TypeError, ValueError):
@@ -501,6 +501,8 @@ def main():
     ap.add_argument("--folds", type=int, default=3, help="K of shortcut_clips.py --folds (legacy fold ids, grid)")
     ap.add_argument("--out", default="", help="default <root>/rpp_shortcut/sync/<time>_r1_table/")
     ap.add_argument("--tex", default="", help="also write the LaTeX table here (e.g. docs/paper/tab_r1.tex)")
+    ap.add_argument("--tex_shortcut", default="", help="also write the shortcut table (e.g. docs/paper/tab_r1_shortcut.tex)")
+    ap.add_argument("--tex_ci", action="store_true", help="CIs in the LaTeX cells (default: only in the md)")
     ap.add_argument("--tex_rules", default="RT", choices=["RT", "R"],
                     help="rules rows of the LaTeX table: R / R + T at --budget (val threshold) or R alone")
     ap.add_argument("--legacy", action="store_true", help="also read old runs without tag / args (see the doc)")
@@ -666,6 +668,8 @@ def main():
     tex = render_tex(a, P, ds)
     (out_dir / "r1_table.md").write_text(md)
     (out_dir / "r1_table.tex").write_text(tex)
+    if a.tex_shortcut:
+        Path(a.tex_shortcut).write_text(render_tex_shortcut(a, P, ds))
     if a.tex:
         Path(a.tex).write_text(tex)
     rep = {"meta": {"root": str(root), "exps": exps, "since": a.since, "budgets": a.budget_list, "budget": a.budget,
@@ -855,13 +859,13 @@ def render_md(a, root, exps, runs, R, dups, skipped, notes, comp, pooled, P, pai
 
 
 def render_tex(a, P, ds):
-    """Compact booktabs table at --budget: per D, rules / GBM / Transformer rows, rho 1 and rho 0.9 columns."""
+    """Compact booktabs table at --budget (2026-12-15, transposed on request): columns = the systems (rules: no int. /
+    ours / clean; GBM: plain / + our ban / clean; Transformer: plain / + our ban), rows = per D recall and FA/min at
+    rho 1 and rho 0.9. CIs only with --tex_ci (they stay in r1_table.md)."""
     kb = bkey(a.budget)
     rk = f"RT@{kb}" if a.tex_rules == "RT" else "R"
-    rows = [("rules", "no int.", "noint", rk), ("", "ours", "ours", rk), ("", "clean", "clean", rk),
-            ("GBM", "plain", "noint", f"BL@{kb}"), ("", "+ our ban", "gban", f"BL@{kb}"),
-            ("", "clean", "clean", f"BL@{kb}"),
-            ("Transformer", "plain", "fplain", f"BL@{kb}"), ("", "+ our ban", "fban", f"BL@{kb}")]
+    cols = [("noint", rk), ("ours", rk), ("clean", rk), ("noint", f"BL@{kb}"), ("gban", f"BL@{kb}"),
+            ("clean", f"BL@{kb}"), ("fplain", f"BL@{kb}"), ("fban", f"BL@{kb}"), ("fclean", f"BL@{kb}")]
 
     def cell(p_, m):
         if p_ is None:
@@ -869,39 +873,120 @@ def render_tex(a, P, ds):
         v = p_[m]
         if v is None or math.isnan(v):
             return "--"
-        s = f"{v:.2f}"
+        s = f"{v:.2f}"      # (2026-12-15) cell shade: recall blue on 0-1, FA/min red on 0-3 (capped)
+        # one diverging scale for both blocks (the user): good = blue, bad = red, white in between; goodness g in
+        # [-1, 1]: recall 0 -> -1, 0.5 -> 0, 1 -> +1; FA/min 0 -> +1, the budget -> 0, >= 3 x budget -> -1
+        if m == "recall":
+            g = (min(max(v, 0.0), 1.0) - 0.5) / 0.5
+        else:
+            B = a.budget
+            g = (B - v) / B if v <= B else -min((v - B) / (2 * B), 1.0)
+        s = f"\\cellcolor{{{'blue' if g >= 0 else 'red'}!{round(abs(g) * 50)}}}" + s
         ci = p_.get(f"ci_{m}")
-        if ci and all(c is not None and not math.isnan(c) for c in ci):
+        if a.tex_ci and ci and all(c is not None and not math.isnan(c) for c in ci):
             s += f" {{\\scriptsize [{ci[0]:.2f}, {ci[1]:.2f}]}}"
-        marks = ([] if p_["exact"] else ["\\ast"]) + ([f"({len(p_['folds'])})"] if len(p_["folds"]) < a.folds else [])
+        marks = ([] if p_["exact"] else ["\\ast"]) + ([f"{len(p_['folds'])}"] if len(p_["folds"]) < a.folds else [])
         return s + (f"$^{{{','.join(marks)}}}$" if marks else "")
     L = [f"% R1: real-data shortcut benchmark (ROAD++ clips, AV-Stop), scripts/r1_table.py "
          f"({time.strftime('%Y-%m-%d %H:%M')}). Needs booktabs.",
          "\\begin{table}[t]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
-         "\\begin{tabular}{l l cc cc}", "\\toprule",
-         "& & \\multicolumn{2}{c}{$\\rho = 1$} & \\multicolumn{2}{c}{$\\rho = 0.9$} \\\\",
-         "\\cmidrule(lr){3-4}\\cmidrule(lr){5-6}", "model & & recall & FA/min & recall & FA/min \\\\"]
-    for d in ds:
-        if not any(k[0] == d for k in P):
-            continue
-        cls, lab = D_INFO.get(d, ("", d))
-        L += ["\\midrule", f"\\multicolumn{{6}}{{l}}{{\\emph{{D = {cls}:{lab}}}}} \\\\"]
-        for m1, m2, run, key in rows:
-            cs = []
-            for rho in ("100", "90"):
-                e = P.get((d, "nat" if run in NAT_RUNS else rho, run))
-                p_ = (e or {}).get("sys", {}).get(key) if e else None
-                cs += [cell(p_, "recall"), cell(p_, "fa")]
-            L.append(f"{m1} & {m2} & " + " & ".join(cs) + " \\\\")
-    rules_txt = (f"R / R + timing corrector at {a.budget:g} FA/min (val threshold)" if a.tex_rules == "RT"
+         "\\begin{tabular}{l l ccc ccc ccc}", "\\toprule",
+         "& & \\multicolumn{3}{c}{rules} & \\multicolumn{3}{c}{GBM} & \\multicolumn{3}{c}{Transformer} \\\\",
+         "\\cmidrule(lr){3-5}\\cmidrule(lr){6-8}\\cmidrule(lr){9-11}",
+         "D & $\\rho$ & " + " & ".join(["plain", "+ our ban", "clean"] * 3) + " \\\\"]
+    ds_ = [d for d in ds if any(k[0] == d for k in P)]
+    for m, mtxt in (("recall", f"recall at {a.budget:g} FA/min"), ("fa", "FA/min (test)")):
+        L += ["\\midrule", f"\\multicolumn{{11}}{{l}}{{\\emph{{{mtxt}}}}} \\\\"]
+        for d in ds_:
+            cls, lab = D_INFO.get(d, ("", d))
+            for rho, rtxt in (("100", "1"), ("90", "0.9")):
+                cs = []
+                for run, key in cols:
+                    e = P.get((d, "nat" if run in NAT_RUNS else rho, run))
+                    cs.append(cell((e or {}).get("sys", {}).get(key) if e else None, m))
+                L.append(f"{cls + ':' + lab if rho == '100' else ''} & {rtxt} & " + " & ".join(cs) + " \\\\")
+    rules_txt = (f"R + timing corrector at {a.budget:g} FA/min (val threshold)" if a.tex_rules == "RT"
                  else "the rules R alone (fixed alarms)")
     L += ["\\bottomrule", "\\end{tabular}",
-          f"\\caption{{\\textbf{{R1: real-video shortcut benchmark.}} ROAD++ clips, AV-Stop, reversed test (every "
-          f"positive lacks D, every negative has D), pooled over the folds (by video). Rules: {rules_txt}; GBM and "
-          f"Transformer at {a.budget:g} FA/min (val threshold). Clean = trained on the natural split (the same "
-          f"reversed test in both columns). Brackets: 95\\% video bootstrap CI. $^\\ast$pooled numbers only (no CI); "
-          f"$^{{(k)}}$pooled over $k$ of {a.folds} folds; -- not run.}}",
+          f"\\caption{{\\textbf{{R1: real-video shortcut benchmark.}} ROAD++ clips, AV-Stop; the test is reversed "
+          f"(every positive lacks D, every negative has D); pooled over the folds (by video). Rules: {rules_txt}; GBM and "
+          f"Transformer at {a.budget:g} FA/min (val threshold). Plain = trained on the shortcut split without interventions; "
+          f"+ our ban = with our no-effect verdict on D (rules: interventions on request; GBM / Transformer: the banned "
+          f"atoms removed from the features). Clean = trained on the natural split (the same test in both rho rows). Cell shade: "
+          f"one scale for both blocks, blue = good, red = bad, white = recall 0.5 / FA at the budget "
+          f"(full colour at recall 0 or 1, FA 0 or $\\geq 3\\times$ the budget). "
+          f"$^\\ast$pooled numbers only; $^{{k}}$pooled over $k$ of {a.folds} folds; -- not run.}}",
           "\\label{tab:r1}", "\\end{table}", ""]
+    return "\n".join(L)
+
+
+def render_tex_shortcut(a, P, ds):
+    """(2026-12-15, the user) The shortcut table on its own: how many false alarms per minute the shortcut causes
+    (plain - clean, at the val threshold of --budget) and how many are left after our no-effect verdict on D
+    (+ our ban - clean); recovery = (plain - ban) / (plain - clean). Rules also with the random-ban control."""
+    kb = bkey(a.budget)
+    rk = f"RT@{kb}" if a.tex_rules == "RT" else "R"
+    bl = f"BL@{kb}"
+    models = [("rules", rk, "noint", ("ours",), "clean"), ("rules, random ban", rk, "noint", ("rban1", "rban2"), "clean"),
+              ("GBM", bl, "noint", ("gban",), "clean"), ("Transformer", bl, "fplain", ("fban",), "fclean")]
+
+    def get(d, rho, run, key, m):
+        e = P.get((d, "nat" if run in NAT_RUNS else rho, run))
+        p_ = (e or {}).get("sys", {}).get(key) if e else None
+        v = None if p_ is None else p_.get(m)
+        return None if v is None or (isinstance(v, float) and math.isnan(v)) else v
+
+    def shade(txt, g):
+        g = max(-1.0, min(1.0, g))
+        return f"\\cellcolor{{{'blue' if g >= 0 else 'red'}!{round(abs(g) * 50)}}}{txt}"
+
+    def extra(v):            # extra FA/min: 0 -> full blue, 1 -> white, >= 2 -> full red
+        return "--" if v is None else shade(f"{v:+.2f}", 1.0 - v)
+
+    def rec(v):              # recovery: 100 % -> full blue, 50 % -> white, <= 0 % -> full red
+        return "--" if v is None else shade(f"{100 * v + 0.0:.0f}\\%".replace("-0\\%", "0\\%"), (v - 0.5) / 0.5)
+    L = [f"% R1 shortcut table, scripts/r1_table.py ({time.strftime('%Y-%m-%d %H:%M')}). Needs booktabs, colortbl.",
+         "\\begin{table}[t]", "\\centering", "\\small", "\\setlength{\\tabcolsep}{4pt}",
+         "\\begin{tabular}{l l cc cc cc}", "\\toprule",
+         "& & \\multicolumn{2}{c}{FA/min caused by the shortcut} & \\multicolumn{2}{c}{left after one no-effect verdict}"
+         " & \\multicolumn{2}{c}{recovered} \\\\",
+         "\\cmidrule(lr){3-4}\\cmidrule(lr){5-6}\\cmidrule(lr){7-8}",
+         "D & model & $\\rho = 0.9$ & $\\rho = 1$ & $\\rho = 0.9$ & $\\rho = 1$ & FA & recall \\\\"]
+    skipped = []
+    for d in [d for d in ds if any(k[0] == d for k in P)]:
+        cls, lab = D_INFO.get(d, ("", d))
+        e_ = P.get((d, "nat", "clean"))
+        if not e_ or len((e_.get("sys", {}).get(rk) or {}).get("folds") or []) < a.folds:
+            skipped.append(f"{cls}:{lab}")      # the clean reference must cover every fold
+            continue
+        L.append("\\midrule")
+        for i, (name, key, plain, bans, clean) in enumerate(models):
+            cs = []
+            for rho in ("90", "100"):
+                fp, fc = get(d, rho, plain, key, "fa"), get(d, rho, clean, key, "fa")
+                cs.append(extra(None if fp is None or fc is None or bans[0].startswith("rban") else fp - fc))
+            for rho in ("90", "100"):
+                fc = get(d, rho, clean, key, "fa")
+                fb = [get(d, rho, b, key, "fa") for b in bans]
+                fb = [x for x in fb if x is not None]
+                cs.append(extra(None if not fb or fc is None else sum(fb) / len(fb) - fc))
+            for m in ("fa", "recall"):
+                xp, xc = get(d, "100", plain, key, m), get(d, "100", clean, key, m)
+                xb = [get(d, "100", b, key, m) for b in bans]
+                xb = [x for x in xb if x is not None]
+                ok = xp is not None and xc is not None and xb and abs(xp - xc) > 1e-9
+                cs.append(rec((xp - sum(xb) / len(xb)) / (xp - xc) if ok else None))
+            L.append(f"{cls + ':' + lab if i == 0 else ''} & {name} & " + " & ".join(cs) + " \\\\")
+    L += ["\\bottomrule", "\\end{tabular}",
+          f"\\caption{{\\textbf{{R1: one no-effect verdict removes the shortcut from the rules.}} ROAD++ clips, "
+          f"AV-Stop, reversed test, pooled over the folds; every model at its val threshold for {a.budget:g} FA/min. "
+          f"Caused by the shortcut = FA/min trained on the shortcut split minus FA/min trained on the natural split "
+          f"(same test); left = the same after our verdict on D (rules: interventions on request; GBM / "
+          f"Transformer: the banned atoms removed from the features); random ban = randomly drawn vehicle stems that do not "
+          f"describe D banned instead (mean of 2 seeds; 160--260 atoms vs 400--1800 of the verdict: too few such stems). Recovered at $\\rho = 1$: share of the gap to the natural-split model "
+          f"closed by the verdict, for FA/min and recall. Shade: blue = good, red = bad (one scale). -- not run."
+          + (f" Not shown yet (clean reference not on every fold): {', '.join(skipped)}." if skipped else "") + "}",
+          "\\label{tab:r1-shortcut}", "\\end{table}", ""]
     return "\n".join(L)
 
 

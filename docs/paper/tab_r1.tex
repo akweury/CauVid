@@ -1,0 +1,27 @@
+% R1: real-data shortcut benchmark (ROAD++ clips, AV-Stop), scripts/r1_table.py (2026-12-15 22:28). Needs booktabs.
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{l l ccc ccc ccc}
+\toprule
+& & \multicolumn{3}{c}{rules} & \multicolumn{3}{c}{GBM} & \multicolumn{3}{c}{Transformer} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+D & $\rho$ & plain & + our ban & clean & plain & + our ban & clean & plain & + our ban & clean \\
+\midrule
+\multicolumn{11}{l}{\emph{recall at 1 FA/min}} \\
+veh:LftParking & 1 & \cellcolor{red!50}0.00 & \cellcolor{red!37}0.13 & \cellcolor{red!37}0.13 & \cellcolor{red!47}0.03 & \cellcolor{red!4}0.46 & \cellcolor{blue!12}0.62 & \cellcolor{red!27}0.23 & \cellcolor{red!12}0.38$^{2}$ & -- \\
+ & 0.9 & \cellcolor{red!29}0.21 & \cellcolor{red!29}0.21 & \cellcolor{red!37}0.13 & \cellcolor{red!6}0.44 & \cellcolor{blue!14}0.64 & \cellcolor{blue!12}0.62 & \cellcolor{red!6}0.44$^{1}$ & \cellcolor{red!7}0.43$^{2}$ & -- \\
+ped:RhtPav & 1 & \cellcolor{red!47}0.03$^{2}$ & \cellcolor{red!47}0.03$^{2}$ & \cellcolor{red!50}0.00$^{1}$ & \cellcolor{red!50}0.00$^{2}$ & \cellcolor{red!45}0.05$^{2}$ & \cellcolor{blue!17}0.67$^{1}$ & \cellcolor{red!37}0.13$^{1}$ & -- & -- \\
+ & 0.9 & \cellcolor{red!27}0.23$^{2}$ & \cellcolor{red!19}0.31$^{2}$ & \cellcolor{red!50}0.00$^{1}$ & \cellcolor{blue!14}0.64$^{2}$ & \cellcolor{blue!14}0.64$^{2}$ & \cellcolor{blue!17}0.67$^{1}$ & \cellcolor{blue!21}0.71$^{1}$ & -- & -- \\
+\midrule
+\multicolumn{11}{l}{\emph{FA/min (test)}} \\
+veh:LftParking & 1 & \cellcolor{red!50}2.98 & \cellcolor{blue!30}0.41 & \cellcolor{blue!31}0.38 & \cellcolor{red!30}2.20 & \cellcolor{red!16}1.64 & \cellcolor{blue!8}0.84 & \cellcolor{red!50}5.13 & \cellcolor{red!15}1.61$^{2}$ & -- \\
+ & 0.9 & \cellcolor{blue!17}0.66 & \cellcolor{blue!26}0.49 & \cellcolor{blue!31}0.38 & \cellcolor{red!35}2.39 & \cellcolor{red!19}1.76 & \cellcolor{blue!8}0.84 & \cellcolor{red!50}3.08$^{1}$ & \cellcolor{blue!5}0.90$^{2}$ & -- \\
+ped:RhtPav & 1 & \cellcolor{blue!38}0.23$^{2}$ & \cellcolor{blue!38}0.23$^{2}$ & \cellcolor{blue!50}0.00$^{1}$ & \cellcolor{blue!34}0.31$^{2}$ & \cellcolor{blue!38}0.23$^{2}$ & \cellcolor{red!14}1.55$^{1}$ & \cellcolor{blue!11}0.79$^{1}$ & -- & -- \\
+ & 0.9 & \cellcolor{blue!15}0.70$^{2}$ & \cellcolor{blue!3}0.94$^{2}$ & \cellcolor{blue!50}0.00$^{1}$ & \cellcolor{red!7}1.29$^{2}$ & \cellcolor{red!14}1.56$^{2}$ & \cellcolor{red!14}1.55$^{1}$ & \cellcolor{red!50}4.64$^{1}$ & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{R1: real-video shortcut benchmark.} ROAD++ clips, AV-Stop; the test is reversed (every positive lacks D, every negative has D); pooled over the folds (by video). Rules: R + timing corrector at 1 FA/min (val threshold); GBM and Transformer at 1 FA/min (val threshold). Plain = trained on the shortcut split without interventions; + our ban = with our no-effect verdict on D (rules: interventions on request; GBM / Transformer: the banned atoms removed from the features). Clean = trained on the natural split (the same test in both rho rows). Cell shade: one scale for both blocks, blue = good, red = bad, white = recall 0.5 / FA at the budget (full colour at recall 0 or 1, FA 0 or $\geq 3\times$ the budget). $^\ast$pooled numbers only; $^{k}$pooled over $k$ of 3 folds; -- not run.}
+\label{tab:r1}
+\end{table}

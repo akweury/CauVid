@@ -17,6 +17,7 @@
 #   clean      rules / GBM trained on the natural distribution (split_nat_f<k>_rev: natural train, reversed test;
 #              once per fold, rho "nat")
 #   (2026-12-15, P0 controls)
+#   fclean     the Transformer on the natural train split (split_nat_f<k>_rev; once per fold, rho "nat", GPU)
 #   cleanours  ours on the natural train split (split_nat_f<k>_rev; once per fold, rho "nat"): does the audit request
 #              an intervention without a shortcut, does its ban cost recall (the audit's selectivity)
 #   rban<s>    forced, but a random ban of the same size from the stems unrelated to D (--pr_int_random_ban <s>, seed
@@ -80,6 +81,7 @@ job() {   # job <d> <fold> <rho> <run>
     cleanours) X="$I --pr_int_on_request True"; SP=$ROOT/$E/meta/split_nat_f${k}_rev.json ;;
     rban[0-9]*) X="$I --pr_int_on_request False --pr_int_random_ban ${t#rban}" ;;
     fban)   X="$I --pr_int_on_request False --pr_baseline_model former --pr_gbm_int ban"; G=$GPU ;;
+    fclean) X="--pr_do_eval_from $DO --pr_baseline_model former"; G=$GPU; SP=$ROOT/$E/meta/split_nat_f${k}_rev.json ;;   # the Transformer on the natural train (clean reference)
     *) echo "unknown run $t"; return 1 ;;
   esac
   local L=logs/$TAG.log
@@ -125,7 +127,7 @@ fi
 JOBS=()
 for d in $DS; do for k in $FOLDS; do
   for t in $RUNS; do
-    case $t in clean|cleanours) JOBS+=("$d $k nat $t"); continue ;; esac     # once per fold (natural train)
+    case $t in clean|cleanours|fclean) JOBS+=("$d $k nat $t"); continue ;; esac     # once per fold (natural train)
     for r in $RHOS; do JOBS+=("$d $k $r $t"); done
   done
 done; done

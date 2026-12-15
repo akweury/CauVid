@@ -1,0 +1,20 @@
+% R1 shortcut table, scripts/r1_table.py (2026-12-15 22:28). Needs booktabs, colortbl.
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{l l cc cc cc}
+\toprule
+& & \multicolumn{2}{c}{FA/min caused by the shortcut} & \multicolumn{2}{c}{left after one no-effect verdict} & \multicolumn{2}{c}{recovered} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}
+D & model & $\rho = 0.9$ & $\rho = 1$ & $\rho = 0.9$ & $\rho = 1$ & FA & recall \\
+\midrule
+veh:LftParking & rules & \cellcolor{blue!36}+0.28 & \cellcolor{red!50}+2.60 & \cellcolor{blue!45}+0.11 & \cellcolor{blue!49}+0.03 & \cellcolor{blue!49}99\% & \cellcolor{blue!50}100\% \\
+ & rules, random ban & -- & -- & -- & \cellcolor{red!50}+2.60 & \cellcolor{red!50}0\% & \cellcolor{red!50}0\% \\
+ & GBM & \cellcolor{red!27}+1.55 & \cellcolor{red!18}+1.36 & \cellcolor{blue!4}+0.92 & \cellcolor{blue!10}+0.80 & \cellcolor{red!9}41\% & \cellcolor{blue!24}74\% \\
+ & Transformer & -- & -- & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{R1: one no-effect verdict removes the shortcut from the rules.} ROAD++ clips, AV-Stop, reversed test, pooled over the folds; every model at its val threshold for 1 FA/min. Caused by the shortcut = FA/min trained on the shortcut split minus FA/min trained on the natural split (same test); left = the same after our verdict on D (rules: interventions on request; GBM / Transformer: the banned atoms removed from the features); random ban = randomly drawn vehicle stems that do not describe D banned instead (mean of 2 seeds; 160--260 atoms vs 400--1800 of the verdict: too few such stems). Recovered at $\rho = 1$: share of the gap to the natural-split model closed by the verdict, for FA/min and recall. Shade: blue = good, red = bad (one scale). -- not run. Not shown yet (clean reference not on every fold): ped:RhtPav.}
+\label{tab:r1-shortcut}
+\end{table}
