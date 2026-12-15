@@ -155,7 +155,8 @@ def range_name(i, j):
 
 
 RANGE_NAMES = [range_name(i, j) for i, j in RANGES]
-CORE_RE = re.compile(r"^(veh|ped|cyc)\.any:([^@]+)(?:@(\[[0-9+-]+\)))?$")
+CORE_RE = re.compile(r"^(veh|ped|cyc)\.any:(?!was\[|(?:slow|fast)[0-9.]+s>)([^@]+)(?:@(\[[0-9+-]+\)))?$")
+# (--pr_temporal states excluded: not per-frame states of one agent)
 
 
 # ---------------------------------------------------------------- the grammar (names; pure)
