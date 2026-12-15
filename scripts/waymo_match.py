@@ -83,39 +83,47 @@ def rate(road_fr, wod, frames=None, thr=0.5, off=0):
     return hit / tot if tot else float("nan")
 
 
-def fit_shift(road_fr, wod, off=0, tol=0.15):
-    """(dx, dy): the median translation from ROAD++ boxes to Waymo boxes of about the same size (2026-12-15: some
-    ROAD++ videos are shifted horizontally by a constant, e.g. train_00009 by ~0.107 of the width); (0, 0) if none."""
-    d = []
-    for k, rb in road_fr.items():
-        j = k + off
-        if not (0 <= j < len(wod)) or not len(wod[j]):
+def fit_affine(road_fr, wod, off=0, n_frames=40, seed=0):
+    """[ax, bx, ay, by]: Waymo = a * ROAD++ + b per axis, or None (2026-12-15: some ROAD++ videos are scaled and
+    shifted, e.g. train_00009: x' = 1.067 x + 0.09, y unchanged). Every (ROAD++ box, Waymo box) pair of a frame gives
+    one candidate from its two corners per axis; the candidate with the most agreeing pairs wins (a Hough vote),
+    refined by the median of its supporters."""
+    rng = np.random.default_rng(seed)
+    ks = [k for k in road_fr if 0 <= k + off < len(wod) and len(wod[k + off])]
+    if not ks:
+        return None
+    ks = [ks[i] for i in sorted(rng.choice(len(ks), min(n_frames, len(ks)), replace=False))]
+    P = []
+    for k in ks:
+        rb, wb = road_fr[k], wod[k + off]
+        rb = rb[((rb[:, 2] - rb[:, 0]) > 0.02) & ((rb[:, 3] - rb[:, 1]) > 0.02) & (rb[:, 0] > 0.001) & (rb[:, 2] < 0.999)]
+        wb = wb[((wb[:, 2] - wb[:, 0]) > 0.02) & ((wb[:, 3] - wb[:, 1]) > 0.02) & (wb[:, 0] > 0.001) & (wb[:, 2] < 0.999)]
+        if not len(rb) or not len(wb):
             continue
-        wb = wod[j]
-        rw, rh = rb[:, 2] - rb[:, 0], rb[:, 3] - rb[:, 1]
-        ww, wh = wb[:, 2] - wb[:, 0], wb[:, 3] - wb[:, 1]
-        for i in range(len(rb)):
-            if rw[i] < 0.01 or rb[i, 0] <= 0.001 or rb[i, 2] >= 0.999:     # tiny or cut at the image border
-                continue
-            ok = (np.abs(ww - rw[i]) < tol * rw[i]) & (np.abs(wh - rh[i]) < tol * rh[i])
-            if ok.sum() == 1:                                             # one size match only: unambiguous
-                m = np.nonzero(ok)[0][0]
-                d.append((wb[m, 0] - rb[i, 0], wb[m, 1] - rb[i, 1]))
-    if len(d) < 10:
-        return 0.0, 0.0
-    d = np.asarray(d)
-    # the mode of dx / dy (a 0.005 grid): robust to the wrong size matches
-    vals = []
-    for c in (0, 1):
-        h, e = np.histogram(d[:, c], bins=np.arange(-0.5, 0.5001, 0.005))
-        b = int(h.argmax())
-        sel = d[(d[:, c] >= e[b] - 0.005) & (d[:, c] <= e[b + 1] + 0.005), c]
-        vals.append(float(np.median(sel)))
-    return vals[0], vals[1]
+        ax = (wb[None, :, 2] - wb[None, :, 0]) / (rb[:, None, 2] - rb[:, None, 0])
+        ay = (wb[None, :, 3] - wb[None, :, 1]) / (rb[:, None, 3] - rb[:, None, 1])
+        bx = wb[None, :, 0] - ax * rb[:, None, 0]
+        by = wb[None, :, 1] - ay * rb[:, None, 1]
+        P.append(np.stack([ax.ravel(), bx.ravel(), ay.ravel(), by.ravel()], 1))
+    if not P:
+        return None
+    P = np.concatenate(P)
+    P = P[(P[:, 0] > 0.5) & (P[:, 0] < 2) & (P[:, 2] > 0.5) & (P[:, 2] < 2)]
+    if len(P) < 10:
+        return None
+    tol = np.array([0.03, 0.01, 0.03, 0.01])
+    C = P[rng.choice(len(P), min(600, len(P)), replace=False)]
+    votes = np.array([(np.abs(P - c) < tol).all(1).sum() for c in C])
+    best = C[votes.argmax()]
+    sup = P[(np.abs(P - best) < tol).all(1)]
+    if len(sup) < 10:
+        return None
+    return [float(x) for x in np.median(sup, 0)]
 
 
-def shifted(road_fr, dx, dy):
-    return {k: x + np.array([dx, dy, dx, dy]) for k, x in road_fr.items()}
+def transformed(road_fr, t):
+    ax, bx, ay, by = t
+    return {k: x * np.array([ax, ay, ax, ay]) + np.array([bx, by, bx, by]) for k, x in road_fr.items()}
 
 
 def best_off(road_fr, wod, offs, frames=None):
@@ -153,20 +161,21 @@ def main():
         r0 = rate(fr, wod[hyp]) if hyp else float("nan")
         r_h, o_h = best_off(fr, wod[hyp], offs) if hyp else (float("nan"), 0)
         rec = {"segment": hyp, "rate": r_h, "offset": o_h, "frames_road": numf, "frames_wod": nfr.get(hyp), "by": "index",
-               "index_rate": r_h, "index_rate_off0": r0, "shift": [0.0, 0.0]}
-        if hyp and not (r_h >= a.min_rate):     # a constant translation of the ROAD++ boxes (same segment)
+               "index_rate": r_h, "index_rate_off0": r0, "affine": [1.0, 0.0, 1.0, 0.0]}
+        if hyp and not (r_h >= a.min_rate):     # a scale + shift of the ROAD++ boxes (same segment)
             best_s = None
-            for o in sorted(offs, key=abs):          # the shift per frame offset (the offset of a wrong match is noise)
-                dx, dy = fit_shift(fr, wod[hyp], o)
-                if not (dx or dy):
+            for o in sorted(offs, key=abs):          # per frame offset (the offset of a wrong match is noise)
+                t_ = fit_affine(fr, wod[hyp], o)
+                if t_ is None:
                     continue
-                r_s = rate(shifted(fr, dx, dy), wod[hyp], off=o)
+                r_s = rate(transformed(fr, t_), wod[hyp], off=o)
                 if best_s is None or r_s > best_s[0]:
-                    best_s = (r_s, o, dx, dy)
+                    best_s = (r_s, o, t_)
+                if r_s >= 0.9:
+                    break
             if best_s is not None and best_s[0] >= a.min_rate:
                 r_h = best_s[0]
-                rec.update(rate=best_s[0], offset=best_s[1], by="index+shift",
-                           shift=[round(best_s[2], 4), round(best_s[3], 4)])
+                rec.update(rate=best_s[0], offset=best_s[1], by="index+affine", affine=[round(x, 4) for x in best_s[2]])
         if not (r_h >= a.min_rate):          # search by content
             ks = sorted(fr)[:: max(1, len(fr) // a.sample)][:a.sample]
             cand = [s for s in names if abs(nfr[s] - numf) <= 2] or names
@@ -194,8 +203,8 @@ def main():
     from collections import Counter
     print(f"  frame offsets of the matched videos: {sorted(Counter(r['offset'] for r in res.values() if r['rate'] >= a.min_rate).items())}")
     bad = [(v, round(r['rate'], 2), r['offset']) for v, r in res.items() if not r['rate'] >= a.min_rate]
-    sh = [(v, r["shift"]) for v, r in res.items() if r.get("by") == "index+shift"]
-    print(f"  shifted videos: {len(sh)} {sh[:10]}")
+    sh = [(v, r["affine"]) for v, r in res.items() if r.get("by") == "index+affine"]
+    print(f"  transformed videos (Waymo = a * ROAD++ + b: ax, bx, ay, by): {len(sh)} {sh[:10]}")
     print(f"  still below {a.min_rate}: {bad[:20]}")
     print(f"  -> {out / 'waymo_match.json'} ({time.time() - t0:.0f} s)")
 
