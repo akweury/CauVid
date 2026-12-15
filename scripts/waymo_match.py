@@ -83,6 +83,41 @@ def rate(road_fr, wod, frames=None, thr=0.5, off=0):
     return hit / tot if tot else float("nan")
 
 
+def fit_shift(road_fr, wod, off=0, tol=0.15):
+    """(dx, dy): the median translation from ROAD++ boxes to Waymo boxes of about the same size (2026-12-15: some
+    ROAD++ videos are shifted horizontally by a constant, e.g. train_00009 by ~0.107 of the width); (0, 0) if none."""
+    d = []
+    for k, rb in road_fr.items():
+        j = k + off
+        if not (0 <= j < len(wod)) or not len(wod[j]):
+            continue
+        wb = wod[j]
+        rw, rh = rb[:, 2] - rb[:, 0], rb[:, 3] - rb[:, 1]
+        ww, wh = wb[:, 2] - wb[:, 0], wb[:, 3] - wb[:, 1]
+        for i in range(len(rb)):
+            if rw[i] < 0.01 or rb[i, 0] <= 0.001 or rb[i, 2] >= 0.999:     # tiny or cut at the image border
+                continue
+            ok = (np.abs(ww - rw[i]) < tol * rw[i]) & (np.abs(wh - rh[i]) < tol * rh[i])
+            if ok.sum() == 1:                                             # one size match only: unambiguous
+                m = np.nonzero(ok)[0][0]
+                d.append((wb[m, 0] - rb[i, 0], wb[m, 1] - rb[i, 1]))
+    if len(d) < 10:
+        return 0.0, 0.0
+    d = np.asarray(d)
+    # the mode of dx / dy (a 0.005 grid): robust to the wrong size matches
+    vals = []
+    for c in (0, 1):
+        h, e = np.histogram(d[:, c], bins=np.arange(-0.5, 0.5001, 0.005))
+        b = int(h.argmax())
+        sel = d[(d[:, c] >= e[b] - 0.005) & (d[:, c] <= e[b + 1] + 0.005), c]
+        vals.append(float(np.median(sel)))
+    return vals[0], vals[1]
+
+
+def shifted(road_fr, dx, dy):
+    return {k: x + np.array([dx, dy, dx, dy]) for k, x in road_fr.items()}
+
+
 def best_off(road_fr, wod, offs, frames=None):
     """(rate, offset) of the best frame offset (2026-12-15: some videos start a few frames later than the segment)."""
     return max(((rate(road_fr, wod, frames, off=o), o) for o in offs), key=lambda x: (np.nan_to_num(x[0], nan=-1), -abs(x[1])))
@@ -118,7 +153,20 @@ def main():
         r0 = rate(fr, wod[hyp]) if hyp else float("nan")
         r_h, o_h = best_off(fr, wod[hyp], offs) if hyp else (float("nan"), 0)
         rec = {"segment": hyp, "rate": r_h, "offset": o_h, "frames_road": numf, "frames_wod": nfr.get(hyp), "by": "index",
-               "index_rate": r_h, "index_rate_off0": r0}
+               "index_rate": r_h, "index_rate_off0": r0, "shift": [0.0, 0.0]}
+        if hyp and not (r_h >= a.min_rate):     # a constant translation of the ROAD++ boxes (same segment)
+            best_s = None
+            for o in sorted(offs, key=abs):          # the shift per frame offset (the offset of a wrong match is noise)
+                dx, dy = fit_shift(fr, wod[hyp], o)
+                if not (dx or dy):
+                    continue
+                r_s = rate(shifted(fr, dx, dy), wod[hyp], off=o)
+                if best_s is None or r_s > best_s[0]:
+                    best_s = (r_s, o, dx, dy)
+            if best_s is not None and best_s[0] >= a.min_rate:
+                r_h = best_s[0]
+                rec.update(rate=best_s[0], offset=best_s[1], by="index+shift",
+                           shift=[round(best_s[2], 4), round(best_s[3], 4)])
         if not (r_h >= a.min_rate):          # search by content
             ks = sorted(fr)[:: max(1, len(fr) // a.sample)][:a.sample]
             cand = [s for s in names if abs(nfr[s] - numf) <= 2] or names
@@ -146,6 +194,8 @@ def main():
     from collections import Counter
     print(f"  frame offsets of the matched videos: {sorted(Counter(r['offset'] for r in res.values() if r['rate'] >= a.min_rate).items())}")
     bad = [(v, round(r['rate'], 2), r['offset']) for v, r in res.items() if not r['rate'] >= a.min_rate]
+    sh = [(v, r["shift"]) for v, r in res.items() if r.get("by") == "index+shift"]
+    print(f"  shifted videos: {len(sh)} {sh[:10]}")
     print(f"  still below {a.min_rate}: {bad[:20]}")
     print(f"  -> {out / 'waymo_match.json'} ({time.time() - t0:.0f} s)")
 
