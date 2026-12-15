@@ -2818,6 +2818,10 @@ def main():
                              "together, drawn with --pr_counterex_seed; -1: all. The x-axis of the counterexample "
                              "curve (rho 0.9 data, val / test / do-pairs otherwise unchanged)")
     parser.add_argument("--pr_counterex_seed", type=int, default=0)
+    parser.add_argument("--pr_drop_atoms", type=str, default="",
+                        help="(2026-12-15) regex on atom names: matching atoms are never used by the rule search, "
+                             "the GBM / Transformer baseline, the residual or the timing corrector (computed, not "
+                             "used), e.g. '^.?(ego:(v|dec)[<>]|self:(v_obj|dec|Brake))' = no own-motion precursors ('.?': a '!')")
     parser.add_argument("--pr_obj_drop", type=str, default="",
                         help="(2026-12-10, B1) perception noise on agents: 'suffix:eps[,suffix:eps]' - per video, with "
                              "probability eps every box of the tubes ending in -suffix is deleted (a missed detection; "
@@ -3259,9 +3263,14 @@ def main():
     # computes them too.
     bind_rep = None
     diag_ix = []                # (bound atoms of the hypotheses only: forbidden in the search, never GBM features)
+    rx_drop_ = re.compile(args.pr_drop_atoms) if args.pr_drop_atoms else None
+
+    def _drop_ix():             # (2026-12-15) --pr_drop_atoms: e.g. the agent's own motion (a precursor, not a cause)
+        return [i for i, n_ in enumerate(names) if rx_drop_.search(n_)] if rx_drop_ else []
+    drop_ix = _drop_ix()
     if args.pr_bind == "True" and ah is None:
         t_b = time.time()
-        rules0 = _search_cached((), None)
+        rules0 = _search_cached(tuple(drop_ix), None)
         t_s0 = time.time() - t_b
         R0 = pad(rules0, max([args.pr_max_len] + [len(r) for r in rules0]), len(names))
         pc0, nc0, _c0 = bits["train"].stats(R0)
@@ -3328,6 +3337,11 @@ def main():
         print(f"[Prim] bind (--pr_bind): pass 1 {len(rules0)} candidates ({t_s0:.0f} s); {len(reqs)} bound atoms "
               f"({bind_rep['pairs']} pairs, the rest with a descriptor or 3 literals); atoms {bind_rep['atoms_before']}"
               f" -> {len(names)}; {time.time() - t_b:.0f} s", flush=True)
+    drop_ix = _drop_ix()        # (names grew by the bound atoms)
+    if drop_ix:
+        diag_ix = sorted(set(diag_ix) | set(drop_ix))   # forbidden in every search, never features (int_ban below)
+        print(f"[Prim] --pr_drop_atoms {args.pr_drop_atoms!r}: {len(drop_ix)} atoms dropped, e.g. "
+              f"{', '.join(names[i] for i in drop_ix[:6])}", flush=True)
     t_s2 = time.time()
     rules = _search_cached(tuple(diag_ix), trace_t)
     if bind_rep is not None:
@@ -4440,6 +4454,8 @@ def main():
             Xg_, ytr, sw_ = np.concatenate([Xg_, xi_]), np.r_[ytr, yi_], np.r_[sw_, swi_]
             gbm_int_info.update(int_rows=int(len(yi_)), int_pos=int(yi_.sum()), int_weight=float(swi_.sum() / sw_.sum()))
         keep_cols = np.nonzero(Xg_[ytr].sum(0) >= 5)[0]
+        if drop_ix:                                     # (2026-12-15) --pr_drop_atoms: the baseline sees the same
+            keep_cols = np.setdiff1d(keep_cols, drop_ix)    # language as the rules
         if args.pr_gbm_int == "ban":                    # our no-effect verdict applied to the GBM's features
             gbm_int_info["banned"] = int(int_ban[keep_cols].sum())
             keep_cols = keep_cols[~int_ban[keep_cols]]
@@ -5909,6 +5925,8 @@ def main():
           (f"Extra atoms (p4, concept_lag {args.pr_extra}): {len(extra['atoms'])} windowed scene / concept quantities "
            f"(cl: box quantities, cn: concept-model counts / probabilities; rules of cn: atoms only dropped: {n_cn})."
            if extra else "Extra atoms: none."), "",
+         (f"Dropped atoms (--pr_drop_atoms `{args.pr_drop_atoms}`): {len(drop_ix)}, never used by the rules or the "
+          f"baseline, e.g. {', '.join('`' + names[i] + '`' for i in drop_ix[:8])}." if drop_ix else ""), "",
           (f"Invented predicates (concept_loop {args.pr_inv}): " + "; ".join(
               f"`{pd['name']}` = OR of {len(pd['rules'])} rules (concept {pd.get('concept', '-')})" for pd in inv)
            if inv else "Invented predicates: none."), "",
