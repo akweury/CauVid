@@ -448,7 +448,10 @@ def bind_literal(name):
         return None
     for g in BIND_GROUPS:
         if name.startswith(f"{g}.any:"):
-            return g, name[len(g) + 5:]
+            lit = name[len(g) + 5:]
+            if lit.startswith("was[") or re.match(r"(slow|fast)[0-9.]+s>", lit):
+                return None     # (--pr_temporal states: per agent over time, not bound to one agent per frame)
+            return g, lit
     return None
 
 
