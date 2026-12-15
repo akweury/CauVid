@@ -105,6 +105,10 @@ EGO_LOOM_CUTS = (0.05, 0.1, 0.2, 0.4)
 # boxes): they replace the box estimates of depth / lateral offset / own lane / closing / TTC / object speed / the
 # ego's speed where a lidar box is matched, and add the deceleration states of an agent and of the ego
 W3D = os.environ.get("PR_WOD3D", "")
+# (2026-12-15, the user: far small objects are not considered) --pr_min_box_h: a road user's frame with a box lower
+# than this share of the image height is dropped (box and labels; the agent is not visible there); traffic lights
+# are kept. 0.03 ~ a car beyond ~80 m in the Waymo FRONT camera, outside the lidar labels (~75 m)
+MIN_BOX_H = float(os.environ.get("PR_MIN_BOX_H", 0) or 0)
 DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
 EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -1181,6 +1185,19 @@ def parse_video(data, labels):
                 if n not in rec["lab"]:
                     rec["lab"][n] = np.zeros(T, dtype=bool)
                 rec["lab"][n][k] = True
+    if MIN_BOX_H > 0:
+        for u in list(agents):
+            r = agents[u]
+            if r["group"] == "tl":
+                continue
+            with np.errstate(invalid="ignore"):
+                small = (r["box"][:, 3] - r["box"][:, 1]) < MIN_BOX_H
+            if small.any():
+                r["box"][small] = np.nan
+                for k_ in r["lab"]:
+                    r["lab"][k_] = r["lab"][k_] & ~small
+            if np.isnan(r["box"][:, 3]).all():
+                del agents[u]
     return T, agents, ego
 
 
@@ -2933,6 +2950,9 @@ def main():
                              "video): measured depth / lateral offset / own lane / closing / TTC / object speed / ego "
                              "speed over the box estimates, + agent and ego deceleration states (dec>, ego:v<, "
                              "ego:dec>). Tier A (sensors, not the video)")
+    parser.add_argument("--pr_min_box_h", type=float, default=0.0,
+                        help="(2026-12-15) drop a road user's frames whose box is lower than this share of the image "
+                             "height (far small objects; traffic lights kept); 0.03 ~ beyond ~80 m (the lidar labels)")
     parser.add_argument("--pr_geo_cuts", type=str, default="quantile", choices=("quantile", "fixed"),
                         help="the cuts of the metric GEO quantities (TTC, closing, object speed, headway, depth, "
                              "lateral offset / speed): quantile = the quantiles GEO_LEVELS of the train agents "
@@ -2942,7 +2962,10 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO
+    global W3D, GEO, MIN_BOX_H
+    if args.pr_min_box_h > 0:        # the workers read it at import
+        MIN_BOX_H = args.pr_min_box_h
+        os.environ["PR_MIN_BOX_H"] = str(args.pr_min_box_h)
     if args.pr_wod3d:                # (2026-12-15) before the workers start: they build GEO / the names at import
         W3D = os.environ["PR_WOD3D"] = args.pr_wod3d
         GEO = build_geo()
