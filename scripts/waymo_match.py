@@ -69,17 +69,23 @@ def iou(a, b):
     return inter / np.maximum(aa[:, None] + ab[None, :] - inter, 1e-9)
 
 
-def rate(road_fr, wod, frames=None, thr=0.5):
-    """Share of ROAD++ boxes (in `frames`, default all) with IoU >= thr to a Waymo box of the same frame."""
+def rate(road_fr, wod, frames=None, thr=0.5, off=0):
+    """Share of ROAD++ boxes (in `frames`, default all) with IoU >= thr to a Waymo box of frame k + off."""
     hit = tot = 0
     for k in (frames if frames is not None else road_fr):
         rb = road_fr.get(k)
         if rb is None:
             continue
         tot += len(rb)
-        if k < len(wod) and len(wod[k]):
-            hit += int((iou(rb, wod[k]).max(1) >= thr).sum())
+        j = k + off
+        if 0 <= j < len(wod) and len(wod[j]):
+            hit += int((iou(rb, wod[j]).max(1) >= thr).sum())
     return hit / tot if tot else float("nan")
+
+
+def best_off(road_fr, wod, offs, frames=None):
+    """(rate, offset) of the best frame offset (2026-12-15: some videos start a few frames later than the segment)."""
+    return max(((rate(road_fr, wod, frames, off=o), o) for o in offs), key=lambda x: (np.nan_to_num(x[0], nan=-1), -abs(x[1])))
 
 
 def main():
@@ -90,6 +96,7 @@ def main():
     ap.add_argument("--min_rate", type=float, default=0.5)
     ap.add_argument("--sample", type=int, default=12, help="frames per candidate in the search")
     ap.add_argument("--limit", type=int, default=0, help="only the first N videos (a quick check)")
+    ap.add_argument("--max_off", type=int, default=5, help="frame offsets -max_off..max_off tried")
     a = ap.parse_args()
     t0 = time.time()
     segs = sorted(p for p in Path(a.wod).glob("*.parquet"))
@@ -107,21 +114,23 @@ def main():
         numf, fr = load_road(db[v])
         idx = int(v.split("_")[1])
         hyp = names[idx] if idx < len(names) else None
-        r_h = rate(fr, wod[hyp]) if hyp else float("nan")
-        rec = {"segment": hyp, "rate": r_h, "frames_road": numf, "frames_wod": nfr.get(hyp), "by": "index",
-               "index_rate": r_h}
+        offs = range(-a.max_off, a.max_off + 1)
+        r0 = rate(fr, wod[hyp]) if hyp else float("nan")
+        r_h, o_h = best_off(fr, wod[hyp], offs) if hyp else (float("nan"), 0)
+        rec = {"segment": hyp, "rate": r_h, "offset": o_h, "frames_road": numf, "frames_wod": nfr.get(hyp), "by": "index",
+               "index_rate": r_h, "index_rate_off0": r0}
         if not (r_h >= a.min_rate):          # search by content
             ks = sorted(fr)[:: max(1, len(fr) // a.sample)][:a.sample]
             cand = [s for s in names if abs(nfr[s] - numf) <= 2] or names
-            sc = sorted(((rate(fr, wod[s], ks), s) for s in cand), reverse=True)[:3]
-            best = max(((rate(fr, wod[s]), s) for _r, s in sc), default=(float("nan"), None))
-            if best[1] is not None and (np.isnan(r_h) or best[0] > r_h):
-                rec.update(segment=best[1], rate=best[0], frames_wod=nfr[best[1]], by="content")
+            sc = sorted(((best_off(fr, wod[s], offs, ks)[0], s) for s in cand), reverse=True)[:3]
+            best = max(((*best_off(fr, wod[s], offs), s) for _r, s in sc), default=(float("nan"), 0, None))
+            if best[2] is not None and (np.isnan(r_h) or best[0] > r_h):
+                rec.update(segment=best[2], rate=best[0], offset=best[1], frames_wod=nfr[best[2]], by="content")
         res[v] = rec
         used.setdefault(rec["segment"], []).append(v)
         if i % 50 == 0 or i == len(vids) - 1:
-            print(f"[match] {i + 1}/{len(vids)} {v}: {rec['by']} {rec['segment']} rate {rec['rate']:.2f} "
-                  f"(index {r_h:.2f}); {time.time() - t0:.0f} s", flush=True)
+            print(f"[match] {i + 1}/{len(vids)} {v}: {rec['by']} {rec['segment']} rate {rec['rate']:.2f} offset "
+                  f"{rec['offset']} (index {r_h:.2f}, offset 0: {r0:.2f}); {time.time() - t0:.0f} s", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     (out / "waymo_match.json").write_text(json.dumps(res, indent=1))
     rs = np.array([r["rate"] for r in res.values()], dtype=float)
@@ -134,6 +143,10 @@ def main():
           f"by content {sum(r['by'] == 'content' for r in res.values())}; below {a.min_rate}: "
           f"{int(np.nansum(rs < a.min_rate))}; frame counts equal {sum(r['frames_road'] == r['frames_wod'] for r in res.values())}")
     print(f"  segments used twice: {len(dup)} {list(dup.items())[:5]}")
+    from collections import Counter
+    print(f"  frame offsets of the matched videos: {sorted(Counter(r['offset'] for r in res.values() if r['rate'] >= a.min_rate).items())}")
+    bad = [(v, round(r['rate'], 2), r['offset']) for v, r in res.items() if not r['rate'] >= a.min_rate]
+    print(f"  still below {a.min_rate}: {bad[:20]}")
     print(f"  -> {out / 'waymo_match.json'} ({time.time() - t0:.0f} s)")
 
 
