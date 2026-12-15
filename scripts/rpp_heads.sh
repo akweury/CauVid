@@ -15,11 +15,14 @@
 #   logs/.rph_gpu<g>), e.g. on felis:
 #   screen -dmS rph_former bash -c "MODEL=former GPUS='3 4 5 7' PAR=4 SETS='d3' HEADS='...' bash scripts/rpp_heads.sh \
 #     2>&1 | tee logs/rph_former.log; exec bash"
+# SPLIT=<split.json as the container sees it>: --pr_split_file (a machine whose atoms link of exp full dangles would
+#   otherwise fall back to <output>/prim_split.json or an own split from the gt split_ids - not the split of the runs
+#   so far: val = 119 videos), e.g. SPLIT=/storage-01/ml-jsha/CauVid_output/roadpp/full/meta/split_atoms.json
 # HEADS="..." skips the count. Runs that exist already (SKIP, setting:head) are not repeated.
 set -u
 cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"f3 d3 db"}; PAR=${PAR:-8}
-SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}
+SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}
 rm -rf logs/.rph_gpu*
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
 mkdir -p logs
@@ -46,6 +49,7 @@ job() {   # job <setting> <head>
     db) X="--pr_label_delay 20" ;;
     *)  echo "[heads] unknown setting $s"; return 1 ;;
   esac
+  [ -n "$SPLIT" ] && X="$X --pr_split_file $SPLIT"
   local G=none M=""
   if [ "$MODEL" = former ]; then    # the first free GPU (mkdir: an atomic lock), one job per card
     M=_former; X="$X --pr_baseline_model former"
@@ -61,7 +65,7 @@ job() {   # job <setting> <head>
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W MODEL GPUS
+export -f job; export W MODEL GPUS SPLIT
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head
