@@ -28,6 +28,13 @@ k=0
 for j in "${JOBS[@]}"; do
   E=${j%%:*}; N=${j##*:}
   [ -d "$OUT_ROOT/$E/step_dataset_output/atoms" ] || { log "missing dataset of $E (scripts/conf_bench.sh first)"; continue; }
+  # (2026-12-15) SKIP_DONE=1: rerun only the failed jobs; a job whose log names its prim_rules.md and has no Traceback
+  # is kept (the summary below reads every job's result through its log)
+  L_=logs/cn${TAG}_${E}_n$N.log
+  if [ "${SKIP_DONE:-0}" = 1 ] && [ -f "$L_" ] && ! grep -q "Traceback" "$L_" && \
+     p_=$(host_path "$(grep -aoE "/storage-01/[^ ]*_prim_rules[a-z0-9_]*/prim_rules.md" "$L_" | tail -1)") && [ -f "$p_" ]; then
+    log "$E eps $N done before, skipped"; continue
+  fi
   ( ./run_roadpp_docker.sh --gpu $GPU --prim_rules -- --exp $E --machine dgx-jing --pr_workers $WORKERS --pr_head AV-Brake \
       --pr_timing True --pr_scorecard False ${NOISE_ARG}$N $EXTRA > logs/cn${TAG}_${E}_n$N.log 2>&1 \
       || log "$E eps $N FAILED (logs/cn${TAG}_${E}_n$N.log)"
