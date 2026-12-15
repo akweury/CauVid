@@ -18,6 +18,8 @@ Do-pairs <out>_do (the --pr_int format of synth/sumo/run.py --do_from): train-vi
   statistical verdict of shortcut_stats.py, not a re-simulation). D's tubes (the label on >= --tube_frac of their
   visible clip frames) get the uid suffix "-dstr" in both arms (prim_rules --pr_int_agent dstr); a clip with a tube
   that holds D's label only partly (e.g. a parked car pulling out) is no pair.
+--folds K (default 3): also K folds by video (each video tested once), split_<..>_f<k>.json and <name>_do_f<k>
+  (pairs from that fold's train videos; gt linked to <name>_do/gt).
 Optional --wod3d: the Waymo 3D files cut the same way (<out>/wod3d/<clip>.npz; prim_rules --pr_wod3d <out>/wod3d).
 
 Run (then an exp config with "dataset_name": <name>, see the printout):
@@ -122,7 +124,7 @@ def video_clips(path):
         if w3 is not None and w3.exists():
             cut_w3d(w3, Path(_A["w3_out"]) / f"{clip}.npz", s, e)
         pair = False
-        if d == 1 and _A["split_of"].get(vid) == "train":
+        if d == 1:                      # every clip with D (the folds draw their pairs from their train videos)
             dt, partial = set(), False
             for u, r in agents.items():
                 if r["group"] != g or lab not in r["lab"]:
@@ -180,6 +182,10 @@ def main():
     ap.add_argument("--wod3d", default="", help="e.g. /storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c")
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--videos", type=int, default=0)
+    ap.add_argument("--folds", type=int, default=3,
+                    help="also K folds over the videos (each video tested once; more reversed test clips): "
+                         "meta/split_<..>_f<k>.json and do datasets <name>_do_f<k> (gt linked to <name>_do/gt)")
+    ap.add_argument("--val_share", type=float, default=0.15)
     a = ap.parse_args()
     os.environ["PR_MIN_BOX_H"] = str(a.min_box_h)
     from src.exp_roadpp import prim_rules as pr
@@ -237,6 +243,38 @@ def main():
         {"target": "distractor", "d": a.d, "agent_suffix": SUFFIX, "source": a.name,
          "note": "ped1 = the clip, ped0 = D's tubes deleted, labels unchanged (no-effect verdict of shortcut_stats)"}))
     summ["pairs"] = {"n": len(pairs), "with_event": sum(c["y"] for c in pairs)}
+    summ["folds"] = {}
+    for f in range(a.folds):            # (2026-12-15) K folds by video: test = fold f, val = a hashed share of the rest
+        def fs(v, f=f):
+            if zlib.crc32(f"fold:{v}".encode()) % a.folds == f:
+                return "test"
+            return "val" if zlib.crc32(f"val:{v}".encode()) % 1000 < a.val_share * 1000 else "train"
+        byf = {s: [c for c in clips if fs(c["vid"]) == s] for s in ("train", "val", "test")}
+        rev_f = [c["clip"] for c in byf["test"] if c["y"] != c["d"]]
+        nat_f = [c["clip"] for c in byf["test"]]
+        sf = {}
+        for r in (float(x) for x in a.rhos.split(",")):
+            rng = random.Random(zlib.crc32(f"{a.name}:{r}:f{f}".encode()))
+            tr, va = select(byf["train"], r, rng), select(byf["val"], r, rng)
+            tag = f"rho{int(round(r * 100))}"
+            for suf, te in (("", rev_f), ("_nat", nat_f)):
+                sp = {"train": sorted(c["clip"] for c in tr), "val": sorted(c["clip"] for c in va), "test": sorted(te)}
+                (out / "meta" / f"split_{tag}_f{f}{suf}.json").write_text(json.dumps({"splits": sp, "d": a.d, "rho": r,
+                                                                                    "fold": f}))
+            sf[tag] = {"train": cnt(tr), "val": cnt(va)}
+        (out / "meta" / f"split_nat_f{f}.json").write_text(json.dumps(
+            {"splits": {s: sorted(c["clip"] for c in cs) for s, cs in byf.items()}, "fold": f}))
+        do_f = out_do.parent / f"{out_do.name}_f{f}"
+        (do_f / "meta").mkdir(parents=True, exist_ok=True)
+        if not (do_f / "gt").exists():
+            (do_f / "gt").symlink_to(Path("..") / out_do.name / "gt")     # relative: survives the mirror
+        pf = sorted((c for c in byf["train"] if c["pair"]), key=lambda c: (-c["y"], zlib.crc32(c["clip"].encode())))
+        (do_f / "meta" / "do_split.json").write_text(json.dumps(
+            {"splits": {"int": [f"{c['clip']}__ped{x}" for c in pf for x in (1, 0)]}}))
+        (do_f / "meta" / "do_pairs.json").write_text((out_do / "meta" / "do_pairs.json").read_text())
+        sf["test_rev"] = cnt([c for c in byf["test"] if c["y"] != c["d"]])
+        sf["pairs"] = {"n": len(pf), "with_event": sum(c["y"] for c in pf)}
+        summ["folds"][f] = sf
     (out / "meta" / "clips.json").write_text(json.dumps(clips))
     (out / "meta" / "summary.json").write_text(json.dumps(summ, indent=1))
     print(json.dumps(summ, indent=1))
