@@ -1,5 +1,5 @@
 % Main table, before -> after the interventions, one row per model class (2026-12-14). Needs booktabs.
-% Transformer "before" = the fplain runs (scripts/fplain_queue.sh), pending.
+% Transformer "before" = the fplain runs (scripts/fplain_queue.sh), 2026-12-15.
 \begin{table}[t]
 \centering
 \small
@@ -16,12 +16,12 @@ model & use of the 2 intervention pairs & normal & with noise & FA/min \\
 \multirow{2}{*}{GBM} & none & 9 of 11 & 5 of 22 & 0.64 \\
  & ban the implicated atoms & 6 of 11 & 8 of 22 & 0.40 \\
 \midrule
-\multirow{2}{*}{Transformer} & none & -- & -- & -- \\
+\multirow{2}{*}{Transformer} & none & 5 of 11 & 4 of 22 & 0.75 \\
  & ban the implicated atoms & 8 of 11 & 9 of 22 & 0.41 \\
 \bottomrule
 \end{tabular}
 \caption{\textbf{Before $\rightarrow$ after the interventions} (reversed test, same 33 settings as
 Table~\ref{tab:main-summary}). \emph{In budget}: at most 0.25 false alarms per minute. With the same 2 pairs, the rules
-reach the budget almost everywhere; the black boxes gain little.}
+reach the budget almost everywhere; the black boxes gain little (the Transformer most: 5 $\rightarrow$ 8 and 4 $\rightarrow$ 9, still far from the rules).}
 \label{tab:main-before-after}
 \end{table}
