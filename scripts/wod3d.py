@@ -27,6 +27,8 @@ FRONT = 1
 W, H = 1920.0, 1280.0
 COMP = ("camera_box", "vehicle_pose", "lidar_box", "camera_to_lidar_box_association", "camera_calibration")
 OBJ_COLS = ["x", "y", "z", "dist", "closing", "speed", "acc", "rel_heading"]
+GROUPS = {"veh": ("Car", "Bus", "MedVeh", "LarVeh", "EmVeh"), "ped": ("Ped",), "cyc": ("Cyc", "Mobike"), "tl": ("TL",)}
+GROUP_OF = {c: g for g, cs in GROUPS.items() for c in cs}      # as prim_rules.py
 
 
 def col(df, *suffixes, required=True):
@@ -131,17 +133,20 @@ def obj_kin(lb, ts, M):
 
 
 def calib(cal):
-    """(fu, fv, cu, cv, camera_from_vehicle 4x4) of the FRONT camera (pinhole; the small lens distortion ignored)."""
+    """(fu, fv, cu, cv, camera_from_vehicle 4x4, (k1, k2, p1, p2, k3)) of the FRONT camera."""
     r = cal.iloc[0]
     g = lambda *s_: float(r[col(cal, *s_)])
     E = np.asarray(r[col(cal, "extrinsic.transform")], dtype=float).reshape(4, 4)      # vehicle_from_camera
-    return g("intrinsic.f_u"), g("intrinsic.f_v"), g("intrinsic.c_u"), g("intrinsic.c_v"), np.linalg.inv(E)
+    dist = tuple(float(r[c_]) if (c_ := col(cal, f"intrinsic.{k}", required=False)) else 0.0
+                 for k in ("k1", "k2", "p1", "p2", "k3"))
+    return g("intrinsic.f_u"), g("intrinsic.f_v"), g("intrinsic.c_u"), g("intrinsic.c_v"), np.linalg.inv(E), dist
 
 
 def project(lb_rows, K):
     """(n, 4) normalised image boxes of lidar boxes (ego frame) in the FRONT camera; nan if behind / off-image.
     Waymo camera frame: x forward, y left, z up; u = c_u - f_u y / x, v = c_v - f_v z / x."""
-    fu, fv, cu, cv, C = K
+    fu, fv, cu, cv, C = K[:5]
+    k1, k2, p1, p2, k3 = K[5] if len(K) > 5 else (0.0,) * 5
     out = np.full((len(lb_rows), 4), np.nan)
     sg = np.array([[sx, sy, sz] for sx in (-.5, .5) for sy in (-.5, .5) for sz in (-.5, .5)])
     for i, (cx, cy, cz, lx, ly, lz, hd) in enumerate(lb_rows):
@@ -151,7 +156,12 @@ def project(lb_rows, K):
                         np.ones(8)], 1) @ C.T
         if (pts[:, 0] < 0.5).any():
             continue
-        u = cu - fu * pts[:, 1] / pts[:, 0]; v = cv - fv * pts[:, 2] / pts[:, 0]
+        xn, yn = -pts[:, 1] / pts[:, 0], -pts[:, 2] / pts[:, 0]               # normalised image coordinates
+        r2 = xn ** 2 + yn ** 2
+        rad = 1 + k1 * r2 + k2 * r2 ** 2 + k3 * r2 ** 3                          # (2026-12-15) lens distortion
+        xd = xn * rad + 2 * p1 * xn * yn + p2 * (r2 + 2 * xn ** 2)
+        yd = yn * rad + p1 * (r2 + 2 * yn ** 2) + 2 * p2 * xn * yn
+        u = cu + fu * xd; v = cv + fv * yd
         b = np.array([u.min(), v.min(), u.max(), v.max()])
         if b[2] < 0 or b[0] > W or b[3] < 0 or b[1] > H:
             continue
@@ -167,7 +177,7 @@ def main():
     ap.add_argument("--out", default="/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d")
     ap.add_argument("--min_rate", type=float, default=0.5)
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--proj_iou", type=float, default=0.3, help="IoU of a camera box with a projected lidar box")
+    ap.add_argument("--proj_iou", type=float, default=0.15, help="IoU of a camera box with a projected lidar box")
     ap.add_argument("--schema", action="store_true", help="print the columns of each component and exit")
     a = ap.parse_args()
     if a.schema:
@@ -183,12 +193,14 @@ def main():
     keep = {v: r for v, r in m.items() if r.get("by") == "index" and r.get("rate", 0) >= a.min_rate}
     vids = sorted(keep)[:a.limit or None]
     print(f"[wod3d] {len(keep)} of {len(m)} videos matched by index (rate >= {a.min_rate}); doing {len(vids)}", flush=True)
-    db = json.loads(Path(a.road).read_text())["db"]
+    db_all = json.loads(Path(a.road).read_text())
+    db, db_labels = db_all["db"], db_all
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     summ = {}
     for i, v in enumerate(vids):
         r = keep[v]; seg = r["segment"]; off = int(r.get("offset", 0))
         d = segment(a.wod, seg)
+        p_iou = []                                   # projection: IoU of the matched camera / projected boxes
         ts, M, ego_w = ego_kin(d["vehicle_pose"])
         objs = obj_kin(d["lidar_box"], ts, M)
         # camera object -> laser object (FRONT), camera boxes per frame
@@ -227,6 +239,7 @@ def main():
                     I = iou(bx, pb[okp]); lids_ = lids[okp]
                     while I.size and I.max() >= a.proj_iou:
                         q, r_ = np.unravel_index(I.argmax(), I.shape)
+                        p_iou.append(float(I[q, r_]))
                         m_[ids_[q]] = lids_[r_]; I[q, :] = -1; I[:, r_] = -1
                 cam_fr[k] = (bx, ids_, m_)
             else:
@@ -240,6 +253,8 @@ def main():
                 ego[f] = ego_w[j]
         tubes, obj = {}, []
         n_box = n_hit = 0
+        AG = db_labels.get("all_agent_labels") or db_labels.get("agent_labels") or []
+        by_g = {}                                    # group -> [boxes, with lidar]
         for f_s, fr in (data.get("frames") or {}).items():
             f = int(f_s) - 1
             j = f + off
@@ -253,6 +268,9 @@ def main():
             M_ = iou(rb, bx) if len(bx) else np.zeros((len(rb), 0))
             for q, x in enumerate(an):
                 n_box += 1
+                ai = (x.get("agent_ids") or [None])[0]
+                grp = GROUP_OF.get(AG[ai] if ai is not None and ai < len(AG) else None, "other")
+                bg = by_g.setdefault(grp, [0, 0]); bg[0] += 1
                 if not M_.shape[1] or M_[q].max() < 0.5:
                     continue
                 cid = ids[int(M_[q].argmax())]
@@ -263,7 +281,7 @@ def main():
                 if u not in tubes:
                     tubes[u] = len(obj); obj.append(np.full((T, len(OBJ_COLS)), np.nan))
                 obj[tubes[u]][f] = objs[las][j]
-                n_hit += 1
+                n_hit += 1; bg[1] += 1
         uids = sorted(tubes, key=tubes.get)
         np.savez_compressed(out / f"{v}.npz", ego=ego.astype(np.float32), tube_uids=np.array(uids),
                             obj=(np.stack(obj) if obj else np.zeros((0, T, len(OBJ_COLS)))).astype(np.float32),
@@ -271,12 +289,22 @@ def main():
         e = ego[np.isfinite(ego[:, 0])]
         summ[v] = {"segment": seg, "offset": off, "assoc": "table" if cam2las else "projection", "frames": T, "boxes": n_box, "with_lidar": n_hit,
                    "share": round(n_hit / max(n_box, 1), 3), "tubes": len(uids),
+                   "share_by_group": {g_: round(h_ / max(n_, 1), 2) for g_, (n_, h_) in sorted(by_g.items())},
+                   "boxes_by_group": {g_: n_ for g_, (n_, h_) in sorted(by_g.items())},
+                   "proj_iou_p10_p50": [round(float(np.percentile(p_iou, 10)), 2), round(float(np.median(p_iou)), 2)] if p_iou else None,
                    "ego_speed_med": float(np.median(e[:, 0])) if len(e) else None,
                    "ego_acc_p5_p95": [float(np.percentile(e[:, 1], 5)), float(np.percentile(e[:, 1], 95))] if len(e) else None}
         if i % 25 == 0 or i == len(vids) - 1:
             print(f"[wod3d] {i + 1}/{len(vids)} {v}: {summ[v]}; {time.time() - t0:.0f} s", flush=True)
     (out / "summary.json").write_text(json.dumps(summ, indent=1))
     sh = np.array([s["share"] for s in summ.values()])
+    tot = {}
+    for s_ in summ.values():
+        for g_, n_ in s_["boxes_by_group"].items():
+            t_ = tot.setdefault(g_, [0, 0.0]); t_[0] += n_; t_[1] += n_ * s_["share_by_group"][g_]
+    print("[wod3d] share with a lidar box by group: " + ", ".join(f"{g_} {h_ / max(n_, 1):.2f} ({n_} boxes)" for g_, (n_, h_) in sorted(tot.items())))
+    print(f"[wod3d] association: {sum(s_['assoc'] == 'table' for s_ in summ.values())} by table, "
+          f"{sum(s_['assoc'] == 'projection' for s_ in summ.values())} by projection")
     print(f"\n[wod3d] {len(summ)} videos; ROAD++ boxes with a lidar box: median {np.median(sh):.2f}, "
           f"p10 {np.percentile(sh, 10):.2f}, total {sum(s['with_lidar'] for s in summ.values())} of "
           f"{sum(s['boxes'] for s in summ.values())}; -> {out} ({time.time() - t0:.0f} s)")
