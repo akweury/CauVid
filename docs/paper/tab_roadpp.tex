@@ -29,28 +29,28 @@ the best event precision on AV-Stop (0.42 at 0.21 FA/min). AtomFormer: the older
 \setlength{\tabcolsep}{6pt}
 \begin{tabular}{l ccc}
 \toprule
-model & boxes & + 3D & + 3D, alarm $\geq 2$\,s ahead \\
+model & boxes & + 3D & + 3D, alarm 2--4\,s ahead \\
 \midrule
 \multicolumn{4}{l}{\emph{recall at 0.25 FA/min}} \\
-rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!8}0.14 & \cellcolor{blue!0}0.00 \\
-GBM & \cellcolor{blue!4}0.06 & \cellcolor{blue!11}0.18 & \cellcolor{blue!0}0.00 \\
+rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!8}0.14 & pending \\
+GBM & \cellcolor{blue!4}0.06 & \cellcolor{blue!11}0.18 & pending \\
 \midrule
 \multicolumn{4}{l}{\emph{recall at 1 FA/min}} \\
-rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!9}0.15 & \cellcolor{blue!0}0.00 \\
-GBM & \cellcolor{blue!15}0.24 & \cellcolor{blue!18}0.30 & \cellcolor{blue!0}0.00 \\
+rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!9}0.15 & pending \\
+GBM & \cellcolor{blue!15}0.24 & \cellcolor{blue!18}0.30 & pending \\
 \midrule
 \multicolumn{4}{l}{\emph{frame AP}} \\
-rules & \cellcolor{blue!4}0.06 & \cellcolor{blue!5}0.09 & \cellcolor{blue!1}0.01 \\
-GBM & \cellcolor{blue!9}0.16 & \cellcolor{blue!13}0.22 & \cellcolor{blue!3}0.05 \\
+rules & \cellcolor{blue!4}0.06 & \cellcolor{blue!5}0.09 & pending \\
+GBM & \cellcolor{blue!9}0.16 & \cellcolor{blue!13}0.22 & pending \\
 \bottomrule
 \end{tabular}
-\caption{\textbf{ROAD++: within the last 2\,s part of the events is detectable, nothing earlier.} Mean over the 12
+\caption{\textbf{ROAD++: within the last 2\,s part of the events is detectable.} Mean over the 12
 heads with $\geq 50$ train and $\geq 20$ test onsets (AV-Mov, AV-Stop, Car:Brake, Car:IncatRht, Car:MovAway,
 Car:MovTow, Car:Stop, Car:TurRht, Ped:Mov, Ped:MovTow, Ped:Wait2X, Ped:Xing; 94 others have too few events).
 Thresholds on val (rules = R + timing corrector); cell shade $\propto$ value on a fixed 0--1 scale. 3D = Waymo v2
 vehicle pose and lidar boxes (causal filters). What 3D adds is the agent's \emph{own} motion -- a stop already under
 way (AV-Stop: \texttt{ego:dec>0.5 \& ego:v<0.5}; Car:Stop: \texttt{self:dec>1 \& self:v\_obj<1.4}). Five heads
 stay near zero in every setting (Car:IncatRht, Car:TurRht, Ped:Mov, Ped:MovTow, Ped:Wait2X: frame AP $\leq 0.04$
-with boxes). At $\geq 2$\,s no rule passes val on 8 heads, and the GBM detects no event on any head.}
+with boxes). The earlier `$\geq 2$\,s' column (recall 0) used an empty alarm window [$o-2$\,s, $o-2$\,s) and is withdrawn; 2--4\,s ahead is being rerun.}
 \label{tab:roadpp-3d}
 \end{table}

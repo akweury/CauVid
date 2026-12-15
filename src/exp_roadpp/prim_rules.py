@@ -131,6 +131,9 @@ LEAD0 = int(os.environ.get("PR_MIN_LEAD", 0))        # the target window [o - LE
 NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW + LEAD0), 2      # spawned workers see it too)
 LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
 BUDGETS = (0.25, 0.5, 1.0, 1.5)                       # false alarms per minute of the fixed-budget comparison
+LABEL_DELAY = int(os.environ.get("PR_LABEL_DELAY", 0) or 0)   # --pr_label_delay (2026-12-15; the workers read the env):
+                        # the head's label series shifted this many frames later - detection of the current state: an
+                        # alarm in [o + D - lead, o + D) detects the onset o (D = lead = 20: the first 2 s of the action)
 MIN_HISTORY = int(os.environ.get("PR_MIN_HISTORY", 0))   # --pr_min_history (frames; the workers read the env): an
                         # onset this early in a clip has no history to predict it from - not counted for any model
                         # (the clip before it is masked like an active head); 2026-12-08, default the 2 s window
@@ -1478,12 +1481,50 @@ def head_onsets(ego, head, T):
     return out
 
 
+def delay_label(onsets, active, D, end):
+    """--pr_label_delay D (2026-12-15): (onsets, active) of the head's label series shifted D frames later (the
+    detection of the current state); end = the unit's last frame + 1 (the clip, or the agent's track). An onset whose
+    shifted frame is not before `end` cannot be scored: its frames from the onset on are masked (active: neither a
+    detection nor a false alarm). Frames [0, D) take the first frame's state."""
+    act = np.asarray(active, bool)
+    if D <= 0:
+        return list(onsets), act
+    out = np.empty_like(act)
+    out[D:] = act[:-D] if D < len(act) else act[:0]
+    out[:min(D, len(act))] = act[0] if len(act) else False
+    keep = []
+    for o in onsets:
+        if o + D < end:
+            keep.append(o + D)
+        else:
+            out[o:end] = True
+    return keep, out
+
+
+def own_label_rx(args, ah, vocab, labels_json, ego_labels):
+    """--pr_own_labels (2026-12-15): the regex of the target's own action-label atoms, "" when kept: ego heads every
+    ego:<AV label> (the head itself is no atom), agent heads self:<action label or a family with one>; with their
+    ranges (@[..)), past (was[..):) and negations (!); the location labels stay."""
+    if not (args.pr_own_labels == "drop" or (args.pr_own_labels == "auto" and args.pr_label_delay > 0)):
+        return ""
+    if ah is None:
+        own, pre = list(ego_labels), "ego:"
+    else:
+        acts = set(labels_json.get("action_labels") or [])
+        voc = vocab.get(head_group(ah), [])
+        own = [n for n in voc if n in acts] + [f for f, mem in families(voc).items() if any(m in acts for m in mem)]
+        pre = "self:"
+    if not own:
+        return ""
+    return rf"^!?{pre}(was\[[^)]*\):)?({'|'.join(re.escape(n) for n in own)})(@|$)"
+
+
 def rows_of(T, onsets, active, neg_keep, rng):
     """(row frames, onset frame per row or -1): positives t in [o - WINDOW, o - 1] with the head not active at t;
     negatives: no onset in [t - NEG_BEFORE, t + NEG_AFTER], head not active, every NEG_STRIDE-th, kept with neg_keep."""
     pos_t, pos_o = [], []
     for o in onsets:            # with a minimum lead the target moves earlier: predict the onset LEAD0 frames ahead
-        for t in range(max(0, o - LEAD0 - WINDOW), max(0, o - LEAD0)):
+        for t in range(max(0, o - LEAD0 - WINDOW), min(T, max(0, o - LEAD0))):
             if not active[t]:
                 pos_t.append(t)
                 pos_o.append(o)
@@ -1532,6 +1573,8 @@ def _video_rows(path):
     if ah is None:                  # an ego head: one unit, the video
         onsets = head_onsets(ego, _G["head"], T)
         active = np.array([_G["head"] in ego[t] for t in range(T)])
+        if LABEL_DELAY:
+            onsets, active = delay_label(onsets, active, LABEL_DELAY, T)
         t, o = rows_of(T, onsets, active, _G["neg_keep"], rng)
         return vid, T, agents, ego, [{"key": vid, "uid": None, "onsets": onsets, "active": active, "t": t, "o": o,
                                       "lo": 0, "hi": T}]
@@ -1545,6 +1588,8 @@ def _video_rows(path):
             continue
         lab = r["lab"].get(ah[1], np.zeros(T, bool)) & present
         onsets = agent_onsets(lab, present)
+        if LABEL_DELAY:             # (the delayed label, then the frames the agent is not seen)
+            onsets, lab = delay_label(onsets, lab, LABEL_DELAY, int(np.nonzero(present)[0][-1]) + 1)
         active = lab | ~present
         t, o = rows_of(T, onsets, active, _G["neg_keep"], rng)
         pf = np.nonzero(present)[0]
@@ -3150,6 +3195,16 @@ def main():
     parser.add_argument("--pr_min_lead", type=int, default=0,
                         help="frames an alarm must come before the onset to detect it (e.g. 5: >= 0.5 s warning; the "
                              "last frames before an onset count neither as a detection nor as a false alarm)")
+    parser.add_argument("--pr_label_delay", type=int, default=0,
+                        help="(2026-12-15) detection of the current state: the head's label series shifted this many "
+                             "frames later, so an alarm in [o + D - event_lead, o + D) detects the onset o (20 with "
+                             "the default event lead: an alarm in the first 2 s of the action); the target's own "
+                             "action labels are then dropped from the atoms (--pr_own_labels)")
+    parser.add_argument("--pr_own_labels", type=str, default="auto", choices=["auto", "drop", "keep"],
+                        help="(2026-12-15) the target's own action labels as atoms (ego heads: every ego:<AV label>; "
+                             "agent heads: self:<action label or family>; with their ranges, past and negations; the "
+                             "location labels stay): drop = never used (as --pr_drop_atoms); auto: drop when "
+                             "--pr_label_delay > 0 (they would state the label itself)")
     parser.add_argument("--pr_max_early", type=int, default=-1,
                         help="frames an alarm episode may begin before the onset it detects (0: no limit; -1 auto: 50 "
                              "for agent heads, where one alarm over a whole track would otherwise count, 0 for ego)")
@@ -3189,7 +3244,7 @@ def main():
     if args.pr_wod3d:                # (2026-12-15) before the workers start: they build GEO / the names at import
         W3D = os.environ["PR_WOD3D"] = args.pr_wod3d
         GEO = build_geo()
-    global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW, MIN_HISTORY, BK_NOISE
+    global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW, MIN_HISTORY, BK_NOISE, LABEL_DELAY
     ego_head = agent_head(args.pr_head) is None
     BK_NOISE = args.pr_bk_noise
     os.environ["PR_BK_NOISE"] = str(BK_NOISE)           # the workers (bk_cols)
@@ -3205,6 +3260,12 @@ def main():
         args.pr_target_select = ""
     MIN_LEAD = LEAD0 = max(args.pr_min_lead, 0)
     os.environ["PR_MIN_LEAD"] = str(LEAD0)               # the workers' target window (rows_of)
+    LABEL_DELAY = max(args.pr_label_delay, 0)
+    if MIN_LEAD and args.pr_event_lead <= MIN_LEAD:     # (2026-12-15: the 3l / rpl runs had [o - 20, o - 20) = no
+        raise SystemExit(f"[Prim] --pr_min_lead {MIN_LEAD} >= --pr_event_lead {args.pr_event_lead}: the detection "
+                         f"window [o - lead, o - min lead) is empty (recall 0 by construction); e.g. --pr_event_lead "
+                         f"{MIN_LEAD + 20} for alarms 2-4 s ahead")
+    os.environ["PR_LABEL_DELAY"] = str(LABEL_DELAY)      # the workers (_video_rows)
     NEG_AFTER = max(20, WINDOW + LEAD0)
     MAX_EARLY = args.pr_max_early if args.pr_max_early >= 0 else (50 if agent_head(args.pr_head) else 0)
     if args.pr_window <= 0:             # the training target = the detection window (the user, 2026-12-07)
@@ -3487,6 +3548,11 @@ def main():
     # computes them too.
     bind_rep = None
     diag_ix = []                # (bound atoms of the hypotheses only: forbidden in the search, never GBM features)
+    own_rx = own_label_rx(args, ah, vocab, labels_json, ego_labels)
+    if own_rx:                  # (2026-12-15) the target's own action labels (detection: they state the label itself)
+        args.pr_drop_atoms = "|".join(f"(?:{x})" for x in (args.pr_drop_atoms, own_rx) if x)
+        print(f"[Prim] own action labels dropped (--pr_own_labels {args.pr_own_labels}, --pr_label_delay "
+              f"{LABEL_DELAY}): {own_rx}", flush=True)
     rx_drop_ = re.compile(args.pr_drop_atoms) if args.pr_drop_atoms else None
 
     def _drop_ix():             # (2026-12-15) --pr_drop_atoms: e.g. the agent's own motion (a precursor, not a cause)
@@ -6996,7 +7062,8 @@ def main():
         + ("_ac" if ac else "") \
         + ("_cl" if extra else "") \
         + (("_ag" + ("_abk" if abk_on else "")) if ah is not None else "") \
-        + (f"_ml{MIN_LEAD}" if MIN_LEAD else "")
+        + (f"_ml{MIN_LEAD}" if MIN_LEAD else "") \
+        + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     if inv_rep and inv_rep.get("cascade_spec"):

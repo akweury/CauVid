@@ -2,14 +2,25 @@
 # (2026-12-15) ROAD++ predictability over all heads with enough events (tab_roadpp table 7: the mean over the heads).
 # 1. scripts/roadpp_heads.py counts the onsets of every head per split (prim_rules' definitions) and selects those
 #    with train >= MIN_TRAIN and test >= MIN_TEST onsets (the others: too few events, not run);
-# 2. per selected head three prim_rules runs - boxes (b), + 3D (3, causal wod3d_c), + 3D with alarms >= 2 s ahead
-#    (3l, --pr_min_lead 20) - through a queue of PAR parallel jobs; logs/rph_<setting>_<head>.log.
+# 2. per selected head prim_rules runs through a queue of PAR parallel jobs; logs/rph_<setting>[_former]_<head>.log.
+#    Settings - the alarm window relative to the onset o, on boxes (b) or + 3D (3, causal wod3d_c):
+#      f3     forecast    alarm in [o - 4 s, o - 2 s)   (--pr_event_lead 40 --pr_min_lead 20)
+#      b, 3   anticipate  alarm in [o - 2 s, o)         (the default)
+#      db, d3 detect      alarm in [o, o + 2 s)         (--pr_label_delay 20: the current state; the target's own
+#                                                        action labels are dropped from the atoms)
+#    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
+#    construction - replaced by f3 on 2026-12-15; prim_rules now refuses it.)
 #   screen -dmS rpp_heads bash -c "PAR=8 bash scripts/rpp_heads.sh 2>&1 | tee logs/rpp_heads.log; exec bash"
+# MODEL=former: the Transformer in the GBM's place (and the rules again), one job per GPU of GPUS (lock dirs
+#   logs/.rph_gpu<g>), e.g. on felis:
+#   screen -dmS rph_former bash -c "MODEL=former GPUS='3 4 5 7' PAR=4 SETS='d3' HEADS='...' bash scripts/rpp_heads.sh \
+#     2>&1 | tee logs/rph_former.log; exec bash"
 # HEADS="..." skips the count. Runs that exist already (SKIP, setting:head) are not repeated.
 set -u
 cd "$(dirname "$0")/.."
-MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"b 3 3l"}; PAR=${PAR:-8}
-SKIP=${SKIP:-"b:AV-Stop 3:AV-Stop b:Car:Stop 3:Car:Stop"}
+MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"f3 d3 db"}; PAR=${PAR:-8}
+SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}
+rm -rf logs/.rph_gpu*
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
 mkdir -p logs
 
@@ -30,17 +41,30 @@ job() {   # job <setting> <head>
   case $s in
     b)  X="" ;;
     3)  X="--pr_wod3d $W" ;;
-    3l) X="--pr_wod3d $W --pr_min_lead 20" ;;
+    f3) X="--pr_wod3d $W --pr_event_lead 40 --pr_min_lead 20" ;;
+    d3) X="--pr_wod3d $W --pr_label_delay 20" ;;
+    db) X="--pr_label_delay 20" ;;
+    *)  echo "[heads] unknown setting $s"; return 1 ;;
   esac
-  local L=logs/rph_${s}_$T.log
-  echo "[heads] start $s $H ($(date '+%F %T'))"
-  ./run_roadpp_docker.sh --gpu none --prim_rules -- $B $X > "$L" 2>&1 \
-    && echo "[heads] done  $s $H ($(date '+%F %T'))" || echo "[heads] FAILED $s $H ($L)"
+  local G=none M=""
+  if [ "$MODEL" = former ]; then    # the first free GPU (mkdir: an atomic lock), one job per card
+    M=_former; X="$X --pr_baseline_model former"
+    while [ "$G" = none ]; do
+      for g in $GPUS; do mkdir logs/.rph_gpu$g 2>/dev/null && { G=$g; break; }; done
+      [ "$G" = none ] && sleep 30
+    done
+  fi
+  local L=logs/rph_${s}${M}_$T.log
+  echo "[heads] start $s$M $H (gpu $G, $(date '+%F %T'))"
+  ./run_roadpp_docker.sh --gpu "$G" --prim_rules -- $B --pr_tag "rph_${s}${M}_$T" $X > "$L" 2>&1 \
+    && echo "[heads] done  $s$M $H ($(date '+%F %T'))" || echo "[heads] FAILED $s$M $H ($L)"
+  [ "$G" != none ] && rmdir logs/.rph_gpu$G
+  return 0
 }
-export -f job; export W
+export -f job; export W MODEL GPUS
 
 JOBS=()
-for H in $HEADS; do for s in $SETS; do
+for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head
   case " $SKIP " in *" $s:$H "*) continue ;; esac
   JOBS+=("$s $H")
 done; done
