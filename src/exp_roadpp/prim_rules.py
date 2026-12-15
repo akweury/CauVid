@@ -756,6 +756,63 @@ def _group_stems(idx, names, atom_parts):
     return list(g.items())
 
 
+def random_ban(names, true_ban, desc, seed, scope="stem", live=None):
+    """(2026-12-15, R1 control --pr_int_random_ban) A random ban of about the size of the true one: units (whole stems
+    for scope stem; an atom with its negation for scope atom) of the agent groups the true ban touches, drawn from the
+    stems that are not banned and do not describe the distractor (no atom of the stem changes when its boxes are
+    deleted: desc == 0); added in a seeded random order until the banned atoms reach the true count. Returns
+    (ban (K,) bool, info {seed, scope, stems, banned_atoms, true_stems, true_banned_atoms, candidate_stems, short}).
+    (2026-12-15) live (K,) bool (atoms a model can use, e.g. >= 5 positive train frames): only units with a live atom
+    are candidates and the sizes count live atoms (a never-holding stem has desc == 0 too; a ban of dead atoms is no
+    smaller language); info adds banned_live_atoms / true_live_atoms."""
+    base = [n.lstrip("!") for n in names]
+    grp = [b.split(".", 1)[0] for b in base]
+    agent = np.array([g in GROUPS or b.startswith("tl.") for g, b in zip(grp, base)], bool)
+    stem = [atom_parts(b)[0] for b in base]
+    true_ban = np.asarray(true_ban, bool)
+    tix = np.nonzero(true_ban)[0]
+    t_stems = sorted({stem[j] for j in tix})
+    t_groups = {grp[j] for j in tix}
+    excl = set(t_stems) | {stem[j] for j in np.nonzero(np.asarray(desc) > 0)[0]}
+    unit = stem if scope == "stem" else base
+    lv = np.ones(len(names), bool) if live is None else np.asarray(live, bool)
+    members = {}
+    for j in range(len(names)):
+        if agent[j] and not true_ban[j] and grp[j] in t_groups and stem[j] not in excl:
+            members.setdefault(unit[j], []).append(j)
+    members = {u: js for u, js in members.items() if lv[js].any()}
+    cands = sorted(members)
+    n_true = int((true_ban & lv).sum())
+    ban = np.zeros(len(names), bool)
+    n_ban = 0
+    for i in np.random.default_rng(seed).permutation(len(cands)):
+        if n_ban >= n_true:
+            break
+        ban[members[cands[i]]] = True
+        n_ban += int(lv[members[cands[i]]].sum())
+    return ban, {"seed": int(seed), "scope": scope, "stems": sorted({stem[j] for j in np.nonzero(ban)[0]}),
+                 "banned_atoms": int(ban.sum()), "true_stems": t_stems, "true_banned_atoms": int(true_ban.sum()),
+                 "banned_live_atoms": int((ban & lv).sum()), "true_live_atoms": n_true,
+                 "candidate_stems": len({stem[members[c][0]] for c in cands}), "short": bool(n_ban < n_true)}
+
+
+def args_json(args):
+    """(2026-12-15) Every argparse value as a JSON-safe value (str() for the rest: paths, ...), for prim_rules.json."""
+    def safe(v):
+        if isinstance(v, np.generic):
+            v = v.item()
+        if v is None or isinstance(v, (bool, int, str)):
+            return v
+        if isinstance(v, float):
+            return v if math.isfinite(v) else str(v)
+        if isinstance(v, (list, tuple)):
+            return [safe(x) for x in v]
+        if isinstance(v, dict):
+            return {str(k): safe(x) for k, x in v.items()}
+        return str(v)
+    return {k: safe(v) for k, v in sorted(vars(args).items())}
+
+
 def _atomic_write(path, text):
     """(2026-12-13) Write via a temporary file + os.replace: parallel runs (frozen / noint / gban / fban) share the
     deletion folders (int_drop_*, cs_drop_*); a reader saw a half-written file (JSONDecodeError)."""
@@ -2222,12 +2279,24 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
     video and `cause` also the detected onsets per brake cause (2026-12-08) at each budget's threshold.
     (2026-12-14) R + timing's candidates: the corrector's thresholds above its lowest armed score (a lower one alarms
     on every armed frame = R's alarms held 6 s, no corrector: tl100 eps 0.3 val FA <= 0.25 but test 1.12) and R alone
-    (val_u / test_u: R's alarms as 1 / -1 scores; preferred on a tie)."""
+    (val_u / test_u: R's alarms as 1 / -1 scores; preferred on a tie). (2026-12-15) With the video in the test tuples
+    also the counts per test clip at each budget's thresholds: row["timed_videos"] (R or R + timing) and
+    row["gbm_val_videos"] (the GBM at its val threshold), {clip: [true ep., false ep., detected, onsets, risk frames]}.
+    val_s / test_s may be empty (R empty): then the rows carry the GBM only."""
     def acc_at(S, th):
         a = [0, 0, 0, 0, 0]
         for sc, o_, ac_, *_r in S:
             a = [x + y for x, y in zip(a, event_counts(sc >= th, o_, ac_, args.pr_episode_gap, args.pr_event_lead))]
         return a
+
+    def vids_at(S, th):         # {clip: event_counts} at th; None without the clip ids
+        out = {}
+        for sc, o_, ac_, *r_ in S:
+            if not r_:
+                return None
+            out[str(r_[0])] = [int(x) for x in event_counts(sc >= th, o_, ac_, args.pr_episode_gap,
+                                                             args.pr_event_lead)]
+        return out
 
     def ev(a):
         return {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
@@ -2273,16 +2342,24 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
     for B in budgets:
         row = {"budget": B}
         b_ = pick(cv_t, B)
+        tv_ = None
         if b_ is not None and b_[0] is None:    # R alone chosen on val
             row["timed"] = dict(ev(acc_at(test_u, 0.5)), theta=None, system="R")
             row["timed_cause"] = cz_at(test_u, 0.5)
+            tv_ = vids_at(test_u, 0.5)
         elif b_ is not None:
             row["timed"] = dict(ev(acc_at(test_s, b_[0])), theta=float(b_[0]), system="R+T")
             row["timed_cause"] = cz_at(test_s, b_[0])
+            tv_ = vids_at(test_s, b_[0])
+        if tv_ is not None:
+            row["timed_videos"] = tv_
         b_ = pick(cv_g, B) if cv_g else None
         if b_ is not None:
             row["gbm_val"] = dict(ev(acc_at(gtest_s, b_[0])), theta=float(b_[0]))
             row["gbm_cause"] = cz_at(gtest_s, b_[0])
+            gv_ = vids_at(gtest_s, b_[0])
+            if gv_ is not None:
+                row["gbm_val_videos"] = gv_
         b_ = pick(cv_gt, B) if cv_gt else None
         if b_ is not None:
             row["gbm_test"] = dict(ev(acc_at(gtest_s, b_[0])), theta=float(b_[0]))
@@ -2795,6 +2872,13 @@ def main():
                              "(group: ped.* - the intervened entity's whole description; for scenes where it is the "
                              "only agent of its group). Only agent atoms (veh. ped. cyc. tl.) are banned: a flagged "
                              "ego / bk atom is a measurement the distractor disturbs, reported, not banned")
+    parser.add_argument("--pr_int_random_ban", type=int, default=-1,
+                        help="(2026-12-15, R1 control) >= 0: entity mode, the distractor no cause - the true ban is "
+                             "replaced by a random ban of about the same size (seed = this value): whole stems (scope "
+                             "stem; atoms for scope atom) of the same agent groups that do not describe the "
+                             "distractor; the paired contrast and the rule deletion check are off, so nothing about "
+                             "the distractor is used (does the effect come from removing it or from a smaller "
+                             "language?). -1: off")
     parser.add_argument("--pr_int_pairs", type=int, default=2,
                         help="pair mode: drop a rule if |pairs where it alarms more with the distractor - pairs where "
                              "it alarms more without| >= this, over the pairs whose two arms have the same onsets; cause "
@@ -2936,6 +3020,9 @@ def main():
     parser.add_argument("--pr_split_file", type=str, default="",
                         help="(2026-12-15) a split json {splits: {train, val, test: [video ids]}} instead of the "
                              "dataset's split, e.g. scripts/city_split.py (train San Francisco, test Phoenix)")
+    parser.add_argument("--pr_tag", type=str, default="",
+                        help="(2026-12-15) a free run label (e.g. sc_lpark_f0_100_ours), written to prim_rules.json "
+                             "('tag') and the top of prim_rules.md")
     parser.add_argument("--pr_temporal", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-15) motion over several frames: speed change over 0.5 / 2 s (slow0.5s>1 sudden, "
                              "slow2s>1 gradual, fast2s>1) and 'held at some frame 0.5-2 / 2-4 s ago' of the motion "
@@ -4098,6 +4185,9 @@ def main():
             print(f"[Prim] --pr_int {args.pr_int} intervenes on the cause: --pr_int_mode cause (was "
                   f"{args.pr_int_mode})", flush=True)
             args.pr_int_mode = "cause"
+        if args.pr_int_random_ban >= 0 and args.pr_int_mode != "entity":
+            print(f"[Prim] WARNING --pr_int_random_ban {args.pr_int_random_ban}: the random-ban control needs "
+                  f"--pr_int_mode entity (here {args.pr_int_mode}); skipped, the true verdict is used", flush=True)
         if args.pr_int_seed >= 0:
             random.Random(args.pr_int_seed).shuffle(pairs_i)
         n_brk = {}
@@ -4356,8 +4446,31 @@ def main():
                 else:
                     fl_ = {base_of(names[j]) for j in np.nonzero(flag_a)[0]}
                     int_ban = np.array([base_of(n_) in fl_ for n_ in names]) & agent_atom
+            rnd_ban = None                  # (2026-12-15, R1 control) --pr_int_random_ban: a random ban of the same
+            if args.pr_int_random_ban >= 0:     # size replaces the true one; no information about the distractor
+                if not no_cause or not int_ban.any():       # (no contrast, no rule deletion check) is used
+                    print(f"[Prim] random-ban control (--pr_int_random_ban {args.pr_int_random_ban}): no true ban "
+                          f"(no_cause {bool(no_cause)}, {int(int_ban.sum())} atoms) - nothing to replace", flush=True)
+                elif args.pr_int_ban_scope == "group":
+                    print(f"[Prim] WARNING random-ban control: --pr_int_ban_scope group bans whole agent groups, no "
+                          f"stem of the same groups is left to draw from; skipped, the true ban is used", flush=True)
+                else:
+                    Xtr_rb = data["train"]["X"]         # live: the GBM's columns (>= 5 positive train frames)
+                    ytr_rb = np.array([k_ is not None for k_ in data["train"]["keys"]], bool)
+                    int_ban, rnd_ban = random_ban(names, int_ban, desc, args.pr_int_random_ban,
+                                                  scope=args.pr_int_ban_scope,
+                                                  live=(Xtr_rb[ytr_rb].sum(0) >= 5)
+                                                  if Xtr_rb.shape[1] == len(names) else None)
+                    rnd_ban.update(contrast="off", rule_check="off")
+                    print(f"[Prim] random-ban control (--pr_int_random_ban {rnd_ban['seed']}): the true ban "
+                          f"({rnd_ban['true_banned_atoms']} atoms, {rnd_ban['true_live_atoms']} live, "
+                          f"{len(rnd_ban['true_stems'])} stems) replaced by {rnd_ban['banned_atoms']} atoms "
+                          f"({rnd_ban['banned_live_atoms']} live) of {len(rnd_ban['stems'])} random stems "
+                          f"({rnd_ban['candidate_stems']} candidates: same groups, not describing the distractor"
+                          + ("; TOO FEW candidates" if rnd_ban["short"] else "") + "); e.g. "
+                          + ", ".join(rnd_ban["stems"][:6]) + "; paired contrast and rule check off", flush=True)
             uses_ban = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk_]) if len(Rk_) else np.zeros(0, bool)
-            bad_i = bad_i | uses_ban
+            bad_i = (bad_i | uses_ban) if rnd_ban is None else uses_ban     # (random ban: no paired contrast)
             fam_rep = {"mode": "entity", "flagged_atoms": int(flag_a.sum()), "banned_atoms": int(int_ban.sum()),
                        "scope": args.pr_int_ban_scope, "p": float("nan"),
                        "informative_pairs": n_inf, "changed_pairs": n_chg, "no_cause": bool(no_cause),
@@ -4369,7 +4482,11 @@ def main():
                        "stem_share": dict(sorted(
                            ((st_, max(float(desc_share[j]) for j in js_)) for st_, js_ in _group_stems(
                                [j for j in np.nonzero((desc > 0) & agent_atom)[0] if not names[j].startswith("!")],
-                               names, atom_parts)), key=lambda kv: -kv[1])[:300])}
+                               names, atom_parts)), key=lambda kv: -kv[1])[:300]),
+                       # (2026-12-15) the final ban per stem (the ban audit by atom family) and the R1 control
+                       "banned_per_stem": dict(Counter(atom_parts(base_of(names[j]))[0]
+                                                       for j in np.nonzero(int_ban)[0]).most_common()),
+                       "random_ban": rnd_ban}
         if args.pr_int_mode == "family":    # (2026-12-09) the atoms themselves: those that hold on more frames with
             from scipy.stats import binomtest              # the distractor than without it (or fewer), consistently
             ua = np.zeros(len(names), np.int64)            # over the pairs, describe the distractor; with their family
@@ -4450,8 +4567,9 @@ def main():
         # banned atoms forbidden and rebuild the pool with the same chain; the paired contrast is checked again on
         # the new kept rules (the same pairs, no new intervention).
         del_fn_, del_rep_ = None, {}
-        if (args.pr_int_rule_check == "True" and fam_rep is not None and fam_rep.get("no_cause")
-                and args.pr_int_mode == "entity" and dpk1):
+        rnd_on_ = bool(fam_rep is not None and fam_rep.get("random_ban"))    # (2026-12-15) the R1 random-ban control:
+        if (args.pr_int_rule_check == "True" and fam_rep is not None and fam_rep.get("no_cause")   # no rule check
+                and args.pr_int_mode == "entity" and dpk1 and not rnd_on_):
             D1_, D0_ = np.concatenate(dpk1, axis=1), np.concatenate(dpk0, axis=1)
 
             def del_fn_(r_, D1_=D1_, D0_=D0_):
@@ -4492,8 +4610,9 @@ def main():
             up2_, dn2_, _n = sig_fn(per2_, len(Rk2_))
             if args.pr_int_mode == "cause":         # (2026-12-14) the cause-side test on the new pool
                 bad2_ = dn2_ >= args.pr_int_cause_pairs
-            else:
-                bad2_ = (np.abs(up2_ - dn2_) >= args.pr_int_pairs) if n_pairs_ok else np.zeros(len(Rk2_), bool)
+            else:                                   # (random-ban control: no paired contrast either)
+                bad2_ = (np.abs(up2_ - dn2_) >= args.pr_int_pairs) if n_pairs_ok and not rnd_on_ \
+                    else np.zeros(len(Rk2_), bool)
             ban2_ = np.array([bool(int_ban[np.asarray(r_)].any()) for r_ in Rk2_], bool) if len(Rk2_) \
                 else np.zeros(0, bool)               # (an exception literal can still name a banned atom)
             n_new_, kept_pre_ = len(kept), kept
@@ -5328,6 +5447,7 @@ def main():
         per_rule = {nm_: np.zeros((len(sets[nm_]), 2), int) for nm_ in ("A", "B", "R")}
         det_cause = {nm_: defaultdict(lambda: [0, 0]) for nm_ in sets}
         gbm_scores = []
+        r_test_u = []                   # (2026-12-15) R's alarms per test video (the budget rows without the corrector)
         hyp_ok = [h for h in hyp_rep if "missing" not in h]
         hyp_ev = {h["name"]: [0, 0, 0, 0, 0] for h in hyp_ok}
         onset_cases = []
@@ -5428,6 +5548,7 @@ def main():
                     if nm_ == "R":
                         video_ev[vid]["R"] = list(event_counts(u, onsets, active, args.pr_episode_gap,
                                                                args.pr_event_lead))
+                        r_test_u.append((u & ~active, onsets, active, vid))
                     if nm_ == "R":          # per test onset: R's alarms in [o - 60, o + 20] (fail_viz) and the rules
                         for o in onsets:        # that alarmed in the 2 s before it, with every literal's frames
                             lo_, hi_ = max(0, o - 60), min(len(u), o + 21)
@@ -5759,6 +5880,33 @@ def main():
             tmr["time_s"] = time.time() - t_tm
             inv_rep["timing"] = tmr
             print(f"[Prim] timing corrector: {tmr.get('test', {}).get('timed')}; {tmr['time_s']:.0f} s", flush=True)
+        # (2026-12-15) the fixed-budget rows also when R + timing gives none (R empty, the corrector not trained, no
+        # corrector threshold within R's val FA/min): the GBM / Transformer at its val thresholds, and R alone if R is
+        # not empty (before, the baseline's rows were lost: rpp_sc_rpav f0 rho100). Runs with rows are unchanged.
+        tm_fb_ = inv_rep.get("timing") or {}
+        if args.pr_timing == "True" and gbm is not None and gbm_scores and not tm_fb_.get("budgets"):
+            rsR_fb = sets.get("R") or []
+            reason_fb = ("R empty" if not rsR_fb else
+                         "the timing corrector was not trained" if "val" not in tm_fb_ else
+                         "no corrector threshold within R's val FA/min" if tm_fb_["val"].get("theta") is None else
+                         "no R + timing budget rows")
+            gval_fb, val_u_fb = [], []
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+                for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["val"]):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                    gval_fb.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active))
+                    if rsR_fb:
+                        u_ = np.logical_or.reduce([fires(r, "val", Xf, Bf) for r in rsR_fb]) & ~active
+                        val_u_fb.append((np.where(u_, 1.0, -1.0), onsets, active))
+            tm_fb_.update(r_empty=not rsR_fb, reason=reason_fb, budgets=timed_budgets(
+                [], [], gval_fb, [(g_[0], g_[1], g_[2], g_[3]) for g_ in gbm_scores], args, cause=cause,
+                val_u=val_u_fb or None,
+                test_u=[(np.where(u_, 1.0, -1.0), o_, a_, v_) for u_, o_, a_, v_ in r_test_u] if val_u_fb else None))
+            inv_rep["timing"] = tm_fb_
+            f_fb = lambda d: f"{d['event_recall']:.2f} / {d['fa_per_min']:.2f}" if d else "-"
+            print(f"[Prim] fixed budgets without R + timing ({reason_fb}): " + "; ".join(
+                f"{row['budget']:g}: R {f_fb(row.get('timed'))}, GBM {f_fb(row.get('gbm_val'))}"
+                for row in tm_fb_["budgets"]), flush=True)
         # (2026-12-11, V1g) R and the GBM on the do-pair arms: "__ped0" = the intervened entity gone (or, --do_target
         # cause, the cause off), "__ped1" = present. A rule bound to the distractor entity loses its alarms when the
         # entity is gone, although the cause is unchanged - a shift the flipped test does not make. The same rules,
@@ -5778,7 +5926,9 @@ def main():
                 tenv_e.setdefault(str(ds_e), {"world_dir": str(ds_e / "meta" / "world"), "dataset": str(ds_e),
                                               "cache_dir": str(cd_e)})
                 os.environ["PR_TRUTH_ENVS"] = json.dumps(tenv_e)
-            g_ths = [(row["budget"], row["gbm_val"]["theta"]) for row in (tmr.get("budgets") or [])
+            # (2026-12-15) the rows from inv_rep, not tmr: also the rows written without the corrector
+            g_ths = [(row["budget"], row["gbm_val"]["theta"])
+                     for row in ((inv_rep.get("timing") or {}).get("budgets") or [])
                      if (row.get("gbm_val") or {}).get("theta") is not None] if args.pr_timing == "True" and \
                 sets.get("R") else []
             do_ev = {arm: {"videos": 0, "R": [0] * 5, "gbm": {B: [0] * 5 for B, _t in g_ths},
@@ -6038,6 +6188,7 @@ def main():
     f3 = lambda x: "-" if x is None or x != x else f"{x:.3f}"
     ref = {"sumo_ped_l0s": "0.55 (best hand-made iteration: onset)", "sumo_ped_l1": "0.59 (base / onset+geosize / bp onsets)"}
     md = [f"# Rules over primitive predicates {VERSION} ({args.exp}, head {args.pr_head})", "",
+          *([f"Tag: {args.pr_tag}", ""] if args.pr_tag else []),          # (2026-12-15) --pr_tag
           f"Atoms: {len(names)} ({len(neg_of)} negations) from the primitives; label vocabulary {vocab}.", "",
           *([f"Same-agent bound atoms (--pr_bind): pass 1 {bind_rep['pass1_candidates']} candidates "
              f"({bind_rep['pass1_search_s']:.0f} s); {bind_rep['requested']} bound atoms ({bind_rep['pairs']} pairs, "
@@ -6248,6 +6399,26 @@ def main():
                 f"{((r_.get('R+timing') or {}).get('by_cause') or {}).get(c, float('nan')):.2f}"
                 for r_ in ext_rep.values()) + " |")
         md.append("")
+
+    def do_eval_md(de_):
+        """(2026-12-11) The same R and GBM thresholds on the do-pair arms (md lines; none without the evaluation)."""
+        if not de_:
+            return []
+        fe_ = lambda a: f"{a['precision']:.3f} / {a['recall']:.3f} / {a['fa_per_min']:.2f}"
+        Bs_ = sorted({B for a in de_["arms"].values() for B in a["gbm"]}, key=float)
+        out_ = [f"#### R and GBM on the do-pair arms ({de_['dataset']}, do({de_['target']}), {de_['pairs']} "
+                f"pairs; ped0 = {'the distractor gone' if de_['target'] == 'distractor' else 'the cause off'})",
+                "", "Rules alone (no timing corrector); the GBM at its val thresholds of the budgets above. A "
+                "rule bound to the intervened entity loses its detections in ped0 although the cause is "
+                "unchanged.", "",
+                "| arm | videos | onsets | R: P / R / FA/min | " + " | ".join(f"GBM budget {B}" for B in Bs_)
+                + " |", "|---|---|---|---|" + "---|" * len(Bs_)]
+        for arm, a in de_["arms"].items():
+            out_.append(f"| {arm} | {a['videos']} | {a['R']['onsets']} | {fe_(a['R'])} | "
+                        + " | ".join(fe_(a["gbm"][B]) for B in Bs_) + " |")
+        return out_ + ["", "R per source cause (the source video's C): " + "; ".join(
+            f"{arm} C={k}: {fe_(v)} ({v['onsets']} onsets)" for arm, a in de_["arms"].items()
+            for k, v in sorted(a["R_by_src_cause"].items())), ""]
     tmr = inv_rep.get("timing") if inv_rep else None
     if tmr and tmr.get("test"):
         T_ = tmr["test"]
@@ -6281,23 +6452,7 @@ def main():
                             + f" | {f_(row.get('gbm_val'))} | "
                             f"{f_(row.get('gbm_test'))} |")
             md += md_b + [""]
-            de_ = inv_rep.get("do_eval")
-            if de_:                     # (2026-12-11) the same R and GBM thresholds on the do-pair arms
-                fe_ = lambda a: f"{a['precision']:.3f} / {a['recall']:.3f} / {a['fa_per_min']:.2f}"
-                Bs_ = sorted({B for a in de_["arms"].values() for B in a["gbm"]}, key=float)
-                md += [f"#### R and GBM on the do-pair arms ({de_['dataset']}, do({de_['target']}), {de_['pairs']} "
-                       f"pairs; ped0 = {'the distractor gone' if de_['target'] == 'distractor' else 'the cause off'})",
-                       "", "Rules alone (no timing corrector); the GBM at its val thresholds of the budgets above. A "
-                       "rule bound to the intervened entity loses its detections in ped0 although the cause is "
-                       "unchanged.", "",
-                       "| arm | videos | onsets | R: P / R / FA/min | " + " | ".join(f"GBM budget {B}" for B in Bs_)
-                       + " |", "|---|---|---|---|" + "---|" * len(Bs_)]
-                for arm, a in de_["arms"].items():
-                    md.append(f"| {arm} | {a['videos']} | {a['R']['onsets']} | {fe_(a['R'])} | "
-                              + " | ".join(fe_(a["gbm"][B]) for B in Bs_) + " |")
-                md += ["", "R per source cause (the source video's C): " + "; ".join(
-                    f"{arm} C={k}: {fe_(v)} ({v['onsets']} onsets)" for arm, a in de_["arms"].items()
-                    for k, v in sorted(a["R_by_src_cause"].items())), ""]
+            md += do_eval_md(inv_rep.get("do_eval"))
             czs = Counter()
             for row in tmr["budgets"]:
                 for c, (n, _d) in (row.get("timed_cause") or {}).items():
@@ -6350,6 +6505,39 @@ def main():
             else:
                 md.append(f"No timing rule kept ({trr.get('error', 'none raises the val detections at R FA/min')}).")
             md.append("")
+    elif tmr and tmr.get("budgets"):    # (2026-12-15) the rows without the corrector (R empty, not trained, ...)
+        f_ = lambda d: f"{d['event_precision']:.3f} / {d['event_recall']:.3f} / {d['fa_per_min']:.2f}" if d else "-"
+        md += ["## Fixed FA/min budgets without the timing corrector", "",
+               "### R + timing corrector vs GBM at fixed FA/min budgets (thresholds on val)", "",
+               f"No R + timing corrector ({tmr.get('reason', '-')}): "
+               + ("the GBM rows only (R + timing: -). " if tmr.get("r_empty") else
+                  "R alone (its fixed alarms; a row only when R's val FA/min is within the budget) and the GBM. ")
+               + "GBM (val threshold): the most val detections at val FA/min <= budget, test events at it; GBM (test "
+                 "threshold): the best test detections at test FA/min <= budget (an upper bound).", "",
+               "| FA/min budget | R + timing: P / R / FA/min | GBM (val threshold) | GBM (test threshold) |",
+               "|---|---|---|---|"]
+        for row in tmr["budgets"]:
+            md.append(f"| {row['budget']:g} | {f_(row.get('timed'))}"
+                      + (" (R alone)" if (row.get("timed") or {}).get("system") == "R" else "")
+                      + f" | {f_(row.get('gbm_val'))} | {f_(row.get('gbm_test'))} |")
+        md += [""] + do_eval_md(inv_rep.get("do_eval"))
+        czs = Counter()
+        for row in tmr["budgets"]:
+            for c, (n, _d) in list((row.get("timed_cause") or {}).items()) + list((row.get("gbm_cause") or {}).items()):
+                czs[c] = max(czs[c], n)
+        Bs = [row["budget"] for row in tmr["budgets"]]
+        md += ["#### Recall per brake cause at the fixed budgets (R / GBM, thresholds on val)", "",   # (its header
+               "| cause | test onsets | " + " | ".join(f"budget {B:g}" for B in Bs) + " |",   # always: it ends the
+               "|---|---|" + "---|" * len(Bs)]                          # budget rows for rpp_shortcut.sh summary)
+        for c, n in czs.most_common(10):
+            cells = []
+            for row in tmr["budgets"]:
+                t_ = (row.get("timed_cause") or {}).get(c)
+                g_ = (row.get("gbm_cause") or {}).get(c)
+                cells.append((f"{t_[1] / max(t_[0], 1):.2f}" if t_ else "-") + " / "
+                             + (f"{g_[1] / max(g_[0], 1):.2f}" if g_ else "-"))
+            md.append(f"| {c} | {n} | " + " | ".join(cells) + " |")
+        md.append("")
     scr = inv_rep.get("scorecards") if inv_rep else None
     if scr:
         g3 = lambda d: "-" if not d else f"{d['event_precision']:.3f} / {d['event_recall']:.3f} / {d['fa_per_min']:.2f}"
@@ -6565,6 +6753,22 @@ def main():
                    "Families: " + ", ".join(f"`{x}`" for x in fr_["stems"][:40]) + (" ..." if len(fr_["stems"]) > 40 else ""),
                    "", "Changed but not agent atoms (measurements the distractor disturbs; not banned): "
                    + (", ".join(f"`{x}`" for x in fr_.get("flagged_not_agent", [])) or "none"), ""]
+            rb_ = fr_.get("random_ban")
+            if rb_:                         # (2026-12-15) the R1 control --pr_int_random_ban
+                md += [f"**Random-ban control (--pr_int_random_ban {rb_['seed']})**: the true ban "
+                       f"({rb_['true_banned_atoms']} atoms, {rb_.get('true_live_atoms', '-')} live, "
+                       f"{len(rb_['true_stems'])} stems) replaced by {rb_['banned_atoms']} atoms "
+                       f"({rb_.get('banned_live_atoms', '-')} live: >= 5 positive train frames) of "
+                       f"{len(rb_['stems'])} random stems ({rb_['scope']} scope; "
+                       f"{rb_['candidate_stems']} candidate stems of the same agent groups that do not describe the "
+                       f"distractor" + ("; too few to reach the true size" if rb_["short"] else "") + "). The paired "
+                       f"contrast and the rule deletion check are off: nothing about the distractor is used. Random "
+                       f"stems: " + ", ".join(f"`{x}`" for x in rb_["stems"][:30])
+                       + (" ..." if len(rb_["stems"]) > 30 else ""), ""]
+            bps_ = fr_.get("banned_per_stem") or {}
+            if bps_:                        # (2026-12-15) the ban audit by atom family
+                md += [f"Banned atoms per stem ({len(bps_)} stems, first 30): " + ", ".join(
+                    f"`{k}` {v}" for k, v in list(bps_.items())[:30]), ""]
             if fr_.get("by_selector"):      # (2026-12-13) --pr_int_desc_frac
                 md += [f"Describe test per selector ({fr_['drop_videos']} videos of {fr_['desc_pairs']} pairs; an atom "
                        f"describes the distractor when >= {fr_['desc_frac']:g} of the frames where it holds change):", "",
@@ -6801,7 +7005,8 @@ def main():
         print(f"[Prim] cascade spec (agent rules R, {len(inv_rep['cascade_spec']['rules'])} rules): "
               f"{out}/cascade_spec.json", flush=True)
     with open(out / "prim_rules.json", "w") as fh:
-        json.dump({"version": VERSION, "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
+        json.dump({"version": VERSION, "tag": args.pr_tag, "args": args_json(args), "fps": FPS,     # (2026-12-15)
+                   "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
                    "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
