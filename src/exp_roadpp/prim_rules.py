@@ -2922,6 +2922,9 @@ def main():
                              "together, drawn with --pr_counterex_seed; -1: all. The x-axis of the counterexample "
                              "curve (rho 0.9 data, val / test / do-pairs otherwise unchanged)")
     parser.add_argument("--pr_counterex_seed", type=int, default=0)
+    parser.add_argument("--pr_split_file", type=str, default="",
+                        help="(2026-12-15) a split json {splits: {train, val, test: [video ids]}} instead of the "
+                             "dataset's split, e.g. scripts/city_split.py (train San Francisco, test Phoenix)")
     parser.add_argument("--pr_temporal", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-15) motion over several frames: speed change over 0.5 / 2 s (slow0.5s>1 sudden, "
                              "slow2s>1 gradual, fast2s>1) and 'held at some frame 0.5-2 / 2-4 s ago' of the motion "
@@ -3118,7 +3121,12 @@ def main():
     t0 = time.time()
     dataset = Path(args.dataset_path)
     labels_json = json.loads((dataset / "gt" / "label.json").read_text())
-    split = load_split(args.output_dir, dataset)
+    if args.pr_split_file:              # (2026-12-15) e.g. a city split (scripts/city_split.py)
+        split = json.loads(Path(args.pr_split_file).read_text())["splits"]
+        print(f"[Prim] split: {args.pr_split_file}: " + ", ".join(f"{k} {len(v)}" for k, v in split.items()),
+              flush=True)
+    else:
+        split = load_split(args.output_dir, dataset)
     paths = {s: [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split[s])[:args.pr_videos or None]
                  if (dataset / "gt" / f"{v}_gt.json").exists()] for s in ("train", "val", "test")}
     cx_info = None
