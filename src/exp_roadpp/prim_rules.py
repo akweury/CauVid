@@ -101,6 +101,12 @@ LATV_CUTS = (0.3, 0.8, 1.5)         # m/s: the lateral offset grows (out: leaves
 SIDE_M = 1.6                        # m: left / right of the ego's lane
 COUNT_CUTS = (1, 2, 4, 8)
 EGO_LOOM_CUTS = (0.05, 0.1, 0.2, 0.4)
+# (2026-12-15) --pr_wod3d: Waymo v2 sensor quantities for ROAD++ (scripts/wod3d.py; tier A: vehicle pose + lidar
+# boxes): they replace the box estimates of depth / lateral offset / own lane / closing / TTC / object speed / the
+# ego's speed where a lidar box is matched, and add the deceleration states of an agent and of the ego
+W3D = os.environ.get("PR_WOD3D", "")
+DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
+EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
 RANGES = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (3, 3), (4, 4)]    # [0-5) [5-10) [10-20) [5-20) [0-20) [20-40) [40-80)
 MIN_OFF = 10                        # = duration.MIN_OFF_FRAMES
@@ -159,7 +165,8 @@ def build_geo():
             + [f"latm<{c:g}" for c in LATM_CUTS] + [f"latm>={c:g}" for c in LATM_CUTS]
             + [f"lat_out>{c:g}" for c in LATV_CUTS] + [f"lat_in>{c:g}" for c in LATV_CUTS]
             + ["out_lane", "left_of_me", "right_of_me"]
-            + [f"z<{c:g}" for c in Z_CUTS] + [f"z>={c:g}" for c in Z_CUTS])
+            + [f"z<{c:g}" for c in Z_CUTS] + [f"z>={c:g}" for c in Z_CUTS]
+            + ([f"dec>{c:g}" for c in DEC_CUTS] if W3D else []))
 
 
 def set_geo_cuts(cuts):
@@ -232,6 +239,8 @@ def atom_names(vocab, ego_labels, neg_states=False):
         neg_of += [f"{g}.count>={c}" for c in COUNT_CUTS]
     names += [f"ego:{a}" for a in ego_labels] + [f"ego:{a}@{range_name(i, j)}" for a in ego_labels for i, j in RANGES]
     names += [f"ego:speed>{c}" for c in EGO_LOOM_CUTS] + [f"ego:speed<{c}" for c in EGO_LOOM_CUTS]
+    if W3D:
+        names += [f"ego:v<{c:g}" for c in EGO_V_CUTS] + [f"ego:dec>{c:g}" for c in DEC_CUTS]
     neg_of += [f"ego:{a}" for a in ego_labels]
     return names + ["!" + n for n in neg_of], neg_of
 
@@ -299,7 +308,8 @@ def geo_states(q):
                 + [ax < c for c in LATM_CUTS] + [np.isfinite(ax) & (ax >= c) for c in LATM_CUTS]
                 + [lv > c for c in LATV_CUTS] + [lv < -c for c in LATV_CUTS]
                 + [ln < 0.5, X > SIDE_M, X < -SIDE_M]
-                + [Zd < c for c in Z_CUTS] + [np.isfinite(Zd) & (Zd >= c) for c in Z_CUTS])
+                + [Zd < c for c in Z_CUTS] + [np.isfinite(Zd) & (Zd >= c) for c in Z_CUTS]
+                + ([q.get("acc3", nan) < -c for c in DEC_CUTS] if W3D else []))
     return np.stack(cols, axis=1)
 
 
@@ -513,13 +523,59 @@ def add_headway(vid, T, agents):
         r["dq"] = {"Z": Z, "in_lane": lane, "closing": vc, "ttc": ttc, "X": X, "lat_v": lat_v}
     if sp is None and os.environ.get("PR_EGO_SPEED", "auto") != "none":
         sp = ego_speed_boxes(agents, T)
+    if W3D:
+        sp = add_wod3d(vid, T, agents, sp)
     if sp is None:
         return
     for r in agents.values():
         if "dq" in r:
             with np.errstate(invalid="ignore", divide="ignore"):
                 r["dq"]["hw"] = r["dq"]["Z"] / np.maximum(sp, 0.5)
-                r["dq"]["v_obj"] = sp - r["dq"]["closing"]
+                vm = r["dq"].get("v_obj_m")
+                r["dq"]["v_obj"] = sp - r["dq"]["closing"] if vm is None else \
+                    np.where(np.isfinite(vm), vm, sp - r["dq"]["closing"])
+
+
+def add_wod3d(vid, T, agents, sp):
+    """(2026-12-15, --pr_wod3d) The Waymo sensor quantities of this video (<W3D>/<vid>.npz of scripts/wod3d.py) over
+    the box estimates where measured: Z = forward distance, X = lateral offset (left +), in_lane, closing, ttc, lat_v,
+    v_obj = the agent's own speed, acc3 = its own acceleration; the ego's speed (returned) and its kinematics
+    (_G["w3_ego"]: speed, acceleration, yaw rate; read by video_atoms). A video without the file keeps the estimates."""
+    from src.exp_roadpp.geo3d import LANE_W
+    _G["w3_ego"] = None
+    f = Path(W3D) / f"{vid}.npz"
+    if not f.exists():
+        return sp
+    z = np.load(f, allow_pickle=False)
+    ego = z["ego"].astype(float)
+    if len(ego) != T:
+        return sp
+    _G["w3_ego"] = ego
+    sp_m = ego[:, 0]
+    sp = sp_m if sp is None else np.where(np.isfinite(sp_m), sp_m, sp)
+    ix = {str(u): i for i, u in enumerate(z["tube_uids"])}
+    obj = z["obj"].astype(float)
+    dt = RATE_K / FPS
+    for u, r in agents.items():
+        i = ix.get(str(u))
+        if i is None or "dq" not in r:
+            continue
+        o = obj[i]
+        x, y, close, own, acc = o[:, 0], o[:, 1], o[:, 4], o[:, 5], o[:, 6]
+        m = np.isfinite(x)
+        dq = r["dq"]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lane = ((np.abs(y) < LANE_W / 2) & (x > 0)).astype(float)
+            ttc = np.where(close > 0.5, x / close, np.inf)
+            lat_v = np.full(T, np.nan)
+            if T > RATE_K:
+                lat_v[RATE_K:] = (np.abs(y[RATE_K:]) - np.abs(y[:-RATE_K])) / dt
+        for k_, v_ in (("Z", x), ("X", y), ("in_lane", lane), ("closing", close), ("ttc", ttc), ("lat_v", lat_v),
+                       ("v_obj", own)):
+            dq[k_] = np.where(m & np.isfinite(v_), v_, dq.get(k_, np.full(T, np.nan)))
+        dq["acc3"] = acc
+        dq["v_obj_m"] = own                  # measured: kept over the sp - closing estimate below
+    return sp
 
 
 def add_agent_concepts(T, agents):
@@ -1216,6 +1272,10 @@ def video_atoms(T, agents, ego, vocab, ego_labels):
         warnings.simplefilter("ignore", RuntimeWarning)
         sp = np.nanmedian(np.stack(ego_loom), axis=0) if ego_loom else np.full(T, np.nan)
         cols.append(np.stack([sp > c for c in EGO_LOOM_CUTS] + [sp < c for c in EGO_LOOM_CUTS], axis=1))
+        if W3D:                      # the ego's measured speed / deceleration (nan: video without Waymo data)
+            e3 = _G.get("w3_ego")
+            e3 = e3 if e3 is not None and len(e3) == T else np.full((T, 3), np.nan)
+            cols.append(np.stack([e3[:, 0] < c for c in EGO_V_CUTS] + [e3[:, 1] < -c for c in DEC_CUTS], axis=1))
     X = np.concatenate(cols, axis=1)
     return X
 
@@ -2868,6 +2928,11 @@ def main():
                         help="the ego's speed for the headway / object speed atoms: auto = odometry with bk: (SUMO), "
                              "else estimated from the boxes (standing vehicles' closing speed; ROAD++); boxes = always "
                              "the estimate (the ROAD++ setting on SUMO); none = unknown")
+    parser.add_argument("--pr_wod3d", type=str, default="",
+                        help="(2026-12-15) ROAD++: folder of scripts/wod3d.py (Waymo v2 vehicle pose + lidar boxes per "
+                             "video): measured depth / lateral offset / own lane / closing / TTC / object speed / ego "
+                             "speed over the box estimates, + agent and ego deceleration states (dec>, ego:v<, "
+                             "ego:dec>). Tier A (sensors, not the video)")
     parser.add_argument("--pr_geo_cuts", type=str, default="quantile", choices=("quantile", "fixed"),
                         help="the cuts of the metric GEO quantities (TTC, closing, object speed, headway, depth, "
                              "lateral offset / speed): quantile = the quantiles GEO_LEVELS of the train agents "
@@ -2877,6 +2942,10 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
+    global W3D, GEO
+    if args.pr_wod3d:                # (2026-12-15) before the workers start: they build GEO / the names at import
+        W3D = os.environ["PR_WOD3D"] = args.pr_wod3d
+        GEO = build_geo()
     global MAX_EARLY, MIN_LEAD, LEAD0, NEG_AFTER, WINDOW, MIN_HISTORY, BK_NOISE
     ego_head = agent_head(args.pr_head) is None
     BK_NOISE = args.pr_bk_noise
