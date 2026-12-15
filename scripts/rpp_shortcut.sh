@@ -27,7 +27,7 @@ job() {   # job <d> <fold> <rho> <run>
   local E=rpp_sc_$d DO=rpp_sc_${d}_do_f$k C=veh; [ "$d" = rpav ] && C=ped
   local SP=$ROOT/$E/meta/split_rho${r}_f$k.json
   local B="--exp $E --machine dgx-jing --pr_workers $WORKERS --pr_head AV-Stop --pr_timing True --pr_scorecard False \
---pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_min_box_h 0.03 --pr_audit True"
+--pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_min_box_h 0.03 --pr_audit True --pr_calib_exclude dstr"
   [ -n "$WOD3D" ] && B="$B --pr_wod3d $ROOT/$E/wod3d"
   local I="--pr_int $DO --pr_int_agent dstr --pr_int_class $C --pr_int_k 2 --pr_int_brakes_first False"
   local X G=none
@@ -37,7 +37,7 @@ job() {   # job <d> <fold> <rho> <run>
     noint)  X="--pr_do_eval_from $DO" ;;
     gban)   X="$I --pr_int_on_request False --pr_gbm_int ban" ;;
     fplain) X="--pr_do_eval_from $DO --pr_baseline_model former"; G=$GPU ;;
-    clean)  X="--pr_do_eval_from $DO"; SP=$ROOT/$E/meta/split_nat_f$k.json ;;
+    clean)  X="--pr_do_eval_from $DO"; SP=$ROOT/$E/meta/split_nat_f${k}_rev.json ;;   # natural train, reversed test
     *) echo "unknown run $t"; return 1 ;;
   esac
   local L=logs/sc_${d}_f${k}_${r}_$t.log

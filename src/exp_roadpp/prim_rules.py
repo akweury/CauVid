@@ -531,13 +531,21 @@ def bind_requests(rules, names, lb, max_n, ext_n, ext_lits, max_size):
     return [{"g": g, "lits": list(ls)} for g, ls in out]
 
 
+def calib_excluded(uid):
+    """(2026-12-15, --pr_calib_exclude) True for a tube of the intervened entity: it does not enter the video-level
+    estimates (horizon, box-based ego speed), so deleting it changes only its own atoms (ROAD++ do-pairs: deleting a
+    parked car otherwise moved the horizon / the ego speed and with them every agent's depth atoms)."""
+    suf = os.environ.get("PR_CALIB_EXCLUDE", "")
+    return bool(suf) and str(uid).endswith(f"-{suf}")
+
+
 def calibrate_horizon(agents):
     """The image row of the horizon of one video (geo3d.calibrate in numpy): Car boxes on the ground, bottom y2 =
     horizon + r * height, least squares refit without outliers; 0.5 with fewer than 20 boxes."""
     from src.exp_roadpp.geo3d import EDGE
     hs, ys = [], []
-    for r in agents.values():
-        if r.get("cls") != "Car":
+    for u, r in agents.items():
+        if r.get("cls") != "Car" or calib_excluded(u):
             continue
         b = r["box"][~np.isnan(r["box"][:, 3])]
         ok = (b[:, 0] > EDGE) & (b[:, 2] < 1 - EDGE) & (b[:, 1] > EDGE) & (b[:, 3] < 1 - EDGE) & (b[:, 3] - b[:, 1] > 0.01)
@@ -563,8 +571,8 @@ def ego_speed_boxes(agents, T):
     """(T,) the ego's speed from the boxes alone (tier A, ROAD++ has no odometry): the closing speed of the vehicles
     labelled Stop (standing: their closing speed is the ego's speed), the median per frame, then the causal median of
     the last EGO_SPEED_WIN frames; nan without a standing vehicle in that window."""
-    cols = [np.where(r["lab"]["Stop"], r["dq"]["closing"], np.nan) for r in agents.values()
-            if r["group"] == "veh" and "dq" in r and "Stop" in r["lab"]]
+    cols = [np.where(r["lab"]["Stop"], r["dq"]["closing"], np.nan) for u, r in agents.items()
+            if r["group"] == "veh" and "dq" in r and "Stop" in r["lab"] and not calib_excluded(u)]
     if not cols:
         return np.full(T, np.nan)
     with warnings.catch_warnings():
@@ -2724,6 +2732,9 @@ def main():
                              "rules are scored on its pairs and those with event precision < --pr_int_prec dropped "
                              "before the compression (interventional selection, 2026-12-09; never training data)")
     parser.add_argument("--pr_int_k", type=int, default=0, help="the first k pairs of --pr_int (0: all)")
+    parser.add_argument("--pr_calib_exclude", type=str, default="",
+                        help="(2026-12-15) tubes whose uid ends with -<this> (e.g. dstr: the ROAD++ do-pair entity of "
+                             "scripts/shortcut_clips.py) do not enter the horizon / box-based ego speed estimates")
     parser.add_argument("--pr_int_desc_n", type=int, default=0,
                         help="(2026-12-12) entity mode: which atoms describe the distractor is decided on the ped1 arms "
                              "of this many pairs of --pr_int with its boxes deleted (perception only, no causal claim, "
@@ -3121,6 +3132,9 @@ def main():
     t0 = time.time()
     dataset = Path(args.dataset_path)
     labels_json = json.loads((dataset / "gt" / "label.json").read_text())
+    if args.pr_calib_exclude:            # (2026-12-15) the workers read it
+        os.environ["PR_CALIB_EXCLUDE"] = args.pr_calib_exclude
+        print(f"[Prim] tubes *-{args.pr_calib_exclude} excluded from the horizon / ego speed estimates", flush=True)
     if args.pr_split_file:              # (2026-12-15) e.g. a city split (scripts/city_split.py)
         split = json.loads(Path(args.pr_split_file).read_text())["splits"]
         print(f"[Prim] split: {args.pr_split_file}: " + ", ".join(f"{k} {len(v)}" for k, v in split.items()),

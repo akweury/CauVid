@@ -1,9 +1,9 @@
 """(2026-12-15) R1 step 2: a selection-based shortcut benchmark from real ROAD++ videos (no simulation).
 
 The ROAD++ videos are cut into clips; each clip ends at a decision point and holds the history before it:
-  positive clip  [o - H - W, o + 1)   o = an onset of the (ego) head, the head not active in [o - W, o)
+  positive clip  [o - H - W, o + 1)   o = an onset of the (ego) head, the head not active in [o - H - W, o)
   negative clip  [t - H - W, t)       no onset (nor any start of the head) in [t - H - W, t + W], the head not active
-                                      at t - 1; t every H + W frames (negatives of one video do not overlap)
+                                      in [t - H - W, t); t every H + W frames (negatives of one video do not overlap)
 D (a distractor that shortcut_stats.py found without an effect on the head, e.g. veh:LftParking = some vehicle parked
 on the left): a clip "has D" when some agent of D's group holds D's label in >= --d_on of the clip frames, "lacks D"
 when in <= --d_off; clips in between are dropped (D's status must be clear over the whole history the model sees).
@@ -13,6 +13,7 @@ Splits (by video, from prim_rules' split: clips of one video stay together), wri
                            test: the reversed clips of the test videos (pos & !D, neg & D) - the shortcut fails there
   split_rho<r>_nat.json    the same train / val, test: all clips of the test videos (the natural distribution)
   split_nat.json           train / val / test: all clips (the clean reference: D carries no information)
+  split_nat_f<k>_rev.json  the clean reference on the reversed test of fold k
 Do-pairs <out>_do (the --pr_int format of synth/sumo/run.py --do_from): train-video clips with D, positives first;
   <clip>__ped1 = the clip, <clip>__ped0 = the clip with D's tubes deleted, the labels unchanged (no effect of D: the
   statistical verdict of shortcut_stats.py, not a re-simulation). D's tubes (the label on >= --tube_frac of their
@@ -101,13 +102,15 @@ def video_clips(path):
     active = np.array([head in ego[t] for t in range(T)])
     starts = set(onsets) | set((np.nonzero(active[1:] & ~active[:-1])[0] + 1).tolist())
     cl = []
+    # (2026-12-15) the same history for both classes: the head not active and not starting anywhere in the clip
+    # before the predicted window (else "the ego stopped a few s ago" separates stop-and-go positives from negatives)
     for o in onsets:
-        if o - H - W >= 0 and not active[o - W:o].any():
+        if o - H - W >= 0 and not active[o - H - W:o].any():
             cl.append((o - H - W, o + 1, 1))
     t = H + W
     while t + W <= T:
         s = t - H - W
-        if not any(s <= x <= t + W for x in starts) and not active[t - 1]:
+        if not any(s <= x <= t + W for x in starts) and not active[s:t].any():
             cl.append((s, t, 0))
             t += H + W
         else:
@@ -120,30 +123,31 @@ def video_clips(path):
         if d is None:
             continue
         clip = f"{vid}_c{s:04d}"
-        Path(_A["gt"], f"{clip}_gt.json").write_text(json.dumps({**full, "data": cut(data, s, e)}))
+        dt, partial = set(), False      # D's tubes in this clip (the label on >= tube_frac of their visible frames)
+        for u, r in agents.items():
+            if r["group"] != g or lab not in r["lab"]:
+                continue
+            vis = ~np.isnan(r["box"][s:e, 3])
+            hold = r["lab"][lab][s:e] & vis
+            if not hold.any():
+                continue
+            if hold.sum() >= _A["tube_frac"] * vis.sum():
+                dt.add(str(u))
+            else:
+                partial = True
+        # (2026-12-15) D's tubes carry the suffix in every clip (prim_rules --pr_calib_exclude dstr: they never enter
+        # the horizon / ego speed estimates, in training as in the do-pair arms)
+        Path(_A["gt"], f"{clip}_gt.json").write_text(json.dumps({**full, "data": cut(data, s, e, rename=dt)}))
         if w3 is not None and w3.exists():
-            cut_w3d(w3, Path(_A["w3_out"]) / f"{clip}.npz", s, e)
+            cut_w3d(w3, Path(_A["w3_out"]) / f"{clip}.npz", s, e, rename=dt)
         pair = False
-        if d == 1:                      # every clip with D (the folds draw their pairs from their train videos)
-            dt, partial = set(), False
-            for u, r in agents.items():
-                if r["group"] != g or lab not in r["lab"]:
-                    continue
-                vis = ~np.isnan(r["box"][s:e, 3])
-                hold = r["lab"][lab][s:e] & vis
-                if not hold.any():
-                    continue
-                if hold.sum() >= _A["tube_frac"] * vis.sum():
-                    dt.add(str(u))
-                else:
-                    partial = True
-            if dt and not partial:
-                for arm, dl in (("1", ()), ("0", dt)):
-                    Path(_A["gt_do"], f"{clip}__ped{arm}_gt.json").write_text(
-                        json.dumps({**full, "data": cut(data, s, e, rename=dt, delete=dl)}))
-                    if w3 is not None and w3.exists():
-                        cut_w3d(w3, Path(_A["w3_out"]) / f"{clip}__ped{arm}.npz", s, e, rename=dt, delete=dl)
-                pair = True
+        if d == 1 and dt and not partial:   # every clip with D (the folds draw their pairs from their train videos)
+            for arm, dl in (("1", ()), ("0", dt)):
+                Path(_A["gt_do"], f"{clip}__ped{arm}_gt.json").write_text(
+                    json.dumps({**full, "data": cut(data, s, e, rename=dt, delete=dl)}))
+                if w3 is not None and w3.exists():
+                    cut_w3d(w3, Path(_A["w3_out"]) / f"{clip}__ped{arm}.npz", s, e, rename=dt, delete=dl)
+            pair = True
         out.append({"clip": clip, "vid": vid, "s": s, "e": e, "y": y, "d": d, "pair": pair})
     return out
 
@@ -264,6 +268,9 @@ def main():
             sf[tag] = {"train": cnt(tr), "val": cnt(va)}
         (out / "meta" / f"split_nat_f{f}.json").write_text(json.dumps(
             {"splits": {s: sorted(c["clip"] for c in cs) for s, cs in byf.items()}, "fold": f}))
+        (out / "meta" / f"split_nat_f{f}_rev.json").write_text(json.dumps(        # the clean reference on the
+            {"splits": {"train": sorted(c["clip"] for c in byf["train"]),          # reversed test
+                        "val": sorted(c["clip"] for c in byf["val"]), "test": sorted(rev_f)}, "fold": f}))
         do_f = out_do.parent / f"{out_do.name}_f{f}"
         (do_f / "meta").mkdir(parents=True, exist_ok=True)
         if not (do_f / "gt").exists():
