@@ -213,8 +213,10 @@ def main():
         tix = {int(x): k for k, x in enumerate(ts)}
         # (2026-12-15) no association rows in many segments: the lidar boxes projected into the FRONT camera, matched
         # to the camera boxes per frame by IoU (greedy, >= --proj_iou)
+        # (2026-12-15) the association table covers pedestrians / cyclists only (6 of 10 test videos: vehicles 0.19
+        # vs pedestrians 0.72): always project; the table where it has the camera object, the projection otherwise
         proj_fr = {}
-        if not cam2las:
+        if True:
             K = calib(d["camera_calibration"])
             lb = d["lidar_box"]
             l_ts, l_id = col(lb, "key.frame_timestamp_micros"), col(lb, "key.laser_object_id")
@@ -231,7 +233,7 @@ def main():
             gx, gy, gw, gh = (g[c_].to_numpy(dtype=float) for c_ in (cx, cy, sx, sy))
             bx = np.stack([(gx - gw / 2) / W, (gy - gh / 2) / H, (gx + gw / 2) / W, (gy + gh / 2) / H], 1)
             ids_ = g[cb_id].to_numpy()
-            if not cam2las and k in proj_fr:     # camera object -> laser object of this frame
+            if k in proj_fr:                     # camera object -> laser object of this frame (projection)
                 pb, lids = proj_fr[k]
                 okp = np.isfinite(pb[:, 0])
                 m_ = {}
@@ -274,7 +276,9 @@ def main():
                 if not M_.shape[1] or M_[q].max() < 0.5:
                     continue
                 cid = ids[int(M_[q].argmax())]
-                las = cam2las.get(cid) if m_fr is None else m_fr.get(cid)
+                las = cam2las.get(cid)
+                if las is None or las not in objs:
+                    las = m_fr.get(cid) if m_fr is not None else None
                 if las is None or las not in objs:
                     continue
                 u = x["tube_uid"]
@@ -287,7 +291,7 @@ def main():
                             obj=(np.stack(obj) if obj else np.zeros((0, T, len(OBJ_COLS)))).astype(np.float32),
                             obj_cols=np.array(OBJ_COLS))
         e = ego[np.isfinite(ego[:, 0])]
-        summ[v] = {"segment": seg, "offset": off, "assoc": "table" if cam2las else "projection", "frames": T, "boxes": n_box, "with_lidar": n_hit,
+        summ[v] = {"segment": seg, "offset": off, "assoc": "table+projection" if cam2las else "projection", "frames": T, "boxes": n_box, "with_lidar": n_hit,
                    "share": round(n_hit / max(n_box, 1), 3), "tubes": len(uids),
                    "share_by_group": {g_: round(h_ / max(n_, 1), 2) for g_, (n_, h_) in sorted(by_g.items())},
                    "boxes_by_group": {g_: n_ for g_, (n_, h_) in sorted(by_g.items())},
@@ -303,7 +307,7 @@ def main():
         for g_, n_ in s_["boxes_by_group"].items():
             t_ = tot.setdefault(g_, [0, 0.0]); t_[0] += n_; t_[1] += n_ * s_["share_by_group"][g_]
     print("[wod3d] share with a lidar box by group: " + ", ".join(f"{g_} {h_ / max(n_, 1):.2f} ({n_} boxes)" for g_, (n_, h_) in sorted(tot.items())))
-    print(f"[wod3d] association: {sum(s_['assoc'] == 'table' for s_ in summ.values())} by table, "
+    print(f"[wod3d] association: {sum(s_['assoc'] == 'table+projection' for s_ in summ.values())} by table + projection, "
           f"{sum(s_['assoc'] == 'projection' for s_ in summ.values())} by projection")
     print(f"\n[wod3d] {len(summ)} videos; ROAD++ boxes with a lidar box: median {np.median(sh):.2f}, "
           f"p10 {np.percentile(sh, 10):.2f}, total {sum(s['with_lidar'] for s in summ.values())} of "
