@@ -109,6 +109,9 @@ W3D = os.environ.get("PR_WOD3D", "")
 # than this share of the image height is dropped (box and labels; the agent is not visible there); traffic lights
 # are kept. 0.03 ~ a car beyond ~80 m in the Waymo FRONT camera, outside the lidar labels (~75 m)
 MIN_BOX_H = float(os.environ.get("PR_MIN_BOX_H", 0) or 0)
+# (2026-12-15) agent heads: the scene atoms (veh.any:, veh.lead:, counts, ...) over the OTHER agents only; with the
+# target among them, veh.any:dec>1 / veh.any:Brake held whenever the target itself slowed (a leak of self: atoms)
+SCENE_OTHERS = os.environ.get("PR_SCENE_OTHERS", "True") == "True"
 DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
 EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -1083,7 +1086,7 @@ def add_cascade(vid, T, agents, ego):
                 present = ~np.isnan(r["box"][:, 3])
                 if not present.any():
                     continue
-                Xu = unit_atoms(vid, T, agents, X, {"uid": uid}, Qa)
+                Xu = unit_atoms(vid, T, agents, X, {"uid": uid}, Qa, ego)
                 if Xu.shape[1] != n_pos:               # a spec of other atoms (an older primitive set): no p: label
                     if not _G.get("cascade_warned"):
                         print(f"[Prim] cascade spec atoms {n_pos} != recomputed {Xu.shape[1]}: an older spec, "
@@ -1105,12 +1108,15 @@ def add_cascade(vid, T, agents, ego):
             agents[uid]["lab"][lab] = f[:T] if len(f) >= T else np.r_[f, np.zeros(T - len(f), bool)]
 
 
-def unit_atoms(vid, T, agents, X, u, Qa=None):
+def unit_atoms(vid, T, agents, X, u, Qa=None, ego=None):
     """The atoms of one unit's frames: the scene atoms X; in agent mode then the target agent's own states and their
-    events, and its abk: atoms (--pr_abk)."""
+    events, and its abk: atoms (--pr_abk). --pr_scene_others (default): the scene atoms recomputed without the target
+    (needs ego)."""
     if u["uid"] is None:
         return X
     r = agents[u["uid"]]
+    if SCENE_OTHERS and ego is not None:
+        X = base_atoms(T, {k: v for k, v in agents.items() if k != u["uid"]}, ego, vid)
     voc = _G["vocab"].get(r["group"], [])
     s = agent_state(r, agent_quantities(r["box"]), voc, families(voc), T)
     cols = [X, s, in_ranges(run_ages(s)).reshape(T, -1)]
@@ -1440,7 +1446,7 @@ def process_full(path):
             out.append((vid, X, B, ons, act))
             continue
         lo, hi = u["lo"], u["hi"]
-        out.append((f"{u['key']}|{lo}", unit_atoms(vid, T, agents, X, u, Qa)[lo:hi], B[lo:hi],
+        out.append((f"{u['key']}|{lo}", unit_atoms(vid, T, agents, X, u, Qa, ego)[lo:hi], B[lo:hi],
                     [o - lo for o in u["onsets"]], u["active"][lo:hi]))
     return out
 
@@ -1461,7 +1467,7 @@ def process_units(path):
     K = len(_G["names"]) - sum(n.startswith("!") for n in _G["names"])
     out = []
     for u in units:
-        Xu = unit_atoms(vid, T, agents, X, u, Qa)
+        Xu = unit_atoms(vid, T, agents, X, u, Qa, ego)
         if Xu.shape[1] != K:
             raise ValueError(f"{vid}: {Xu.shape[1]} atoms, vocabulary {K} positive")
         out.append((u["key"], Xu[u["t"]] if len(u["t"]) else np.zeros((0, K), bool), u["t"], u["o"], u["onsets"]))
@@ -2818,6 +2824,9 @@ def main():
                              "together, drawn with --pr_counterex_seed; -1: all. The x-axis of the counterexample "
                              "curve (rho 0.9 data, val / test / do-pairs otherwise unchanged)")
     parser.add_argument("--pr_counterex_seed", type=int, default=0)
+    parser.add_argument("--pr_scene_others", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-15) agent heads: scene atoms over the other agents only (False: the target "
+                             "too, the behaviour before 2026-12-15: veh.any: atoms leak the target's own states)")
     parser.add_argument("--pr_drop_atoms", type=str, default="",
                         help="(2026-12-15) regex on atom names: matching atoms are never used by the rule search, "
                              "the GBM / Transformer baseline, the residual or the timing corrector (computed, not "
@@ -2966,7 +2975,9 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS
+    SCENE_OTHERS = args.pr_scene_others == "True"
+    os.environ["PR_SCENE_OTHERS"] = args.pr_scene_others     # the workers
     if args.pr_min_box_h > 0:        # the workers read it at import
         MIN_BOX_H = args.pr_min_box_h
         os.environ["PR_MIN_BOX_H"] = str(args.pr_min_box_h)
@@ -5911,7 +5922,7 @@ def main():
              f"atoms of the hypotheses (diagnosis only, not searched). "
              f"Examples: " + ", ".join(f"`{x}`" for x in bind_rep.get("examples", [])[:6]), ""] if bind_rep else []),
           (f"**Agent head** ({ah[0]}, label {ah[1]}): one row per (target agent, frame); scene atoms + the agent's own "
-           f"`self:` atoms" + (" + its background knowledge `abk:` (SUMO truth, tier C)" if abk_on else "")
+           f"`self:` atoms" + (" (scene atoms over the other agents only)" if SCENE_OTHERS else " (scene atoms include the target)") + (" + its background knowledge `abk:` (SUMO truth, tier C)" if abk_on else "")
            + f"; onsets after >= {AGENT_SEEN} visible frames; events per agent track, FA/min per agent-minute of "
            f"visible time." if ah is not None else "Ego head.")
           + (f" An alarm episode counts for an onset only if it began at most {MAX_EARLY / FPS:g} s before it "
