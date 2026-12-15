@@ -112,6 +112,15 @@ MIN_BOX_H = float(os.environ.get("PR_MIN_BOX_H", 0) or 0)
 # (2026-12-15) agent heads: the scene atoms (veh.any:, veh.lead:, counts, ...) over the OTHER agents only; with the
 # target among them, veh.any:dec>1 / veh.any:Brake held whenever the target itself slowed (a leak of self: atoms)
 SCENE_OTHERS = os.environ.get("PR_SCENE_OTHERS", "True") == "True"
+# (2026-12-15) --pr_temporal: motion over several frames, per group (any), self: and the ego, without event windows:
+# speed change over the last w frames ("slow0.5s>1": the speed fell by > 1 m/s within 0.5 s - sudden; "slow2s>1"
+# gradual; "fast2s>1" it sped up), and "held at some frame w frames ago" of the motion states, the labels and the
+# speed changes ("was[20-40):fast2s>1 & slow0.5s>1": sped up 2-4 s ago, slows down now; an ended state is visible)
+TEMPORAL = os.environ.get("PR_TEMPORAL", "False") == "True"
+DV_WINS = (5, 20)                   # frames: the speed change over the last 0.5 s / 2 s
+DV_CUTS = (1, 3)                    # m/s
+PAST_WINS = ((5, 20), (20, 40))     # frames ago: [0.5-2) s, [2-4) s
+PAST_FAMS = ("closing>", "grows>", "shrinks>", "v_obj<", "ttc<", "lat_in>", "lat_out>", "dec>", "slow", "fast")
 DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
 EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -225,6 +234,72 @@ def group_states(vocab_g):
     return GEO + list(vocab_g) + list(families(vocab_g))
 
 
+def dv_names():
+    """The speed-change states (--pr_temporal): slow<w>s>c, fast<w>s>c."""
+    return ([f"slow{w / FPS:g}s>{c:g}" for w in DV_WINS for c in DV_CUTS]
+            + [f"fast{w / FPS:g}s>{c:g}" for w in DV_WINS for c in DV_CUTS])
+
+
+def past_sources(base, labels):
+    """The states of `base` whose past is kept: the motion families and the labels."""
+    return [n for n in base if n.startswith(PAST_FAMS) or n in labels]
+
+
+def temporal_names(vocab_g):
+    """The temporal states of one group or self: (--pr_temporal; [] when off): the speed changes, then per past
+    window the past of the motion states, the labels and the speed changes ("was[20-40):closing>3")."""
+    if not TEMPORAL:
+        return []
+    src = past_sources(group_states(vocab_g) + dv_names(), set(vocab_g))
+    return dv_names() + [f"was[{a}-{b}):{n}" for a, b in PAST_WINS for n in src]
+
+
+def ego_temporal_names(ego_labels):
+    if not TEMPORAL:
+        return []
+    src = list(ego_labels) + dv_names()
+    return [f"ego:{n}" for n in dv_names()] + [f"ego:was[{a}-{b}):{n}" for a, b in PAST_WINS for n in src]
+
+
+def speed_change(v):
+    """(T,) speed -> (T, len(dv_names())) bool: v(t) - v(t - w) < -c / > c (nan: false)."""
+    T = len(v)
+    cols_s, cols_f = [], []
+    for w in DV_WINS:
+        d = np.full(T, np.nan)
+        if T > w:
+            d[w:] = v[w:] - v[:-w]
+        with np.errstate(invalid="ignore"):
+            cols_s += [d < -c for c in DV_CUTS]
+            cols_f += [d > c for c in DV_CUTS]
+    return np.stack(cols_s + cols_f, axis=1)
+
+
+def past_held(B):
+    """(T, K) bool -> (T, K * len(PAST_WINS)): held at some frame s with a <= t - s < b (window by window)."""
+    T, K = B.shape
+    cs = np.vstack([np.zeros((1, K), np.int64), np.cumsum(B, axis=0, dtype=np.int64)])    # cs[i] = sum B[:i]
+    out = []
+    for a, b in PAST_WINS:
+        t = np.arange(T)
+        hi = np.clip(t - a + 1, 0, T)            # frames s <= t - a
+        lo = np.clip(t - b + 1, 0, T)            # frames s >= t - b + 1
+        out.append((cs[hi] - cs[lo]) > 0)
+    return np.concatenate(out, axis=1)
+
+
+def temporal_states(S, q, vocab_g):
+    """(T, len(temporal_names)) of one agent: S = its agent_state (group_states order), q its quantities."""
+    T = S.shape[0]
+    v = np.asarray(q.get("v_obj", np.full(T, np.nan)), float)
+    D = speed_change(v)
+    base = group_states(vocab_g) + dv_names()
+    src = past_sources(base, set(vocab_g))
+    ix = [base.index(n) for n in src]
+    B = np.concatenate([S, D], axis=1)[:, ix]
+    return np.concatenate([D, past_held(B)], axis=1)
+
+
 def atom_names(vocab, ego_labels, neg_states=False):
     """The atom vocabulary (fixed order): per group and selector the states, then their events; the counts; the ego's
     labels and their events, the ego's speed level; the negations. neg_states (--pr_neg_states, 2026-12-07): also the
@@ -237,6 +312,7 @@ def atom_names(vocab, ego_labels, neg_states=False):
         for s in sels:
             names += [f"{g}.{s}:{n}" for n in st]
             names += [f"{g}.{s}:{n}@{range_name(i, j)}" for n in st for i, j in RANGES]
+            names += [f"{g}.{s}:{n}" for n in temporal_names(vocab.get(g, []))]
             if s == "any":
                 neg_of += [f"{g}.{s}:{n}" for n in st[len(GEO):len(GEO) + nlab]]
             if neg_states and g in ("veh", "ped", "cyc"):
@@ -248,6 +324,7 @@ def atom_names(vocab, ego_labels, neg_states=False):
     names += [f"ego:speed>{c}" for c in EGO_LOOM_CUTS] + [f"ego:speed<{c}" for c in EGO_LOOM_CUTS]
     if W3D:
         names += [f"ego:v<{c:g}" for c in EGO_V_CUTS] + [f"ego:dec>{c:g}" for c in DEC_CUTS]
+    names += ego_temporal_names(ego_labels)
     neg_of += [f"ego:{a}" for a in ego_labels]
     return names + ["!" + n for n in neg_of], neg_of
 
@@ -532,6 +609,7 @@ def add_headway(vid, T, agents):
         sp = ego_speed_boxes(agents, T)
     if W3D:
         sp = add_wod3d(vid, T, agents, sp)
+    _G["ego_sp"] = sp                           # (--pr_temporal: the ego's speed changes)
     if sp is None:
         return
     for r in agents.values():
@@ -862,6 +940,7 @@ def self_names(vocab, ah):
     voc = vocab.get(head_group(ah), [])
     st = group_states(voc)
     names = [f"self:{n}" for n in st] + [f"self:{n}@{rn}" for n in st for rn in RANGE_NAMES]
+    names += [f"self:{n}" for n in temporal_names(voc)]
     return names, [f"self:{n}" for n in st[len(GEO):]]
 
 
@@ -1118,8 +1197,11 @@ def unit_atoms(vid, T, agents, X, u, Qa=None, ego=None):
     if SCENE_OTHERS and ego is not None:
         X = base_atoms(T, {k: v for k, v in agents.items() if k != u["uid"]}, ego, vid)
     voc = _G["vocab"].get(r["group"], [])
-    s = agent_state(r, agent_quantities(r["box"]), voc, families(voc), T)
+    q_ = agent_quantities(r["box"])
+    s = agent_state(r, q_, voc, families(voc), T)
     cols = [X, s, in_ranges(run_ages(s)).reshape(T, -1)]
+    if TEMPORAL:
+        cols.append(temporal_states(s, {**q_, **r.get("dq", {})}, voc))
     if (_G.get("truth") or {}).get("abk_cuts") is not None:
         cols.append(abk_cols((Qa or {}).get(u["uid"][len(vid) + 1:]), T))
     return np.concatenate(cols, axis=1)
@@ -1261,29 +1343,36 @@ def video_atoms(T, agents, ego, vocab, ego_labels):
         qs = [{**agent_quantities(r["box"]), **r.get("dq", {})} for r in recs]
         if g != "tl":
             ego_loom += [q["loom"] for q in qs]
-        S, E = [], []
+        S, E, TS = [], [], []
+        KT = len(temporal_names(voc))
         for r, q in zip(recs, qs):
             s = agent_state(r, q, voc, fam, T)
             S.append(s)
             E.append(in_ranges(run_ages(s)))
+            if KT:
+                TS.append(temporal_states(s, q, voc))
         K = len(st_names)
         present = np.stack([~np.isnan(q["h"]) for q in qs]) if qs else np.zeros((0, T), bool)
         for sel in sels:
             if not recs:
-                cols += [np.zeros((T, K), bool), np.zeros((T, K * len(RANGES)), bool)]
+                cols += [np.zeros((T, K), bool), np.zeros((T, K * len(RANGES)), bool), np.zeros((T, KT), bool)]
                 continue
             if sel == "any":
                 s_out = np.logical_or.reduce(S)
                 e_out = np.logical_or.reduce(E)
+                t_out = np.logical_or.reduce(TS) if KT else np.zeros((T, 0), bool)
             else:
                 idx = select_index(qs, present, sel)
                 s_out = np.zeros((T, K), bool)
                 e_out = np.zeros((T, K, len(RANGES)), bool)
+                t_out = np.zeros((T, KT), bool)
                 for a in range(len(recs)):
                     m = idx == a
                     s_out[m] = S[a][m]
                     e_out[m] = E[a][m]
-            cols += [s_out, e_out.reshape(T, -1)]
+                    if KT:
+                        t_out[m] = TS[a][m]
+            cols += [s_out, e_out.reshape(T, -1), t_out]
     for g in ("veh", "ped", "cyc"):
         n = sum((~np.isnan(r["box"][:, 3])).astype(int) for r in agents.values() if r["group"] == g)
         n = n if isinstance(n, np.ndarray) else np.zeros(T, int)
@@ -1299,6 +1388,11 @@ def video_atoms(T, agents, ego, vocab, ego_labels):
             e3 = _G.get("w3_ego")
             e3 = e3 if e3 is not None and len(e3) == T else np.full((T, 3), np.nan)
             cols.append(np.stack([e3[:, 0] < c for c in EGO_V_CUTS] + [e3[:, 1] < -c for c in DEC_CUTS], axis=1))
+    if TEMPORAL:                     # the ego's speed changes and the past of its labels / speed changes
+        esp = _G.get("ego_sp")
+        esp = np.asarray(esp, float) if esp is not None and len(esp) == T else np.full(T, np.nan)
+        D = speed_change(esp)
+        cols += [D, past_held(np.concatenate([el, D], axis=1))]
     X = np.concatenate(cols, axis=1)
     return X
 
@@ -2824,6 +2918,10 @@ def main():
                              "together, drawn with --pr_counterex_seed; -1: all. The x-axis of the counterexample "
                              "curve (rho 0.9 data, val / test / do-pairs otherwise unchanged)")
     parser.add_argument("--pr_counterex_seed", type=int, default=0)
+    parser.add_argument("--pr_temporal", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-15) motion over several frames: speed change over 0.5 / 2 s (slow0.5s>1 sudden, "
+                             "slow2s>1 gradual, fast2s>1) and 'held at some frame 0.5-2 / 2-4 s ago' of the motion "
+                             "states, labels and speed changes (was[20-40):fast2s>1), per group, self: and the ego")
     parser.add_argument("--pr_scene_others", type=str, default="True", choices=["True", "False"],
                         help="(2026-12-15) agent heads: scene atoms over the other agents only (False: the target "
                              "too, the behaviour before 2026-12-15: veh.any: atoms leak the target's own states)")
@@ -2975,7 +3073,9 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL
+    TEMPORAL = args.pr_temporal == "True"
+    os.environ["PR_TEMPORAL"] = args.pr_temporal             # the workers
     SCENE_OTHERS = args.pr_scene_others == "True"
     os.environ["PR_SCENE_OTHERS"] = args.pr_scene_others     # the workers
     if args.pr_min_box_h > 0:        # the workers read it at import

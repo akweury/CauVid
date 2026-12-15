@@ -41,10 +41,18 @@ def col(df, *suffixes, required=True):
     return None
 
 
+CAUSAL = True                    # (2026-12-15) --causal: frame t uses frames <= t only (backward differences,
+                                 # trailing average; lag ~0.25 s); False: centred (frames up to t + 3: a future peek)
+
+
 def deriv(t, v):
-    """dv/dt by central differences (one-sided at the ends); t in s; nan-safe per run."""
+    """dv/dt: backward differences (causal; the first frame nan) or central differences (one-sided at the ends); t in
+    s; nan-safe per run."""
     out = np.full_like(v, np.nan, dtype=float)
     if len(v) < 2:
+        return out
+    if CAUSAL:
+        out[1:] = (v[1:] - v[:-1]) / np.maximum(t[1:] - t[:-1], 1e-6)
         return out
     out[1:-1] = (v[2:] - v[:-2]) / np.maximum(t[2:] - t[:-2], 1e-6)
     out[0] = (v[1] - v[0]) / max(t[1] - t[0], 1e-6)
@@ -53,14 +61,15 @@ def deriv(t, v):
 
 
 def smooth(v, k=5):
-    """Centred moving average, nan-aware (k odd)."""
+    """Moving average over the last k frames (causal) or centred (k odd), nan-aware."""
     if len(v) < k:
         return v
     m = np.isfinite(v)
     vv = np.where(m, v, 0.0)
     ker = np.ones(k)
-    num = np.convolve(vv, ker, "same")
-    den = np.convolve(m.astype(float), ker, "same")
+    mode = "full" if CAUSAL else "same"
+    num = np.convolve(vv, ker, mode)[:len(v)]
+    den = np.convolve(m.astype(float), ker, mode)[:len(v)]
     return np.where(den > 0, num / np.maximum(den, 1), np.nan)
 
 
@@ -174,12 +183,17 @@ def main():
     ap.add_argument("--road", default="/storage-01/ml-jsha/CauVid_Data/roadpp/road_waymo_trainval_v1.0.json")
     ap.add_argument("--wod", default="/storage-01/ml-jsha/CauVid_Data/waymo_v2/training")
     ap.add_argument("--match", default="/storage-01/ml-jsha/CauVid_Data/waymo_v2/waymo_match.json")
-    ap.add_argument("--out", default="/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d")
+    ap.add_argument("--out", default="/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c")
+    ap.add_argument("--causal", default="True", choices=["True", "False"],
+                    help="frame t from frames <= t only (default; wod3d_c); False: centred filters (the first "
+                         "version, /roadpp/wod3d: up to 0.3 s of the future)")
     ap.add_argument("--min_rate", type=float, default=0.5)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--proj_iou", type=float, default=0.15, help="IoU of a camera box with a projected lidar box")
     ap.add_argument("--schema", action="store_true", help="print the columns of each component and exit")
     a = ap.parse_args()
+    global CAUSAL
+    CAUSAL = a.causal == "True"
     if a.schema:
         seg = sorted((Path(a.wod) / "camera_box").glob("*.parquet"))[0].stem
         for c in COMP:
