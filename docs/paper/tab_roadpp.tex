@@ -27,38 +27,28 @@ the best event precision on AV-Stop (0.42 at 0.21 FA/min). AtomFormer: the older
 \begin{table}[t]
 \centering
 \small
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{l c l ccc ccc}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{l cccc}
 \toprule
-& & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{frame AP} \\
-\cmidrule(lr){4-6}\cmidrule(lr){7-9}
-head & test onsets & inputs & rules & GBM & PrimFormer & rules & GBM & PrimFormer \\
+model & boxes & + 3D & + 3D $-$ own motion & + 3D, alarm $\geq 2$\,s ahead$^*$ \\
 \midrule
-\multirow{4}{*}{AV-Stop} & \multirow{3}{*}{35} & boxes & 0.06 & 0.31 & 0.09 & 0.06 & 0.46 & 0.44 \\
- & & + 3D & 0.51 & \textbf{0.69} & 0.40$^\ddagger$ & 0.31 & \textbf{0.72} & 0.58$^\ddagger$ \\
- & & + 3D $-$ own motion & 0.20 & \textbf{0.69} & -- & 0.22 & \textbf{0.66} & -- \\
- & 34 & + 3D, alarm $\geq 2$\,s ahead & 0.00 & 0.00 & -- & 0.01 & 0.14 & -- \\
+\multicolumn{5}{l}{\emph{recall at 0.25 FA/min}} \\
+rules & \cellcolor{blue!2}0.03 & \cellcolor{blue!15}0.25 & \cellcolor{blue!5}0.09 & \cellcolor{blue!0}0.00 \\
+GBM & \cellcolor{blue!7}0.11 & \cellcolor{blue!16}0.27 & \cellcolor{blue!16}0.26 & \cellcolor{blue!0}0.00 \\
+Transformer & \cellcolor{blue!4}0.07 & \cellcolor{blue!10}0.17$^\dagger$ & -- & -- \\
 \midrule
-\multirow{3}{*}{Car:Stop} & \multirow{3}{*}{66} & boxes & 0.03 & 0.03 & 0.09 & 0.07 & 0.14 & 0.13 \\
- & & + 3D & \textbf{0.23} & 0.11 & 0.11$^\ddagger$ & 0.14 & \textbf{0.31} & 0.20$^\ddagger$ \\
- & & + 3D $-$ own motion & 0.08 & 0.09 & -- & 0.05 & 0.19 & -- \\
-\midrule
-\multirow{3}{*}{veh:Brake} & \multirow{3}{*}{104} & boxes & 0.00 & 0.00 & 0.02 & 0.02 & 0.11 & 0.11 \\
- & & + 3D & 0.00$^\dagger$ & 0.00 & 0.01$^\ddagger$ & 0.02 & 0.12 & 0.08$^\ddagger$ \\
- & & + 3D $-$ own motion & 0.00$^\dagger$ & 0.00 & -- & 0.02 & 0.11 & -- \\
+\multicolumn{5}{l}{\emph{frame AP}} \\
+rules & \cellcolor{blue!3}0.05 & \cellcolor{blue!10}0.16 & \cellcolor{blue!6}0.10 & \cellcolor{blue!1}0.01 \\
+GBM & \cellcolor{blue!14}0.24 & \cellcolor{blue!23}0.38 & \cellcolor{blue!19}0.32 & \cellcolor{blue!8}0.14 \\
+Transformer & \cellcolor{blue!14}0.23 & \cellcolor{blue!17}0.29$^\dagger$ & -- & -- \\
 \bottomrule
 \end{tabular}
-\caption{\textbf{ROAD++: boxes only vs + Waymo v2 sensor data} (3D = vehicle pose and lidar boxes, causal
-filters: frame $t$ uses frames $\leq t$ only; 754 of 798 videos matched; far small objects, box height $< 3\%$ of the
-image, removed in all settings). The 3D gain is the agent's \emph{own} motion and the last 2\,s: the top AV-Stop rules
-are \texttt{ego:dec>0.5 \& ego:v<0.5}, i.e.\ a stop already under way, not its cause. \emph{$-$ own motion}: without
-\texttt{ego:v}, \texttt{ego:dec}, \texttt{self:v\_obj}, \texttt{self:dec}, \texttt{self:Brake}
-(\texttt{--pr\_drop\_atoms}); the headway \texttt{hw} = distance / ego speed still encodes the ego's speed.
-\emph{alarm $\geq 2$\,s ahead}: only alarms 2--2.5\,s before the onset count (\texttt{--pr\_min\_lead 20}); boxes
-only: recall 0.00 / 0.00, AP 0.01 / 0.12 -- nothing is predictable 2\,s or more before an AV-Stop.
-$^\dagger$veh:Brake: R alone has no rule within 0.25 FA/min; R + timing corrector 0.12 (+ 3D and $-$ own motion,
-test FA/min 0.24 / 0.30), GBM at its val threshold 0.00. $^\ddagger$PrimFormer (the Transformer on the same atoms):
-earlier run with the non-causal 3D filters (0.3\,s future peek; with causal filters the AP of rules / GBM moved by
-$\leq 0.04$, the recall at 0.25 FA/min by up to 0.18); AV-Stop test FA/min 0.42 (over budget).}
+\caption{\textbf{ROAD++: no model learns to predict the events.} Mean over the heads AV-Stop, Car:Stop and
+veh:Brake (val thresholds); cell shade $\propto$ value on a fixed 0--1 scale. 3D = Waymo v2 vehicle pose and lidar boxes (causal filters). The only signal is AV-Stop's
+\emph{own} motion -- a stop already under way -- and the headway that still encodes the ego's speed after the own
+motion is removed ($-$ own motion: no \texttt{ego:v}, \texttt{ego:dec}, \texttt{self:v\_obj}, \texttt{self:dec},
+\texttt{self:Brake}); Car:Stop and veh:Brake stay near zero in every setting. $^*$AV-Stop only: alarms 2--2.5\,s
+before the stop (\texttt{--pr\_min\_lead 20}); boxes only: recall 0.00 / 0.00, AP 0.01 / 0.12.
+$^\dagger$Transformer with the earlier non-causal 3D filters.}
 \label{tab:roadpp-3d}
 \end{table}
