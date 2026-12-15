@@ -311,7 +311,7 @@ def main():
                    "boxes_by_group": {g_: n_ for g_, (n_, h_) in sorted(by_g.items())},
                    "proj_iou_p10_p50": [round(float(np.percentile(p_iou, 10)), 2), round(float(np.median(p_iou)), 2)] if p_iou else None,
                    "ego_speed_med": float(np.median(e[:, 0])) if len(e) else None,
-                   "ego_acc_p5_p95": [float(np.percentile(e[:, 1], 5)), float(np.percentile(e[:, 1], 95))] if len(e) else None}
+                   "ego_acc_p5_p95": [float(np.nanpercentile(e[:, 1], 5)), float(np.nanpercentile(e[:, 1], 95))] if len(e) else None}
         if i % 25 == 0 or i == len(vids) - 1:
             print(f"[wod3d] {i + 1}/{len(vids)} {v}: {summ[v]}; {time.time() - t0:.0f} s", flush=True)
     (out / "summary.json").write_text(json.dumps(summ, indent=1))
