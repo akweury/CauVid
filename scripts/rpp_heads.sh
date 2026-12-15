@@ -23,7 +23,7 @@ set -u
 cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"f3 d3 db"}; PAR=${PAR:-8}
 SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}
-rm -rf logs/.rph_gpu*
+[ "$MODEL" = former ] && rm -rf logs/.rph_gpu*    # (stale locks; only one former queue per machine)
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
 mkdir -p logs
 
