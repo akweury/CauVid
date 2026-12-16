@@ -57,21 +57,22 @@ def read_run(d):
     return out
 
 
-def collect(sync):
-    """{(head, setting, model): run} - model hgb (rules + GBM) or former (rules + Transformer)."""
+def collect(sync, split=""):
+    """{(head, setting, model): run} - model hgb (rules + GBM) or former (rules + Transformer); split: the runs of one
+    SPLIT_TAG (rph_<setting>-<split>_...; "" = the default split 556 / 119 / 119)."""
     found = {}
     for d in sorted(Path(sync).glob("2026*_prim_rules*")):
         f = d / "prim_rules.json"
         if not f.exists():
             continue
         tag = (json.loads(f.read_text()).get("tag") or "")
-        m = re.match(r"rph_([a-z0-9]+)(_former)?_(.+)$", tag)
-        if not m:
+        m = re.match(r"rph_([a-z0-9]+)(?:-([a-z0-9]+))?(_former)?_(.+)$", tag)
+        if not m or (m.group(2) or "") != split:
             continue
-        s, fo, h = m.groups()
+        s, _sp, fo, h = m.groups()
         h = h.replace("_", ":", 1) if "_" in h else h
         found[(h, s, "former" if fo else "hgb")] = d          # (sorted by time: the latest wins)
-    for (h, s), name in LEGACY.items():
+    for (h, s), name in (LEGACY.items() if not split else ()):
         if (h, s, "hgb") not in found and (Path(sync) / name).exists():
             found[(h, s, "hgb")] = Path(sync) / name
     return {k: read_run(v) for k, v in found.items()}
@@ -268,8 +269,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sync", default="src/exp_roadpp/output/roadpp/full/sync")
     ap.add_argument("--tex", default="docs/paper/tab_roadpp_det.tex")
+    ap.add_argument("--split", default="", help="the runs of one SPLIT_TAG (e.g. s111f0); default: the main split")
     a = ap.parse_args()
-    runs = collect(a.sync)
+    runs = collect(a.sync, a.split)
     have = sorted({(s, m) for (_h, s, m) in runs})
     print("[det_table] runs:", ", ".join(f"{s}/{m}: {sum(1 for k in runs if k[1] == s and k[2] == m)}"
                                          for s, m in have))

@@ -20,11 +20,13 @@
 # SPLIT=<split.json as the container sees it>: --pr_split_file (a machine whose atoms link of exp full dangles would
 #   otherwise fall back to <output>/prim_split.json or an own split from the gt split_ids - not the split of the runs
 #   so far: val = 119 videos), e.g. SPLIT=/storage-01/ml-jsha/CauVid_output/roadpp/full/meta/split_atoms.json
+# SPLIT_TAG=<name> (2026-12-16, with SPLIT): part of the run tag (rph_<setting>-<name>[_former]_<head>) and log name,
+#   e.g. SPLIT=.../meta/split_111_f0.json SPLIT_TAG=s111f0 (scripts/make_split.py); roadpp_det_table.py --split s111f0
 # HEADS="..." skips the count. Runs that exist already (SKIP, setting:head) are not repeated.
 set -u
 cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"f3 d3 db"}; PAR=${PAR:-8}
-SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}
+SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
 if [ "$MODEL" = former ]; then for g in $GPUS; do rm -rf logs/.rph_gpu$g; done; fi   # (stale locks of OUR GPUs:
 # two former queues on disjoint GPUS can run side by side)
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
@@ -65,14 +67,15 @@ job() {   # job <setting> <head>
       [ "$G" = none ] && sleep 30
     done
   fi
-  local L=logs/rph_${s}${M}_$T.log
+  local ST=${SPLIT_TAG:+-$SPLIT_TAG}
+  local L=logs/rph_${s}${ST}${M}_$T.log
   echo "[heads] start $s$M $H (gpu $G, $(date '+%F %T'))"
-  ./run_roadpp_docker.sh --gpu "$G" --prim_rules -- $B --pr_tag "rph_${s}${M}_$T" $X > "$L" 2>&1 \
+  ./run_roadpp_docker.sh --gpu "$G" --prim_rules -- $B --pr_tag "rph_${s}${ST}${M}_$T" $X > "$L" 2>&1 \
     && echo "[heads] done  $s$M $H ($(date '+%F %T'))" || echo "[heads] FAILED $s$M $H ($L)"
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W MODEL GPUS SPLIT
+export -f job; export W MODEL GPUS SPLIT SPLIT_TAG
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head
