@@ -53,6 +53,7 @@ job() {   # job <setting> <head>
     d3h) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True" ;;     # (2026-12-16) + agent orientation / yaw rate
     3h)  X="--pr_wod3d $W --pr_heading True" ;;
     d3hs) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_two_sided True" ;;   # + both ladder sides
+    d3hk) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_keep_event True --pr_min_val_onsets 4 --pr_min_lb 0.6" ;;   # stricter val keep test
     *)  echo "[heads] unknown setting $s"; return 1 ;;
   esac
   [ -n "$SPLIT" ] && X="$X --pr_split_file $SPLIT"
