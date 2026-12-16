@@ -70,6 +70,15 @@ import time
 import warnings
 import zlib
 from collections import Counter, defaultdict
+import builtins
+
+_T0 = time.time()
+
+
+def print(*a, **k):     # (2026-12-17, the user: faster conclusions) every "[Prim]" line with the minutes since start
+    if a and isinstance(a[0], str) and a[0].startswith("[Prim]"):
+        a = (f"[Prim +{(time.time() - _T0) / 60:.1f}m]" + a[0][6:],) + a[1:]
+    builtins.print(*a, **k)
 from pathlib import Path
 
 import numpy as np
@@ -3587,6 +3596,10 @@ def main():
                              "highest val F-beta of event recall / precision (--pr_hp_beta; ties: the higher hp); empty: "
                              "the fixed --pr_hp_prec")
     parser.add_argument("--pr_hp_beta", type=float, default=0.5, help="F-beta of --pr_hp_select (0.5: precision first)")
+    parser.add_argument("--pr_r_pool", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-17) precise R (--pr_r_mode precise): the event precision, videos, new onsets "
+                             "and the hp choice over train + val pooled instead of val alone (the candidates are still "
+                             "the val-kept rules); against the val winner's curse of the greedy selection")
     parser.add_argument("--pr_hp_max", type=int, default=12, help="rules of the precision-first R at most")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
@@ -6009,9 +6022,13 @@ def main():
             L_ = args.pr_event_lead
             cand_ = [r for r in sets["p1"] if all(l[0] == "x" for l in [r["core"]] + list(r["ev"]))]   # (their
             # stored val precision is per frame: the event precision is measured below)
+            # (2026-12-17, --pr_r_pool) the selection's evidence: val, or train + val pooled (the val winner's curse:
+            # R's val precision .97 -> test .63; one rule's few val onsets decide too much). The candidates stay the
+            # val-kept rules; every "val" count below is then over train + val.
+            sel_paths = paths["val"] + (paths["train"] if args.pr_r_pool == "True" else [])
             vfr = []
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
-                for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
+                for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, sel_paths):
                     Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                     a_ = np.asarray(a_, bool)
                     F_ = np.stack([fires(r, "val", Xf, Bf) for r in cand_], 1) if cand_ else np.zeros((len(Xf), 0), bool)
@@ -6091,7 +6108,7 @@ def main():
                     mr_ = conj(lits_)
                     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
                         accm = [0, 0, 0, 0, 0]
-                        for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
+                        for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, sel_paths):
                             Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                             accm = [x + y for x, y in zip(accm, event_counts(fires(mr_, "val", Xf, Bf) & ~np.asarray(a_, bool),
                                                                               o_, a_, args.pr_episode_gap, L_))]
@@ -6102,12 +6119,13 @@ def main():
                         merged_n += len(mem_) - 1
                 out_R += [r for k_, r in enumerate(R_hp) if k_ not in done_]
                 ev_ = lambda a: (a[2] / max(a[3], 1), a[0] / max(a[0] + a[1], 1), a[1] / max(a[4] / FPS / 60, 1e-9))
-                hp_rep = {"prec": hp, "videos": args.pr_hp_videos, "max": args.pr_hp_max, "candidates": len(cand_),
+                hp_rep = {"prec": hp, "pool": args.pr_r_pool == "True", "videos": args.pr_hp_videos, "max": args.pr_hp_max, "candidates": len(cand_),
                           "eligible": len(elig), "ceiling": ev_(ceil_acc), "selected": len(sel_), "merged": merged_n,
                           "R": len(out_R), "R_val": ev_(cur_acc),
                           "rules": [{"rule": rule_text(cand_[ci]), "val_precision": float(eprec_c[ci]),
                                      "val_onsets": len(det_c[ci]), "videos": int(vids_c[ci])} for ci in sel_]}
-                print(f"[Prim] precision-first R (>= {hp}, >= {args.pr_hp_videos} videos): {len(elig)} of {len(cand_)} "
+                print(f"[Prim] precision-first R{' (train + val pooled)' if args.pr_r_pool == 'True' else ''} "
+                      f"(>= {hp}, >= {args.pr_hp_videos} videos): {len(elig)} of {len(cand_)} "
                       f"rules eligible, their union recall {hp_rep['ceiling'][0]:.3f} / precision {hp_rep['ceiling'][1]:.3f}; "
                       f"{len(sel_)} chosen ({merged_n} merged away) -> R {len(out_R)}: val recall {hp_rep['R_val'][0]:.3f}, "
                       f"precision {hp_rep['R_val'][1]:.3f}; {time.time() - t_hp:.0f} s", flush=True)
@@ -8118,7 +8136,7 @@ def main():
         + ("_hd" if HEADING and W3D else "") \
         + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") \
         + ("_wf" if args.pr_window_fix == "True" else "") \
-        + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") \
+        + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") + ("_rp" if args.pr_r_pool == "True" else "") \
         + ("_rf" if REFINE else "") \
         + ("_nl" if args.pr_no_labels == "True" else "")
     out = config.sync_dir(args, "prim_rules" + tag_)

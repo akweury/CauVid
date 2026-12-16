@@ -20,6 +20,8 @@
 #      d3hpsw d3hps + --pr_window_fix (supplements of R where only a literal's window mismatches; 2026-12-16)
 #      d3hpst d3hps + --pr_temporal --pr_past_pose (was[a-b): past motion / heading / side states: orders; 2026-12-16)
 #      d3hpso d3hps + --pr_order (ever:X / seq:A->B over the last 8 s: heading / side / turn order, no fixed windows; 2026-12-16)
+#      d3hpsp d3hps + --pr_r_pool (R selected on train + val pooled evidence, not val alone; 2026-12-17)
+#      d3hpsop d3hpso + --pr_r_pool
 #    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
 #    construction - replaced by f3 on 2026-12-15; prim_rules now refuses it.)
 #   screen -dmS rpp_heads bash -c "PAR=8 bash scripts/rpp_heads.sh 2>&1 | tee logs/rpp_heads.log; exec bash"
@@ -70,7 +72,7 @@ echo "[heads] heads: $HEADS"
 
 job() {   # job <setting> <head>
   local s=$1 H=$2 T=${2/:/_}
-  local B="--exp full --machine dgx-jing --pr_workers 8 --pr_head $H --pr_timing True --pr_scorecard False \
+  local B="--exp full --machine dgx-jing --pr_workers ${WORKERS:-24} --pr_head $H --pr_timing True --pr_scorecard False \
 --pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_min_box_h 0.03"
   local X
   case $s in
@@ -92,12 +94,17 @@ job() {   # job <setting> <head>
     d3hpsw) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_window_fix True" ;;   # + R window fix
     d3hpst) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_temporal True --pr_past_pose True" ;;   # + past states (order)
     d3hpso) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_order True" ;;   # + order states (ever / seq)
+    d3hpsp) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_r_pool True" ;;   # + pooled R selection
+    d3hpsop) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_order True --pr_r_pool True" ;;   # + order + pooled R
     f3hp)  X="--pr_wod3d $W --pr_event_lead 40 --pr_min_lead 20 --pr_heading True --pr_no_labels True" ;;
     3hp)   X="--pr_wod3d $W --pr_heading True --pr_no_labels True" ;;
     dbp)   X="--pr_label_delay 20 --pr_no_labels True" ;;   # 2D boxes only (no lidar, no heading)
     *)  echo "[heads] unknown setting $s"; return 1 ;;
   esac
   [ -n "$SPLIT" ] && X="$X --pr_split_file $SPLIT"
+  # (2026-12-17) QUICK=1: no GBM, no R-selection diagnosis (the GBM does not change with R-side changes; its numbers
+  # stay in the full runs); tag <setting>q so the tables keep the full runs
+  [ -n "$QUICK" ] && { X="$X --pr_baseline False --pr_sel_diag False"; s=${s}q; }
   local V=""
   [ -n "$VIZ" ] && { X="$X --pr_viz_spec auto --pr_viz_num $VIZ"; V=_viz; }
   local G=none M=""
@@ -116,7 +123,7 @@ job() {   # job <setting> <head>
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W MODEL GPUS SPLIT SPLIT_TAG VIZ
+export -f job; export W MODEL GPUS SPLIT SPLIT_TAG VIZ QUICK WORKERS
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head
