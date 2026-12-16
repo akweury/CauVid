@@ -105,6 +105,14 @@ EGO_LOOM_CUTS = (0.05, 0.1, 0.2, 0.4)
 # boxes): they replace the box estimates of depth / lateral offset / own lane / closing / TTC / object speed / the
 # ego's speed where a lidar box is matched, and add the deceleration states of an agent and of the ego
 W3D = os.environ.get("PR_WOD3D", "")
+# (2026-12-16) --pr_heading (with --pr_wod3d): the agent's orientation from its lidar box - yaw rate in the world frame
+# (turning left / right; the box heading relative to the ego, differenced over YAW_K frames, + the ego's own turn) and
+# its heading relative to the ego (same direction / oncoming / pointing left / right); generic states of every agent
+HEADING = os.environ.get("PR_HEADING", "False") == "True"
+YAW_CUTS = (0.05, 0.1, 0.2, 0.4)    # rad/s (~3, 6, 11, 23 deg/s): turning left (yaw_l>) / right (yaw_r>) faster than
+YAW_K = 5                           # frames: the yaw rate over the last 0.5 s (backward: causal)
+YAW_JUMP = 1.0                      # rad within YAW_K frames: a flipped box heading (front / back), not a turn -> n/a
+HD_SAME, HD_OPP = 30.0, 150.0       # deg: |heading relative to the ego| below: same direction, above: oncoming
 # (2026-12-15, the user: far small objects are not considered) --pr_min_box_h: a road user's frame with a box lower
 # than this share of the image height is dropped (box and labels; the agent is not visible there); traffic lights
 # are kept. 0.03 ~ a car beyond ~80 m in the Waymo FRONT camera, outside the lidar labels (~75 m)
@@ -120,7 +128,8 @@ TEMPORAL = os.environ.get("PR_TEMPORAL", "False") == "True"
 DV_WINS = (5, 20)                   # frames: the speed change over the last 0.5 s / 2 s
 DV_CUTS = (1, 3)                    # m/s
 PAST_WINS = ((5, 20), (20, 40))     # frames ago: [0.5-2) s, [2-4) s
-PAST_FAMS = ("closing>", "grows>", "shrinks>", "v_obj<", "ttc<", "lat_in>", "lat_out>", "dec>", "slow", "fast")
+PAST_FAMS = ("closing>", "grows>", "shrinks>", "v_obj<", "ttc<", "lat_in>", "lat_out>", "dec>", "slow", "fast",
+             "yaw_")
 DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
 EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -172,6 +181,12 @@ GEO_Q = {"TTC_CUTS": "ttc", "CLOSE_CUTS": "closing", "VOBJ_CUTS": "v_obj", "HW_C
          "LATM_CUTS": "latm", "LATV_CUTS": "latv"}
 
 
+def heading_names():
+    """--pr_heading: the orientation states (geo_states / heading_states order)."""
+    return ([f"yaw_l>{c:g}" for c in YAW_CUTS] + [f"yaw_r>{c:g}" for c in YAW_CUTS]
+            + ["hd_same", "hd_opp", "hd_left", "hd_right"])
+
+
 def build_geo():
     return ([f"h>{c}" for c in H_CUTS] + [f"h<{c}" for c in H_CUTS] + [f"off<{c}" for c in OFF_CUTS]
             + [f"off>{c}" for c in OFF_CUTS] + [f"bottom>{c}" for c in Y_CUTS] + [f"bottom<{c}" for c in Y_CUTS]
@@ -186,7 +201,8 @@ def build_geo():
             + [f"lat_out>{c:g}" for c in LATV_CUTS] + [f"lat_in>{c:g}" for c in LATV_CUTS]
             + ["out_lane", "left_of_me", "right_of_me"]
             + [f"z<{c:g}" for c in Z_CUTS] + [f"z>={c:g}" for c in Z_CUTS]
-            + ([f"dec>{c:g}" for c in DEC_CUTS] if W3D else []))
+            + ([f"dec>{c:g}" for c in DEC_CUTS] if W3D else [])
+            + (heading_names() if W3D and HEADING else []))
 
 
 def set_geo_cuts(cuts):
@@ -397,8 +413,39 @@ def geo_states(q):
                 + [lv > c for c in LATV_CUTS] + [lv < -c for c in LATV_CUTS]
                 + [ln < 0.5, X > SIDE_M, X < -SIDE_M]
                 + [Zd < c for c in Z_CUTS] + [np.isfinite(Zd) & (Zd >= c) for c in Z_CUTS]
-                + ([q.get("acc3", nan) < -c for c in DEC_CUTS] if W3D else []))
+                + ([q.get("acc3", nan) < -c for c in DEC_CUTS] if W3D else [])
+                + (heading_states(q, len(h)) if W3D and HEADING else []))
     return np.stack(cols, axis=1)
+
+
+def heading_states(q, T):
+    """--pr_heading: (the heading_names order) bool columns from q["yaw"] (rad/s, world frame, left +) and q["rel_hd"]
+    (rad, the agent's heading relative to the ego's, left +); nan: false."""
+    nan = np.full(T, np.nan)
+    yw, rh = q.get("yaw", nan), q.get("rel_hd", nan)
+    with np.errstate(invalid="ignore"):
+        a = np.degrees(np.abs(rh))
+        side = (a >= HD_SAME) & (a <= HD_OPP)
+        return ([yw > c for c in YAW_CUTS] + [yw < -c for c in YAW_CUTS]
+                + [a < HD_SAME, a > HD_OPP, side & (rh > 0), side & (rh < 0)])
+
+
+def agent_yaw(hd, ego_yaw, k=None, fps=None):
+    """(rel_hd, yaw) of one agent: hd (T,) its box heading relative to the ego (rad, nan: no lidar box), ego_yaw (T,)
+    the ego's yaw rate (rad/s). rel_hd wrapped to (-pi, pi]; yaw = (change of the relative heading over the last k
+    frames + the ego's own turn over them) / (k / fps): the agent's turn in the world frame (left +); n/a where a
+    frame is missing or the heading jumps by more than YAW_JUMP (a front / back flip of the box)."""
+    k, fps = k or YAW_K, fps or FPS
+    hd = np.asarray(hd, float)
+    T = len(hd)
+    rel = np.angle(np.exp(1j * hd))
+    yaw = np.full(T, np.nan)
+    if T > k:
+        d = np.angle(np.exp(1j * (hd[k:] - hd[:-k])))
+        d = np.where(np.abs(d) > YAW_JUMP, np.nan, d)
+        eh = np.concatenate([[0.0], np.cumsum(np.nan_to_num(np.asarray(ego_yaw, float)))]) / fps
+        yaw[k:] = (d + (eh[k + 1:] - eh[1:-k])) / (k / fps)
+    return rel, yaw
 
 
 def select_index(qs, present, which):
@@ -675,6 +722,8 @@ def add_wod3d(vid, T, agents, sp):
             dq[k_] = np.where(m & np.isfinite(v_), v_, dq.get(k_, np.full(T, np.nan)))
         dq["acc3"] = acc
         dq["v_obj_m"] = own                  # measured: kept over the sp - closing estimate below
+        if HEADING and o.shape[1] > 7:       # (2026-12-16) --pr_heading: orientation and yaw rate
+            dq["rel_hd"], dq["yaw"] = agent_yaw(o[:, 7], ego[:, 2])
     return sp
 
 
@@ -3221,6 +3270,10 @@ def main():
                              "video): measured depth / lateral offset / own lane / closing / TTC / object speed / ego "
                              "speed over the box estimates, + agent and ego deceleration states (dec>, ego:v<, "
                              "ego:dec>). Tier A (sensors, not the video)")
+    parser.add_argument("--pr_heading", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16, with --pr_wod3d) the agents' orientation from their lidar boxes as states of "
+                             "every agent: yaw rate in the world frame (yaw_l>c / yaw_r>c rad/s: turning left / right) "
+                             "and heading relative to the ego (hd_same / hd_opp / hd_left / hd_right)")
     parser.add_argument("--pr_min_box_h", type=float, default=0.0,
                         help="(2026-12-15) drop a road user's frames whose box is lower than this share of the image "
                              "height (far small objects; traffic lights kept); 0.03 ~ beyond ~80 m (the lidar labels)")
@@ -3233,7 +3286,11 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING
+    HEADING = args.pr_heading == "True"
+    os.environ["PR_HEADING"] = args.pr_heading               # the workers (GEO at import)
+    if HEADING and not args.pr_wod3d:
+        print("[Prim] --pr_heading True needs --pr_wod3d (the lidar boxes): no orientation states", flush=True)
     TEMPORAL = args.pr_temporal == "True"
     os.environ["PR_TEMPORAL"] = args.pr_temporal             # the workers
     SCENE_OTHERS = args.pr_scene_others == "True"
@@ -7063,7 +7120,8 @@ def main():
         + ("_cl" if extra else "") \
         + (("_ag" + ("_abk" if abk_on else "")) if ah is not None else "") \
         + (f"_ml{MIN_LEAD}" if MIN_LEAD else "") \
-        + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "")
+        + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
+        + ("_hd" if HEADING and W3D else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     if inv_rep and inv_rep.get("cascade_spec"):

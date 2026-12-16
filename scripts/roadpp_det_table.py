@@ -65,7 +65,7 @@ def collect(sync):
         if not f.exists():
             continue
         tag = (json.loads(f.read_text()).get("tag") or "")
-        m = re.match(r"rph_(f3|3|d3|b|db)(_former)?_(.+)$", tag)
+        m = re.match(r"rph_([a-z0-9]+)(_former)?_(.+)$", tag)
         if not m:
             continue
         s, fo, h = m.groups()
