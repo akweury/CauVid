@@ -70,6 +70,26 @@ Columns:
 
 ## Log
 
+- 2026-12-16 (tool, the user: visualise the failures of Car:MovAway / Car:MovTow): prim_rules --pr_viz_spec
+  (rpp_heads.sh VIZ=<n>) replays a finished run's R (cascade_spec.json: vocabulary, cuts, rules; the atoms checked
+  against the run's) on the test videos without a search; cases per test unit by `event_detail` (= event_counts per
+  event, toy-tested equal): FN missed onsets, FP false episodes, TP detections. mp4 per case (rule_viz.py): video +
+  target box (left), the target's active self: states in GEO order, tightest cut per ladder, held-for time, coloured
+  by the rules of R (right), timeline label / window / masked / R alarm (bottom); index.md with R and the key-frame
+  states per clip. Runs d3hps s211f0 for both heads.
+- 2026-12-16 RESULT track age (d3hpsa vs d3hps, s211f0): NO GAIN, keep --pr_track_age off. MovAway rules @0.25
+  .34 -> .32 (FA .10 -> .09), AP .216 -> .218; GBM .66 -> .62, AP .52 -> .52 (its top split is now self:age<4 instead
+  of the proxy self:h>0.01@[0-20): the information was already there). MovTow rules .35 -> .30 (FA .06 -> .03), AP
+  .154 -> .151; GBM .22 -> .26. Test misses of MovAway with medium-precision rules unchanged (39 -> 40): the age atom
+  did not make them precise. Windowed age atoms are spurious (self:age>=4@[0-5) = age in [4, 4.5) s;
+  ped.any:age>=2@[5-10) in MovTow's R): if age comes back, no windows over it.
+  FINDING (both heads, both settings): R's val precision does not hold on test - the val selection overfits.
+  MovAway d3hps R val recall .56 / precision .97 -> test .34 / .63; d3hpsa val .60 / .96 -> test .32 / .63; MovTow
+  d3hps val .48 / .79 -> test .35 / .49; d3hpsa val .37 / 1.00 -> test .30 / .62. R is picked from 329-355 eligible
+  of ~2900 kept rules by val event precision >= hp on 3-8 val onsets each (winner's curse); rules left out for val
+  precision .6-.7 have test precision .6-.8 at FA .01-.08 / min - as precise on test as R (e.g. self:hd_same &
+  self:age>=8 & self:opening>0.43@[10-20): val .69 on 24, test .82 on 31, 15 new test onsets, FA .02). The hp
+  filter on val point estimates does not separate good from bad rules; the rules' recall is halved by it.
 - 2026-12-16 (track-age primitive, --pr_track_age; setting d3hpsa = d3hps + track age): generic states of every
   agent, `age<c` / `age>=c` (c = 1, 2, 4, 8 s): frames since its current visible run began (gaps <= 1 s joined, as
   run_ages; a box below --pr_min_box_h counts as not visible). It is what a tracker's track age gives, so it fits

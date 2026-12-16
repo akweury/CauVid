@@ -33,10 +33,15 @@
 #   hash-ordered video groups G0-G3; fold k: test G_k, val G_k+1, train the other two; every video is a test video in
 #   exactly one fold). SPLIT=main: the old 556 / 119 / 119 split.
 # HEADS="..." skips the count. Runs that exist already (SKIP, setting:head) are not repeated.
+# VIZ=<n> (2026-12-16): no search - failure clips of the finished runs (setting x head x split; the latest sync run
+#   with the same tag): n missed onsets + n false alarms + 4 detections of the test videos as mp4 (prim_rules
+#   --pr_viz_spec auto, src/exp_roadpp/rule_viz.py) -> <output>/sync/<time>_rule_viz_<tag>/, logs/rph_..._viz.log, e.g.
+#   screen -dmS rph_viz bash -c "VIZ=12 PAR=2 SETS='d3hps' HEADS='Car:MovAway Car:MovTow' bash scripts/rpp_heads.sh \
+#     2>&1 | tee logs/rph_viz.log; exec bash"
 set -u
 cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"d3hp f3hp 3hp dbp"}; PAR=${PAR:-8}
-SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
+VIZ=${VIZ:-}; SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
 # (2026-12-16, the user) the default split: 2:1:1, fold FOLD (0-3; scripts/make_split.py --ratio 2:1:1);
 # SPLIT=main: the old 556 / 119 / 119 split (no --pr_split_file, no tag)
 META=/storage-01/ml-jsha/CauVid_output/roadpp/full/meta; FOLD=${FOLD:-0}
@@ -87,6 +92,8 @@ job() {   # job <setting> <head>
     *)  echo "[heads] unknown setting $s"; return 1 ;;
   esac
   [ -n "$SPLIT" ] && X="$X --pr_split_file $SPLIT"
+  local V=""
+  [ -n "$VIZ" ] && { X="$X --pr_viz_spec auto --pr_viz_num $VIZ"; V=_viz; }
   local G=none M=""
   if [ "$MODEL" = former ]; then    # the first free GPU (mkdir: an atomic lock), one job per card
     M=_former; X="$X --pr_baseline_model former"
@@ -96,14 +103,14 @@ job() {   # job <setting> <head>
     done
   fi
   local ST=${SPLIT_TAG:+-$SPLIT_TAG}
-  local L=logs/rph_${s}${ST}${M}_$T.log
+  local L=logs/rph_${s}${ST}${M}_$T$V.log
   echo "[heads] start $s$M $H (gpu $G, $(date '+%F %T'))"
   ./run_roadpp_docker.sh --gpu "$G" --prim_rules -- $B --pr_tag "rph_${s}${ST}${M}_$T" $X > "$L" 2>&1 \
     && echo "[heads] done  $s$M $H ($(date '+%F %T'))" || echo "[heads] FAILED $s$M $H ($L)"
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W MODEL GPUS SPLIT SPLIT_TAG
+export -f job; export W MODEL GPUS SPLIT SPLIT_TAG VIZ
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head

@@ -1823,6 +1823,110 @@ def process_full(path):
     return out
 
 
+def _ladder_key(name):
+    """"opening>0.43" -> ("opening", ">", 0.43); None for the other states."""
+    m = re.match(r"^(.*?)(>=|<|>)(-?[0-9.]+(?:e[+-]?[0-9]+)?)$", name)
+    return (m.group(1), m.group(2), float(m.group(3))) if m else None
+
+
+def compact_states(names_on, ages):
+    """The active states of one frame (GEO order) -> [(name, age in frames)]: of a ladder only its tightest active cut
+    (">" / ">=": the largest, "<": the smallest); the others as they are."""
+    best = {}
+    for n, a in zip(names_on, ages):
+        k = _ladder_key(n)
+        if k is None:
+            continue
+        fam = (k[0], k[1])
+        if fam not in best or (k[2] > best[fam][0] if k[1] != "<" else k[2] < best[fam][0]):
+            best[fam] = (k[2], n)
+    keep = {v[1] for v in best.values()}
+    return [(n, int(a)) for n, a in zip(names_on, ages) if _ladder_key(n) is None or n in keep]
+
+
+def viz_cases(path):
+    """(2026-12-16, --pr_viz_spec) The test units of one video under the rule set R of a finished run (cascade_spec):
+    per target agent R's alarms, its onsets and false episodes (`event_detail`); per missed onset (FN), detected onset
+    (TP) and false episode (FP) the clip data: frames, the target's box, the other road users' boxes, the head's label
+    (as annotated, not delayed), the masked frames, R's alarms and fired rules, the closest rule's missing literals and
+    the target's active GEO states (`compact_states`) with how long each has held."""
+    cfg = _G.get("viz")
+    if cfg is None:
+        cfg = _G["viz"] = json.loads(Path(os.environ["PR_VIZ_CFG"]).read_text())
+        cfg["ix"] = {n: i for i, n in enumerate(_G["names"])}
+        cfg["neg_src"] = np.array([cfg["ix"][n[1:]] for n in _G["names"] if n.startswith("!")], dtype=np.int64)
+    ix, rules = cfg["ix"], cfg["rules"]
+    gap, lead, pre, post, fp_pad, max_len = (cfg[k] for k in ("gap", "lead", "pre", "post", "fp_pad", "max_len"))
+    vid, T, agents, ego, units = _video_rows(path)
+    X, Qa = base_atoms(T, agents, ego, vid), _abk_of(vid, T)
+    ah = _G["ahead"]
+    out = []
+    for u in units:
+        lo, hi = u["lo"], u["hi"]
+        r = agents[u["uid"]]
+        Xu = unit_atoms(vid, T, agents, X, u, Qa, ego)[lo:hi]
+        Xu = np.concatenate([Xu, ~Xu[:, cfg["neg_src"]]], axis=1)
+        F = np.stack([spec_fire(rl, Xu, ix) for rl in rules], axis=1) if rules else np.zeros((hi - lo, 0), bool)
+        f = F.any(axis=1)
+        ons = [o - lo for o in u["onsets"]]
+        act = u["active"][lo:hi]
+        det, false_, _true = event_detail(f, ons, act, gap, lead)
+        picks = [("TP" if d else "FN", o) for o, d in zip(ons, det)] + [("FP", ab) for ab in false_]
+        if not picks:
+            continue
+        voc = _G["vocab"].get(r["group"], [])
+        S = agent_state(r, agent_quantities(r["box"]), voc, families(voc), T)[:, :len(GEO)]
+        A = run_ages(S)
+        present = ~np.isnan(r["box"][:, 3])
+        lab = r["lab"].get(ah[1], np.zeros(T, bool)) & present
+
+        def lit_ok(l, t):
+            kind, ns = l
+            return bool(Xu[t, [ix[n] for n in ns]].any())
+
+        def closest(t):         # the rule with the most satisfied literals at frame t (unit-relative): (k, have, need,
+            best = None         # missing literals)
+            for k, rl in enumerate(rules):
+                c_ok = lit_ok(rl["core"], t)
+                ev = [(l, lit_ok(l, t)) for l in rl["ev"]]
+                th = int(rl["theta"]) if rl["ev"] else 0
+                have = int(c_ok) + min(sum(o_ for _l, o_ in ev), th)
+                miss = ([" | ".join(rl["core"][1])] if not c_ok else []) + \
+                    ([" | ".join(l[1]) for l, o_ in ev if not o_] if sum(o_ for _l, o_ in ev) < th else [])
+                sc = have / (1 + th)
+                if best is None or sc > best[0]:
+                    best = (sc, k, have, 1 + th, miss)
+            return best[1:] if best else None
+        others = [(q, rr) for q, rr in agents.items() if q != u["uid"] and rr["group"] != "tl"]
+        for kind, x in picks:
+            if kind == "FP":
+                a, b = x
+                c0, c1 = a - fp_pad, min(b + fp_pad, a - fp_pad + max_len)
+                o_true = None
+            else:
+                o_true = x - LABEL_DELAY        # the annotated onset (x: the delayed one)
+                c0, c1 = o_true - pre, o_true + post
+            c0, c1 = max(c0, 0), min(c1, hi - lo - 1)
+            fr = []
+            for t in range(c0, c1 + 1):
+                ta = t + lo
+                on_ = np.nonzero(S[ta])[0]
+                st = compact_states([GEO[i] for i in on_], A[ta, on_])
+                cl = closest(t)
+                fr.append({"t": ta, "box": None if not present[ta] else [float(v) for v in r["box"][ta]],
+                           "others": [[g_["group"][0]] + [round(float(v), 4) for v in g_["box"][ta]]
+                                      for _q, g_ in others if not np.isnan(g_["box"][ta, 3])],
+                           "label": bool(lab[ta]), "masked": bool(act[t]), "alarm": bool(f[t]),
+                           "fired": [int(k) for k in np.nonzero(F[t])[0]],
+                           "closest": cl, "states": st})
+            out.append({"kind": kind, "vid": vid, "uid": u["uid"], "lo": lo, "label_name": ah[1],
+                        "onset": None if o_true is None else int(o_true + lo),
+                        "episode": None if kind != "FP" else [int(x[0] + lo), int(x[1] + lo)],
+                        "detected_by": sorted({int(k) for t in range(max(0, x - lead), x) for k in np.nonzero(F[t])[0]})
+                        if kind == "TP" else [], "frames": fr})
+    return out
+
+
 def split_key(key):
     """A unit key of `process_full` -> (video or tube uid, first frame)."""
     if "|" in key:
@@ -2427,6 +2531,30 @@ def event_counts(f, onsets, active, gap, lead):
     else:
         det = sum(bool(f[max(0, o - lead):max(0, o - MIN_LEAD)].any()) for o in onsets)
     return tp, fp, det, len(onsets), int((~active).sum())
+
+
+def event_detail(f, onsets, active, gap, lead):
+    """(2026-12-16, --pr_viz_spec) `event_counts` per event: (detected per onset [bool], false episodes [(a, b)],
+    true episodes [(a, b)]); the same rules (masking, MIN_LEAD, MAX_EARLY)."""
+    f = f & ~active
+    if MIN_LEAD:
+        f = f.copy()
+        for o in onsets:
+            f[max(0, o - MIN_LEAD):o] = False
+    on = np.asarray(onsets, dtype=np.int64)
+    eps = episodes(f, gap)
+    false_, true_ = [], []
+    for a, b in eps:
+        m = (on >= a) & (on <= b + lead)
+        if MAX_EARLY:
+            m &= on - a <= MAX_EARLY
+        (true_ if m.any() else false_).append((a, b))
+    if MAX_EARLY:
+        det = [any(a < o and b >= o - lead and o - a <= MAX_EARLY and f[max(a, o - lead):min(b, o - 1) + 1].any()
+                   for a, b in eps) for o in onsets]
+    else:
+        det = [bool(f[max(0, o - lead):max(0, o - MIN_LEAD)].any()) for o in onsets]
+    return det, false_, true_
 
 
 def pair_events(fa, fb, onsets, active, gap, lead):
@@ -3095,6 +3223,70 @@ def load_split(output_dir, dataset, val_share=0.15):
     return out
 
 
+def find_viz_spec(args):
+    """--pr_viz_spec: a cascade_spec.json, or 'auto': the latest <output_dir>/sync/*_prim_rules* run whose
+    prim_rules.json has the tag --pr_tag."""
+    if args.pr_viz_spec != "auto":
+        return Path(args.pr_viz_spec)
+    best = None
+    for d in sorted((Path(args.output_dir) / "sync").glob("2026*_prim_rules*")):
+        j, c = d / "prim_rules.json", d / "cascade_spec.json"
+        if j.exists() and c.exists() and json.loads(j.read_text()).get("tag") == args.pr_tag:
+            best = c
+    if best is None:
+        raise SystemExit(f"[Prim] --pr_viz_spec auto: no sync run with tag {args.pr_tag} and a cascade_spec.json")
+    return best
+
+
+def rule_text(rl):
+    """An exported rule (cascade spec) as text."""
+    lit = lambda l: " | ".join(l[1]) if len(l[1]) > 1 else l[1][0]
+    ev = [lit(l) for l in rl["ev"]]
+    if not ev:
+        return lit(rl["core"])
+    th = int(rl["theta"])
+    body = " & ".join(ev) if th >= len(ev) else f"{th} of ({', '.join(ev)})"
+    return f"{lit(rl['core'])} & {body}"
+
+
+def viz_main(args, spec, spec_path, test_paths, names, initargs):
+    """--pr_viz_spec: the cases of the test videos (`viz_cases`), a random sample per kind rendered (`rule_viz`)."""
+    from concurrent.futures import ProcessPoolExecutor
+    from src.exp_roadpp import config, rule_viz
+    if agent_head(args.pr_head) is None:
+        raise SystemExit("[Prim] --pr_viz_spec: agent heads only (e.g. Car:MovAway)")
+    if list(spec["names"]) != list(names):
+        diff = next((i for i, (a, b) in enumerate(zip(spec["names"], names)) if a != b), min(len(names), len(spec["names"])))
+        raise SystemExit(f"[Prim] --pr_viz_spec: the atoms differ from the run's ({len(names)} vs {len(spec['names'])}; "
+                         f"first at {diff}: {names[diff:diff + 1]} vs {spec['names'][diff:diff + 1]}) - use the run's flags")
+    out = config.sync_dir(args, f"rule_viz_{args.pr_tag or args.pr_head.replace(':', '_')}")
+    cfg = {"rules": spec["rules"], "gap": args.pr_episode_gap, "lead": args.pr_event_lead, "pre": 40, "post": 40,
+           "fp_pad": 30, "max_len": 200}
+    (out / "viz_cfg.json").write_text(json.dumps(cfg))
+    os.environ["PR_VIZ_CFG"] = str(out / "viz_cfg.json")
+    t0 = time.time()
+    cases = []
+    with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+        for lst in ex.map(viz_cases, test_paths, chunksize=2):
+            cases += lst
+    n = Counter(c["kind"] for c in cases)
+    print(f"[Prim] viz: {len(test_paths)} test videos, {dict(n)} ({time.time() - t0:.0f} s)", flush=True)
+    rng = random.Random(args.pr_viz_seed)
+    pick = []
+    for kind, k in (("FN", args.pr_viz_num), ("FP", args.pr_viz_num), ("TP", args.pr_viz_tp)):
+        pool = [c for c in cases if c["kind"] == kind]
+        pick += rng.sample(pool, min(k, len(pool)))
+    texts = [rule_text(rl) for rl in spec["rules"]]
+    dataset = Path(args.dataset_path)
+    jobs = [(c, str(dataset / "videos" / f"{c['vid']}.mp4"), str(out / rule_viz.case_name(c)), args.pr_viz_fps,
+             args.pr_head, texts, FPS, args.pr_event_lead) for c in pick]
+    with ProcessPoolExecutor(min(args.pr_workers, max(len(jobs), 1))) as ex:
+        done = list(ex.map(rule_viz.render_case, jobs))
+    rule_viz.write_index(out, args, spec_path, texts, cases, pick, done, n)
+    print(f"[Prim] viz: {sum(bool(d) for d in done)} of {len(pick)} clips -> {out} ({time.time() - t0:.0f} s)",
+          flush=True)
+
+
 def main():
     import glob
     from concurrent.futures import ProcessPoolExecutor
@@ -3516,6 +3708,16 @@ def main():
                         help="(2026-12-16) how long every agent has been visible as states: age<c / age>=c (c = 1, 2, "
                              "4, 8 s; frames since its current visible run began, gaps <= 1 s joined) - just entered "
                              "the view / came out of an occlusion vs. tracked for a while")
+    parser.add_argument("--pr_viz_spec", type=str, default="",
+                        help="(2026-12-16) no search: failure clips of a finished agent-head run - its cascade_spec.json "
+                             "(R, vocabulary, cuts), or 'auto' = the latest sync run with this --pr_tag; run with the "
+                             "run's own flags (the atoms must match). Missed onsets (FN), false episodes (FP), a few "
+                             "detections (TP) of the test videos as mp4: the video with the target's box (left), its "
+                             "active states and how long each has held (right), a timeline (bottom)")
+    parser.add_argument("--pr_viz_num", type=int, default=12, help="--pr_viz_spec: clips per kind FN / FP (random)")
+    parser.add_argument("--pr_viz_tp", type=int, default=4, help="--pr_viz_spec: clips of detected onsets (TP)")
+    parser.add_argument("--pr_viz_fps", type=int, default=4, help="--pr_viz_spec: playback frames per second (data: 10)")
+    parser.add_argument("--pr_viz_seed", type=int, default=0)
     parser.add_argument("--pr_refine", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-16, the user) learn the thresholds of the found rules: the search runs on the "
                              "coarse ladders, then each literal of a candidate moves to the cut of its fine ladder "
@@ -3639,12 +3841,22 @@ def main():
               f"{len(paths['val'])} videos; effective train rho {cx_info['rho_eff']:.3f} (P(D|C) {pdc:.3f}, "
               f"P(not D|not C) {pnn:.3f})", flush=True)
     ego_labels = [a for a in labels_json["av_action_labels"] if a != args.pr_head]
+    viz_spec = viz_spec_path = None
+    if args.pr_viz_spec:        # (2026-12-16) failure clips of a finished run: its vocabulary, cuts and R (no search)
+        viz_spec_path = find_viz_spec(args)
+        viz_spec = json.loads(viz_spec_path.read_text())
+        if viz_spec["head"] != args.pr_head:
+            raise SystemExit(f"[Prim] --pr_viz_spec {viz_spec_path}: head {viz_spec['head']} != {args.pr_head}")
+        print(f"[Prim] --pr_viz_spec: {viz_spec_path} ({len(viz_spec['rules'])} rules of R)", flush=True)
     # the label vocabulary per group (labels seen on a group in >= MIN_LABEL_FRAMES frames of 300 train videos)
     _init(labels_json, {}, ego_labels, args.pr_head, args.pr_neg_keep, [])
-    with ProcessPoolExecutor(args.pr_workers, initializer=_init,
-                             initargs=(labels_json, {}, ego_labels, args.pr_head, args.pr_neg_keep, [])) as ex:
-        cnt = sum(ex.map(label_counts, paths["train"][:300], chunksize=8), Counter())
-    vocab = {g: sorted(n for (gg, n), c in cnt.items() if gg == g and c >= MIN_LABEL_FRAMES) for g in GROUPS}
+    if viz_spec is not None:
+        vocab = {g: list(v) for g, v in viz_spec["vocab"].items()}
+    else:
+        with ProcessPoolExecutor(args.pr_workers, initializer=_init,
+                                 initargs=(labels_json, {}, ego_labels, args.pr_head, args.pr_neg_keep, [])) as ex:
+            cnt = sum(ex.map(label_counts, paths["train"][:300], chunksize=8), Counter())
+        vocab = {g: sorted(n for (gg, n), c in cnt.items() if gg == g and c >= MIN_LABEL_FRAMES) for g in GROUPS}
     ac = json.loads(Path(args.pr_agent_concepts).read_text()) if args.pr_agent_concepts else None
     if ac:              # the learned agent concepts join their group's label vocabulary
         for it in ac["labels"]:
@@ -3661,7 +3873,10 @@ def main():
         vocab[g_c] = vocab.get(g_c, []) + [lab_c]
         print(f"[Prim] cascade: {len(cascade['rules'])} agent rules of {cascade['head']} (test R: "
               f"{cascade.get('R_test')}) -> label {g_c}:{lab_c}", flush=True)
-    if args.pr_geo_cuts == "quantile":       # the metric GEO cuts from the train agents (before any atom name)
+    if viz_spec is not None and viz_spec.get("geo_cuts"):      # the run's cuts
+        set_geo_cuts(viz_spec["geo_cuts"])
+        os.environ["PR_GEO_CUTS"] = json.dumps(viz_spec["geo_cuts"])
+    elif args.pr_geo_cuts == "quantile":       # the metric GEO cuts from the train agents (before any atom name)
         from src.exp_roadpp import concept_loop as _cl
         bk0 = args.pr_bk == "True" or (args.pr_bk == "auto" and (dataset / "meta" / "world").exists()
                                         and (dataset / "meta" / "maps.json").exists())
@@ -3769,6 +3984,11 @@ def main():
     pos_of = {n: i for i, n in enumerate(names)}
     neg_src = np.array([pos_of[n] for n in neg_of], dtype=np.int64)
     print(f"[Prim] vocabulary {vocab}; {len(names)} atoms ({len(neg_of)} negations); {time.time() - t0:.0f} s")
+    if viz_spec is not None:
+        viz_main(args, viz_spec, viz_spec_path, paths["test"], names,
+                 (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra, inv, names_prim,
+                  truth, bk, ac))
+        return
     envs = [args.exp]          # environments: the main exp, then --pr_envs (train / val only)
     env_paths = {}
     if args.pr_envs:
