@@ -119,6 +119,11 @@ HD_SAME, HD_OPP = 30.0, 150.0       # deg: |heading relative to the ego| below: 
 # m/s), dist_steady (|closing| < STEADY_V), v_obj>=c (the agent itself moves), acc>c (it speeds up; --pr_wod3d)
 TWO_SIDED = os.environ.get("PR_TWO_SIDED", "False") == "True"
 STEADY_V = 0.5                      # m/s
+# (2026-12-16) --pr_track_age: how long the agent has been visible - age<c (it appeared less than c s ago: entered the
+# view, came out of an occlusion or grew above --pr_min_box_h) and age>=c; the age counts the frames since its current
+# visible run began (gaps <= MIN_OFF joined, as run_ages); a generic state of every agent (a tracker's track age)
+TRACK_AGE = os.environ.get("PR_TRACK_AGE", "False") == "True"
+AGE_CUTS = (1, 2, 4, 8)             # s
 # (2026-12-15, the user: far small objects are not considered) --pr_min_box_h: a road user's frame with a box lower
 # than this share of the image height is dropped (box and labels; the agent is not visible there); traffic lights
 # are kept. 0.03 ~ a car beyond ~80 m in the Waymo FRONT camera, outside the lidar labels (~75 m)
@@ -199,6 +204,11 @@ def two_sided_names():
             + ([f"acc>{c:g}" for c in DEC_CUTS] if W3D else []))
 
 
+def track_age_names():
+    """--pr_track_age: (geo_states / track_age_states order)."""
+    return [f"age<{c:g}" for c in AGE_CUTS] + [f"age>={c:g}" for c in AGE_CUTS]
+
+
 def build_geo():
     return ([f"h>{c}" for c in H_CUTS] + [f"h<{c}" for c in H_CUTS] + [f"off<{c}" for c in OFF_CUTS]
             + [f"off>{c}" for c in OFF_CUTS] + [f"bottom>{c}" for c in Y_CUTS] + [f"bottom<{c}" for c in Y_CUTS]
@@ -215,7 +225,8 @@ def build_geo():
             + [f"z<{c:g}" for c in Z_CUTS] + [f"z>={c:g}" for c in Z_CUTS]
             + ([f"dec>{c:g}" for c in DEC_CUTS] if W3D else [])
             + (heading_names() if W3D and HEADING else [])
-            + (two_sided_names() if TWO_SIDED else []))
+            + (two_sided_names() if TWO_SIDED else [])
+            + (track_age_names() if TRACK_AGE else []))
 
 
 def set_geo_cuts(cuts):
@@ -502,8 +513,15 @@ def geo_states(q):
                 + [Zd < c for c in Z_CUTS] + [np.isfinite(Zd) & (Zd >= c) for c in Z_CUTS]
                 + ([q.get("acc3", nan) < -c for c in DEC_CUTS] if W3D else [])
                 + (heading_states(q, len(h)) if W3D and HEADING else [])
-                + (two_sided_states(q, len(h)) if TWO_SIDED else []))
+                + (two_sided_states(q, len(h)) if TWO_SIDED else [])
+                + (track_age_states(h) if TRACK_AGE else []))
     return np.stack(cols, axis=1)
+
+
+def track_age_states(h):
+    """--pr_track_age: (the track_age_names order) bool columns from the box height series (nan: not visible)."""
+    age = run_ages(~np.isnan(h)[:, None])[:, 0]          # frames since the visible run began; -1: not visible
+    return ([(age >= 0) & (age < c * FPS) for c in AGE_CUTS] + [age >= c * FPS for c in AGE_CUTS])
 
 
 def two_sided_states(q, T):
@@ -3494,6 +3512,10 @@ def main():
                              "(the quantities exist, the atoms were missing): opening>c (the distance to the ego grows, "
                              "m/s), dist_steady (|closing| < 0.5 m/s), v_obj>=c (the agent itself moves), acc>c (it "
                              "speeds up; with --pr_wod3d)")
+    parser.add_argument("--pr_track_age", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16) how long every agent has been visible as states: age<c / age>=c (c = 1, 2, "
+                             "4, 8 s; frames since its current visible run began, gaps <= 1 s joined) - just entered "
+                             "the view / came out of an occlusion vs. tracked for a while")
     parser.add_argument("--pr_refine", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-16, the user) learn the thresholds of the found rules: the search runs on the "
                              "coarse ladders, then each literal of a candidate moves to the cut of its fine ladder "
@@ -3514,9 +3536,11 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE
     TWO_SIDED = args.pr_two_sided == "True"
     os.environ["PR_TWO_SIDED"] = args.pr_two_sided           # the workers (GEO at import)
+    TRACK_AGE = args.pr_track_age == "True"
+    os.environ["PR_TRACK_AGE"] = args.pr_track_age           # the workers (GEO at import)
     GEO = build_geo()
     HEADING = args.pr_heading == "True"
     os.environ["PR_HEADING"] = args.pr_heading               # the workers (GEO at import)
@@ -7613,7 +7637,7 @@ def main():
         + (f"_ml{MIN_LEAD}" if MIN_LEAD else "") \
         + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
         + ("_hd" if HEADING and W3D else "") \
-        + ("_ts" if TWO_SIDED else "") \
+        + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") \
         + ("_rf" if REFINE else "") \
         + ("_nl" if args.pr_no_labels == "True" else "")
     out = config.sync_dir(args, "prim_rules" + tag_)

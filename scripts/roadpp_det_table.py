@@ -25,6 +25,10 @@ PWINDOWS = [("f3hp", WINDOWS[0][1]), ("3hp", WINDOWS[1][1]), ("d3hp", WINDOWS[2]
 MODELS = [("rules", "rules"), ("hgb", "GBM"), ("former", "Transformer")]
 BUDGETS = (0.25, 1.0)
 OVER = 1.5                  # test FA above OVER x budget: the val threshold did not transfer (marked)
+SPLIT_NOTE = {             # (2026-12-16) the video split of a table's runs (scripts/make_split.py)
+    "s211f0": "Split 2:1:1, fold 0: 397 / 198 / 199 train / val / test videos.",
+    "": "Split 556 / 119 / 119 train / val / test videos.",
+}
 LEGACY = {                  # (head, setting) -> run dir: the 2026-12-15 rpp_heads runs (rules + GBM, no tag)
     ("AV-Mov", "3"): "20261215-164920_prim_rules_w20", ("AV-Mov", "b"): "20261215-165719_prim_rules_w20",
     ("AV-Stop", "3"): "20261215-151448_prim_rules_w20", ("AV-Stop", "b"): "20261215-113349_prim_rules_w20",
@@ -103,7 +107,7 @@ def shade(v):
     return f"\\cellcolor{{blue!{round(max(0.0, min(v, 1.0)) * 60)}}}"
 
 
-def window_table(runs, windows=PWINDOWS, label="tab:roadpp-window", inputs="perception"):
+def window_table(runs, windows=PWINDOWS, label="tab:roadpp-window", inputs="perception", note=""):
     """Experiment 1: rows = metric blocks x models, columns = alarm windows; mean over the heads run so far."""
     n_all = len(HEADS)
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{6pt}",
@@ -142,7 +146,7 @@ def window_table(runs, windows=PWINDOWS, label="tab:roadpp-window", inputs="perc
     L.append(r"\caption{" + what + r"An onset $o$ is detected by an alarm in the window; mean over the " + str(n_all)
              + r" heads (" + ", ".join(HEADS) + r"; superscript: heads run so far). Thresholds on val, metrics on "
              r"test; rules = R + timing corrector. Same inputs in every window. Heads whose test FA exceeds " + f"{OVER:g}"
-             + r"$\times$ the budget: " + ov + r".}")
+             + r"$\times$ the budget: " + ov + r". " + note + "}")
     L += [r"\label{" + label + "}", r"\end{table}"]
     return L
 
@@ -155,7 +159,7 @@ def pick_setting(runs, h, settings):
     return None
 
 
-def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect", inputs="perception"):
+def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect", inputs="perception", note=""):
     """Experiment 2: detection of the current state per head, a mean row, and the boxes-only mean. s / s_boxes: the
     settings in order of preference per head (a head on a later one is marked)."""
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{3pt}",
@@ -225,7 +229,7 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
              r"orientation. Onsets: test; rules: the size of R. Thresholds on val, metrics on test; rules = R + timing "
              r"corrector" + (r"; $^\ast$: a fallback setting" if n_fb else "") + r". Bold: best "
              r"per block within the budget; $^\dagger$: test FA above " + f"{OVER:g}" + r"$\times$ the budget; --: "
-             r"no rule passes val (counted as 0); superscript: heads run so far.}")
+             r"no rule passes val (counted as 0); superscript: heads run so far. " + note + "}")
     L += [r"\label{" + label + "}", r"\end{table}"]
     return L
 
@@ -250,7 +254,7 @@ REFINE_DESC = (r"The rules' thresholds learned after the search (\texttt{--pr\_r
 
 def ablation_table(runs, base="d3", new="d3h", what=r"agent orientation (\texttt{--pr\_heading})",
                    label="tab:roadpp-heading", desc=HEADING_DESC, cols=("without", "with"), head_col="orientation",
-                   focus=("Car:TurRht", "Car:TurLft", "Car:IncatRht"), ref="tab:roadpp-detect-labels"):
+                   focus=("Car:TurRht", "Car:TurLft", "Car:IncatRht"), ref="tab:roadpp-detect-labels", note=""):
     """(2026-12-16) A primitive ablation on detection: the focus heads one by one, then the mean over the other heads
     run with `new` and over all of them (means over the heads with both settings of that model)."""
     run_heads = [h for h in HEADS if (h, new, "hgb") in runs or (h, new, "former") in runs]
@@ -299,7 +303,7 @@ def ablation_table(runs, base="d3", new="d3h", what=r"agent orientation (\texttt
     L.append(r"\caption{\textbf{ROAD++ detection: the " + what + r" primitive.} " + desc + r"; the same atoms "
              r"for every model. Detection as in Table~\ref{" + ref + r"}; means over the heads with both "
              r"settings (superscript: fewer heads so far); $^\dagger$: test FA above " + f"{OVER:g}"
-             + r"$\times$ the budget.}")
+             + r"$\times$ the budget. " + note + "}")
     L += [r"\label{" + label + "}", r"\end{table}"]
     return L
 
@@ -308,36 +312,44 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sync", default="src/exp_roadpp/output/roadpp/full/sync")
     ap.add_argument("--tex", default="docs/paper/tab_roadpp_det.tex")
-    ap.add_argument("--split", default="", help="the runs of one SPLIT_TAG (e.g. s111f0); default: the main split")
+    ap.add_argument("--split", default="s211f0",
+                    help="(2026-12-16: 2:1:1 fold 0 = the default split) the SPLIT_TAG of the main tables' runs; the "
+                         "ablations and the label appendix stay on the 556 / 119 / 119 runs ('')")
     a = ap.parse_args()
     runs = collect(a.sync, a.split)
-    have = sorted({(s, m) for (_h, s, m) in runs})
-    print("[det_table] runs:", ", ".join(f"{s}/{m}: {sum(1 for k in runs if k[1] == s and k[2] == m)}"
-                                         for s, m in have))
+    runs0 = collect(a.sync, "")
+    for nm, rr in ((a.split or "556/119/119", runs), ("556/119/119 (ablations, appendix)", runs0)):
+        have = sorted({(s, m) for (_h, s, m) in rr})
+        print(f"[det_table] runs {nm}:", ", ".join(f"{s}/{m}: {sum(1 for k in rr if k[1] == s and k[2] == m)}"
+                                                   for s, m in have))
+    n_main, n0 = SPLIT_NOTE.get(a.split, f"Split {a.split}."), SPLIT_NOTE[""]
     pfocus = ("Car:MovAway", "Car:MovTow", "Ped:Xing", "Ped:Wait2X")
     out = ["% (generated by scripts/roadpp_det_table.py; do not edit by hand)",
-           "% perception-only inputs (the default since 2026-12-16)"] \
-        + window_table(runs) + [""] + detect_table(runs) + [""] \
-        + ablation_table(runs, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
+           "% perception-only inputs (the default since 2026-12-16); main tables on the 2:1:1 split, fold 0"] \
+        + window_table(runs, note=n_main) + [""] + detect_table(runs, s=("d3hps", "d3hp"), s_boxes=("dbp",), note=n_main) \
+        + ["", "% ---- ablations on the 556 / 119 / 119 split ----"] \
+        + ablation_table(runs0, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
                          label="tab:roadpp-nolabels", desc=NOLABEL_DESC, cols=("with labels", "perception only"),
-                         head_col="input", focus=pfocus, ref="tab:roadpp-detect") + [""] \
-        + ablation_table(runs, base="d3hp", new="d3hps", what=r"two-sided ladder (\texttt{--pr\_two\_sided}), "
+                         head_col="input", focus=pfocus, ref="tab:roadpp-detect", note=n0) + [""] \
+        + ablation_table(runs0, base="d3hp", new="d3hps", what=r"two-sided ladder (\texttt{--pr\_two\_sided}), "
                          r"perception only", label="tab:roadpp-twosided-p", desc=TWO_SIDED_DESC,
-                         cols=("heading", "+ two-sided"), head_col="atoms", focus=pfocus, ref="tab:roadpp-detect") \
-        + [""] + ablation_table(runs, base="d3hps", new="d3hps4", what=r"rule length (\texttt{--pr\_max\_len 4})",
+                         cols=("heading", "+ two-sided"), head_col="atoms", focus=pfocus, ref="tab:roadpp-detect",
+                         note=n0) \
+        + [""] + ablation_table(runs0, base="d3hps", new="d3hps4", what=r"rule length (\texttt{--pr\_max\_len 4})",
                                 label="tab:roadpp-len4", desc=LEN4_DESC, cols=("3 atoms", "4 atoms"),
                                 head_col="rule length", focus=("Car:MovAway", "Car:MovTow", "Ped:Mov", "Ped:MovTow"),
-                                ref="tab:roadpp-detect") \
-        + ["", "% ---- appendix: annotated labels as inputs (the runs before 2026-12-16) ----"] \
-        + window_table(runs, WINDOWS, label="tab:roadpp-window-labels", inputs="labels") + [""] \
-        + detect_table(runs, s=("d3h",), s_boxes=("db",), label="tab:roadpp-detect-labels", inputs="labels") + [""] \
-        + ablation_table(runs, label="tab:roadpp-heading") + [""] \
-        + ablation_table(runs, base="d3h", new="d3hs", what=r"two-sided ladder (\texttt{--pr\_two\_sided})",
+                                ref="tab:roadpp-detect", note=n0) \
+        + ["", "% ---- appendix: annotated labels as inputs (the runs before 2026-12-16, 556 / 119 / 119) ----"] \
+        + window_table(runs0, WINDOWS, label="tab:roadpp-window-labels", inputs="labels", note=n0) + [""] \
+        + detect_table(runs0, s=("d3h",), s_boxes=("db",), label="tab:roadpp-detect-labels", inputs="labels",
+                       note=n0) + [""] \
+        + ablation_table(runs0, label="tab:roadpp-heading", note=n0) + [""] \
+        + ablation_table(runs0, base="d3h", new="d3hs", what=r"two-sided ladder (\texttt{--pr\_two\_sided})",
                          label="tab:roadpp-twosided", desc=TWO_SIDED_DESC, cols=("heading", "+ two-sided"),
-                         head_col="atoms", focus=("Car:MovAway", "Car:MovTow", "Ped:MovTow", "Ped:Mov")) + [""] \
-        + ablation_table(runs, base="d3h", new="d3hr", what=r"threshold refinement (\texttt{--pr\_refine})",
+                         head_col="atoms", focus=("Car:MovAway", "Car:MovTow", "Ped:MovTow", "Ped:Mov"), note=n0) + [""] \
+        + ablation_table(runs0, base="d3h", new="d3hr", what=r"threshold refinement (\texttt{--pr\_refine})",
                          label="tab:roadpp-refine", desc=REFINE_DESC, cols=("fixed cuts", "refined"),
-                         head_col="thresholds", focus=("Car:MovAway", "Car:MovTow"))
+                         head_col="thresholds", focus=("Car:MovAway", "Car:MovTow"), note=n0)
     Path(a.tex).write_text("\n".join(out) + "\n")
     print(f"[det_table] -> {a.tex}")
 

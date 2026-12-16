@@ -16,6 +16,7 @@
 #      d3hp   detect (main)     d3hps   + two-sided     dbp   detect, 2D boxes only (no lidar / heading)
 #      f3hp   forecast          3hp     anticipate
 #      d3hps4 d3hps + --pr_max_len 4 (rules of up to 4 atoms instead of 3; 2026-12-16)
+#      d3hpsa d3hps + --pr_track_age (age<c / age>=c: how long the agent has been visible; 2026-12-16)
 #    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
 #    construction - replaced by f3 on 2026-12-15; prim_rules now refuses it.)
 #   screen -dmS rpp_heads bash -c "PAR=8 bash scripts/rpp_heads.sh 2>&1 | tee logs/rpp_heads.log; exec bash"
@@ -28,11 +29,23 @@
 #   so far: val = 119 videos), e.g. SPLIT=/storage-01/ml-jsha/CauVid_output/roadpp/full/meta/split_atoms.json
 # SPLIT_TAG=<name> (2026-12-16, with SPLIT): part of the run tag (rph_<setting>-<name>[_former]_<head>) and log name,
 #   e.g. SPLIT=.../meta/split_111_f0.json SPLIT_TAG=s111f0 (scripts/make_split.py); roadpp_det_table.py --split s111f0
+# DEFAULT (2026-12-16): SPLIT=$META/split_211_f$FOLD.json, SPLIT_TAG=s211f$FOLD with FOLD=0 (2:1:1: 4 folds of 4
+#   hash-ordered video groups G0-G3; fold k: test G_k, val G_k+1, train the other two; every video is a test video in
+#   exactly one fold). SPLIT=main: the old 556 / 119 / 119 split.
 # HEADS="..." skips the count. Runs that exist already (SKIP, setting:head) are not repeated.
 set -u
 cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"d3hp f3hp 3hp dbp"}; PAR=${PAR:-8}
 SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
+# (2026-12-16, the user) the default split: 2:1:1, fold FOLD (0-3; scripts/make_split.py --ratio 2:1:1);
+# SPLIT=main: the old 556 / 119 / 119 split (no --pr_split_file, no tag)
+META=/storage-01/ml-jsha/CauVid_output/roadpp/full/meta; FOLD=${FOLD:-0}
+if [ -z "$SPLIT" ]; then SPLIT=$META/split_211_f$FOLD.json; SPLIT_TAG=${SPLIT_TAG:-s211f$FOLD}; fi
+if [ "$SPLIT" = main ]; then SPLIT=""; SPLIT_TAG=""; fi
+if [ -n "$SPLIT" ] && [ ! -f "$SPLIT" ]; then
+  echo "[heads] split $SPLIT missing (python3 scripts/make_split.py --ratio 2:1:1)"; exit 1
+fi
+echo "[heads] split: ${SPLIT:-556 / 119 / 119 (main)} (tag ${SPLIT_TAG:-none})"
 if [ "$MODEL" = former ]; then for g in $GPUS; do rm -rf logs/.rph_gpu$g; done; fi   # (stale locks of OUR GPUs:
 # two former queues on disjoint GPUS can run side by side)
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
@@ -67,6 +80,7 @@ job() {   # job <setting> <head>
     # (2026-12-16) perception-only inputs = the default from now on
     d3hps) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True" ;;
     d3hps4) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_max_len 4" ;;   # rules of up to 4 atoms
+    d3hpsa) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_track_age True" ;;   # + track age
     f3hp)  X="--pr_wod3d $W --pr_event_lead 40 --pr_min_lead 20 --pr_heading True --pr_no_labels True" ;;
     3hp)   X="--pr_wod3d $W --pr_heading True --pr_no_labels True" ;;
     dbp)   X="--pr_label_delay 20 --pr_no_labels True" ;;   # 2D boxes only (no lidar, no heading)
