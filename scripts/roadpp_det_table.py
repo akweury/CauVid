@@ -240,6 +240,9 @@ TWO_SIDED_DESC = (r"The other side of the one-sided metric ladders (the quantiti
 NOLABEL_DESC = (r"Perception-only inputs (\texttt{--pr\_no\_labels}): every annotated label atom dropped (the "
                 r"other agents' actions and locations, the target's location, traffic-light colours, the ego's labels); "
                 r"boxes, tracks, classes, lidar quantities, orientation and the ego's odometry remain")
+LEN4_DESC = (r"Rules of up to 4 atoms instead of 3 (\texttt{--pr\_max\_len 4}; the beam search adds a fourth atom to "
+             r"its best 3-atom parents, every candidate still needs $\ge$ 5 train onsets); perception-only inputs with "
+             r"the two-sided ladder")
 REFINE_DESC = (r"The rules' thresholds learned after the search (\texttt{--pr\_refine}): the search runs on the coarse "
                r"cut ladders, then each literal of a candidate moves to the cut of a fine ladder (steps $\le\sqrt2$) with "
                r"the best train Wilson bound; the val selection is unchanged. The models see the fine atoms too")
@@ -321,6 +324,10 @@ def main():
         + ablation_table(runs, base="d3hp", new="d3hps", what=r"two-sided ladder (\texttt{--pr\_two\_sided}), "
                          r"perception only", label="tab:roadpp-twosided-p", desc=TWO_SIDED_DESC,
                          cols=("heading", "+ two-sided"), head_col="atoms", focus=pfocus, ref="tab:roadpp-detect") \
+        + [""] + ablation_table(runs, base="d3hps", new="d3hps4", what=r"rule length (\texttt{--pr\_max\_len 4})",
+                                label="tab:roadpp-len4", desc=LEN4_DESC, cols=("3 atoms", "4 atoms"),
+                                head_col="rule length", focus=("Car:MovAway", "Car:MovTow", "Ped:Mov", "Ped:MovTow"),
+                                ref="tab:roadpp-detect") \
         + ["", "% ---- appendix: annotated labels as inputs (the runs before 2026-12-16) ----"] \
         + window_table(runs, WINDOWS, label="tab:roadpp-window-labels", inputs="labels") + [""] \
         + detect_table(runs, s=("d3h",), s_boxes=("db",), label="tab:roadpp-detect-labels", inputs="labels") + [""] \
