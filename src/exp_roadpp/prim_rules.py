@@ -6521,6 +6521,83 @@ def main():
                 res[tname] = _crossfit(arr, target)
             ext_rep[m] = res
         inv_rep["ext"] = ext_rep
+
+        # (2026-12-16, the user: if a literal misses its cut, how likely is the event still; do the other literals
+        # raise it?) A diagnosis of R (no effect on any result), on the train and val rows (frames; negative rows
+        # weigh w): per rule the truth table of its literals (every pattern: positive rows, negative rows, precision,
+        # onsets), the threshold profile of each literal with a ladder (the other literals true; per cut, loosest
+        # first: precision of "beyond the cut" and of the band up to the next stricter cut - bands only for current
+        # states, whose cuts nest; an event window "@[a-b)" does not), and the phi correlation of R's atoms with each
+        # other and with the head (train rows, unweighted).
+        def _rule_diag():
+            sib_ = refine_siblings(names, len(names))
+            prec_ = lambda pc, nc: round(pc / max(pc + w * nc, 1e-9), 4)
+
+            def cut_of(a):
+                return float(CUT_RE.match(names[a]).group(4))
+            out_ = []
+            for r in sets.get("R") or []:
+                lits_ = [r["core"]] + list(r["ev"])
+                if len(lits_) > 6:
+                    continue
+                rec = {"rule": rule_text(r), "form": r.get("form"), "theta": r.get("theta"),
+                       "literals": [lit_name(l) for l in lits_], "table": {}, "profile": {}}
+                for s in ("train", "val"):
+                    C = np.stack([np.asarray(lit_col(s, l), bool) for l in lits_], 1)
+                    y = yv[s]
+                    code = (C.astype(np.int64) << np.arange(C.shape[1])).sum(1)
+                    rows_ = []
+                    for pat in range(2 ** C.shape[1]):
+                        m = code == pat
+                        pc, nc = int((m & y).sum()), int((m & ~y).sum())
+                        rows_.append({"pattern": "".join("1" if pat >> k & 1 else "0" for k in range(C.shape[1])),
+                                      "pos": pc, "neg": nc, "prec": prec_(pc, nc),
+                                      "onsets": int(len(np.unique(oix[s][m & y])))})
+                    rec["table"][s] = rows_
+                    prof = []
+                    for k, l in enumerate(lits_):
+                        if l[0] != "x" or l[1] not in sib_:
+                            continue
+                        nm_ = names[l[1]]
+                        mt_ = CUT_RE.match(nm_)
+                        others = C[:, [j for j in range(C.shape[1]) if j != k]].all(1) if C.shape[1] > 1 \
+                            else np.ones(len(C), bool)
+                        loose_up = (mt_.group(3) != "<") != nm_.startswith("!")    # a larger cut is stricter
+                        sibs = sorted(sib_[l[1]].tolist(), key=cut_of, reverse=not loose_up)
+                        nested = mt_.group(5) is None
+                        cum = []
+                        for a in sibs:
+                            col = np.asarray(data[s]["X"][:, a], bool) & others
+                            cum.append((int((col & y).sum()), int((col & ~y).sum()), a))
+                        cuts_ = []
+                        for j, (pc, nc, a) in enumerate(cum):
+                            pn, nn = cum[j + 1][:2] if j + 1 < len(cum) else (0, 0)
+                            cuts_.append({"cut": mt_.group(4) if a == l[1] else CUT_RE.match(names[a]).group(4),
+                                          "current": a == l[1], "pos": pc, "neg": nc, "prec": prec_(pc, nc),
+                                          "band_pos": pc - pn if nested else None,
+                                          "band_neg": nc - nn if nested else None,
+                                          "band_prec": prec_(pc - pn, nc - nn) if nested else None})
+                        miss = others & ~np.asarray(data[s]["X"][:, sibs[0]], bool)      # not even the loosest cut
+                        prof.append({"literal": nm_, "nested": nested, "cuts": cuts_,
+                                     "others_true": {"pos": int((others & y).sum()), "neg": int((others & ~y).sum()),
+                                                     "prec": prec_(int((others & y).sum()), int((others & ~y).sum()))},
+                                     "below_loosest": {"pos": int((miss & y).sum()), "neg": int((miss & ~y).sum()),
+                                                       "prec": prec_(int((miss & y).sum()), int((miss & ~y).sum()))}})
+                    rec["profile"][s] = prof
+                out_.append(rec)
+            at_ = sorted({l[1] for r in sets.get("R") or [] for l in [r["core"]] + list(r["ev"]) if l[0] == "x"})[:40]
+            phi_ = []
+            if at_:
+                M_ = np.concatenate([np.asarray(data["train"]["X"][:, at_], np.float32),
+                                     yv["train"][:, None].astype(np.float32)], 1)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    phi_ = np.round(np.nan_to_num(np.corrcoef(M_, rowvar=False)), 3).tolist()
+            return {"rules": out_, "phi_atoms": [names[a] for a in at_] + ["HEAD"], "phi": phi_}
+        try:
+            inv_rep["rule_diag"] = _rule_diag()
+        except Exception as e_:         # a diagnosis never stops a run
+            print(f"[Prim] rule diagnosis failed: {type(e_).__name__}: {e_}", flush=True)
+            inv_rep["rule_diag"] = None
         inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M", "R")}
         inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B", "R")}
         if ah is not None:          # the agent rules for a cascade (--pr_cascade of an ego run): rule set R by atom names
@@ -7366,6 +7443,12 @@ def main():
     md += [f"| {k} | {v} |" for k, v in kinds.most_common(30)]
     md += ["", "Top atoms (uses, test onsets of their rules):", ""]
     md += [f"- {n}: {use[n]} rules, {use_on[n]} onsets" for n, _ in use.most_common(30)]
+    rd_ = (inv_rep or {}).get("rule_diag")
+    if rd_ and rd_["rules"]:        # (2026-12-16) R's truth tables (val): 1 = the literal holds, in the literal order
+        md += ["", "## R diagnosis: truth table of each rule's literals (val rows; prec, positive rows)", ""]
+        for rec in rd_["rules"]:
+            md.append(f"- {rec['rule']}: " + "; ".join(
+                f"{x['pattern']} {x['prec']:.2f} ({x['pos']})" for x in rec["table"].get("val", []) if x["pos"] + x["neg"]))
     tag_ = ("_truth" if truth and truth["cands"] else "") + ("_bk" if bk else "") + ("_inv" if inv else "") \
         + (f"_w{WINDOW}" if args.pr_window > 0 else "") \
         + ("_ac" if ac else "") \
@@ -7386,7 +7469,7 @@ def main():
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "tag": args.pr_tag, "args": args_json(args), "fps": FPS,     # (2026-12-15)
                    "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
-                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "gbm_top": gbm_top, "refine": refine_rep, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
+                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "gbm_top": gbm_top, "refine": refine_rep, "rule_diag": inv_rep.get("rule_diag") if inv_rep else None, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
                    "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}
