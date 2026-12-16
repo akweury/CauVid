@@ -130,7 +130,7 @@ def window_table(runs):
     wname = {s: t.split("\\\\")[0] for s, t in WINDOWS}
     ov = "; ".join(f"{m} {wname[s]} @{b:g}: {n}" for (m, s, b), n in sorted(over.items())) or "none"
     L.append(r"\caption{\textbf{ROAD++, why not forecast: what the models detect per alarm window} (+3D). An onset $o$ "
-             r"is detected by an alarm in the window; mean over the " + str(n_all) + r" heads (" + ", ".join(HEADS) +
+             r"is detected by an alarm in the window (+3D without the orientation states, in every window); mean over the " + str(n_all) + r" heads (" + ", ".join(HEADS) +
              r"; superscript: heads run so far). Thresholds on val, metrics on test; rules = R + timing corrector. "
              r"Same inputs in every window; detect: the target's own action labels are not inputs. Heads whose test "
              r"FA exceeds " + f"{OVER:g}" + r"$\times$ the budget: " + ov + r".}")
@@ -138,7 +138,7 @@ def window_table(runs):
     return L
 
 
-def detect_table(runs, s="d3", s_boxes="db"):
+def detect_table(runs, s="d3h", s_boxes="db"):
     """Experiment 2: detection of the current state per head (+3D), a mean row, and the boxes-only mean."""
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{3pt}",
          r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l rr ccc ccc ccc}", r"\toprule",
@@ -188,9 +188,10 @@ def detect_table(runs, s="d3", s_boxes="db"):
                        + ("" if len(v) == len(HEADS) else f"$^{{{len(v)}}}$"))
     L.append(" & ".join(row) + r" \\")
     L += [r"\bottomrule", r"\end{tabular}}"]
-    L.append(r"\caption{\textbf{ROAD++, detection of the current state} (+3D): an onset $o$ is detected by an alarm in "
+    L.append(r"\caption{\textbf{ROAD++, detection of the current state} (+3D, with every agent's orientation, "
+             r"Table~\ref{tab:roadpp-heading}): an onset $o$ is detected by an alarm in "
              r"$[o, o{+}2)$\,s; the target's own action labels are not inputs (its location labels, the other agents' "
-             r"labels and the 3D motion are). Onsets: test; rules: the size of R. Thresholds on val, metrics on test; "
+             r"labels and the 3D motion are). 2D boxes only: no 3D, no orientation. Onsets: test; rules: the size of R. Thresholds on val, metrics on test; "
              r"rules = R + timing corrector (one operating point: the same alarms at every budget). Bold: best per "
              r"block within the budget; $^\dagger$: test FA above " + f"{OVER:g}" + r"$\times$ the budget; --: no rule passes val "
              r"(counted as 0); superscript: heads run so far.}")
@@ -208,34 +209,57 @@ TWO_SIDED_DESC = (r"The other side of the one-sided metric ladders (the quantiti
 
 
 def ablation_table(runs, base="d3", new="d3h", what=r"agent orientation (\texttt{--pr\_heading})",
-                   label="tab:roadpp-heading", desc=HEADING_DESC, cols=("without", "with"), head_col="orientation"):
-    """(2026-12-16) A primitive ablation on detection: the heads run with `new`, each without / with it."""
-    heads = [h for h in HEADS if (h, new, "hgb") in runs or (h, new, "former") in runs]
-    if not heads:
+                   label="tab:roadpp-heading", desc=HEADING_DESC, cols=("without", "with"), head_col="orientation",
+                   focus=("Car:TurRht", "Car:TurLft", "Car:IncatRht")):
+    """(2026-12-16) A primitive ablation on detection: the focus heads one by one, then the mean over the other heads
+    run with `new` and over all of them (means over the heads with both settings of that model)."""
+    run_heads = [h for h in HEADS if (h, new, "hgb") in runs or (h, new, "former") in runs]
+    if not run_heads:
         return []
+    show = [h for h in HEADS if h in focus and h in run_heads]
+    others = [h for h in run_heads if h not in show]
+    groups = [(h, [h]) for h in show]
+    if others:
+        groups.append((f"mean, other {len(others)} heads", others))
+    if len(run_heads) > 1 and others:
+        groups.append((f"mean, all {len(run_heads)} heads", run_heads))
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{3pt}",
          r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l l ccc ccc ccc}", r"\toprule",
          r" & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{recall at 1 FA/min} & "
          r"\multicolumn{3}{c}{frame AP} \\",
          r"\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}",
          r"head & " + head_col + " & " + " & ".join(["rules & GBM & Transf."] * 3) + r" \\", r"\midrule"]
-    for h in heads:
+    for gi, (name, hs) in enumerate(groups):
         for s, tag in ((base, cols[0]), (new, cols[1])):
-            row = [h if s == base else "", tag]
+            row = [name if s == base else "", tag]
             for metric in (0.25, 1.0, "ap"):
                 for m, _ in MODELS:
-                    v = cell(runs, h, s, m, metric)
-                    if v is None or v[0] is None:
+                    if len(hs) == 1:
+                        v = cell(runs, hs[0], s, m, metric)
+                        vals = [] if v is None or v[0] is None else [v]
+                    else:
+                        vals = []
+                        for h in hs:
+                            a, b = cell(runs, h, base, m, metric), cell(runs, h, new, m, metric)
+                            if a is not None and b is not None and a[0] is not None and b[0] is not None:
+                                vals.append(a if s == base else b)
+                    if not vals:
                         row.append("pending")
                         continue
-                    txt = f"{v[0]:.2f}" + (r"$^\dagger$" if metric != "ap" and v[1] > OVER * metric else "")
-                    row.append(shade(v[0]) + txt)
+                    mv = sum(v[0] for v in vals) / len(vals)
+                    txt = f"{mv:.2f}"
+                    if len(hs) == 1 and metric != "ap" and vals[0][1] > OVER * metric:
+                        txt += r"$^\dagger$"
+                    if len(hs) > 1 and len(vals) < len(hs):
+                        txt += f"$^{{{len(vals)}}}$"
+                    row.append(shade(mv) + txt)
             L.append(" & ".join(row) + r" \\")
-        L.append(r"\midrule" if h != heads[-1] else r"\bottomrule")
+        L.append(r"\midrule" if gi < len(groups) - 1 else r"\bottomrule")
     L += [r"\end{tabular}}"]
     L.append(r"\caption{\textbf{ROAD++ detection: the " + what + r" primitive.} " + desc + r"; the same atoms "
-             r"for every model. Detection setting of Table~\ref{tab:roadpp-detect}; $^\dagger$: test FA above "
-             + f"{OVER:g}" + r"$\times$ the budget.}")
+             r"for every model. Detection as in Table~\ref{tab:roadpp-detect}; means over the heads with both "
+             r"settings (superscript: fewer heads so far); $^\dagger$: test FA above " + f"{OVER:g}"
+             + r"$\times$ the budget.}")
     L += [r"\label{" + label + "}", r"\end{table}"]
     return L
 
@@ -253,7 +277,7 @@ def main():
         + detect_table(runs) + [""] + ablation_table(runs) + [""] \
         + ablation_table(runs, base="d3h", new="d3hs", what=r"two-sided ladder (\texttt{--pr\_two\_sided})",
                          label="tab:roadpp-twosided", desc=TWO_SIDED_DESC, cols=("heading", "+ two-sided"),
-                         head_col="atoms")
+                         head_col="atoms", focus=("Car:MovAway", "Car:MovTow", "Ped:MovTow", "Ped:Mov"))
     Path(a.tex).write_text("\n".join(out) + "\n")
     print(f"[det_table] -> {a.tex}")
 

@@ -10,20 +10,20 @@ model & \shortstack{forecast\\$[o{-}4, o{-}2)$\,s} & \shortstack{anticipate\\$[o
 \multicolumn{4}{l}{\emph{recall at 0.25 FA/min}} \\
 rules & \cellcolor{blue!2}0.04 & \cellcolor{blue!8}0.13 & \cellcolor{blue!12}0.20 \\
 GBM & \cellcolor{blue!2}0.03 & \cellcolor{blue!10}0.16 & \cellcolor{blue!15}0.25 \\
-Transformer & \cellcolor{blue!1}0.02$^{10}$ & pending & \cellcolor{blue!13}0.22 \\
+Transformer & \cellcolor{blue!2}0.03 & \cellcolor{blue!5}0.09$^{6}$ & \cellcolor{blue!13}0.22 \\
 \midrule
 \multicolumn{4}{l}{\emph{recall at 1 FA/min}} \\
 rules & \cellcolor{blue!5}0.08 & \cellcolor{blue!8}0.14 & \cellcolor{blue!12}0.20 \\
 GBM & \cellcolor{blue!8}0.14 & \cellcolor{blue!17}0.28 & \cellcolor{blue!35}0.58 \\
-Transformer & \cellcolor{blue!8}0.13$^{10}$ & pending & \cellcolor{blue!32}0.53 \\
+Transformer & \cellcolor{blue!10}0.16 & \cellcolor{blue!20}0.33$^{6}$ & \cellcolor{blue!32}0.53 \\
 \midrule
 \multicolumn{4}{l}{\emph{frame AP}} \\
 rules & \cellcolor{blue!2}0.04 & \cellcolor{blue!5}0.08 & \cellcolor{blue!8}0.13 \\
 GBM & \cellcolor{blue!7}0.12 & \cellcolor{blue!12}0.20 & \cellcolor{blue!19}0.31 \\
-Transformer & \cellcolor{blue!3}0.05$^{10}$ & pending & \cellcolor{blue!18}0.30 \\
+Transformer & \cellcolor{blue!6}0.10 & \cellcolor{blue!8}0.13$^{6}$ & \cellcolor{blue!18}0.30 \\
 \bottomrule
 \end{tabular}
-\caption{\textbf{ROAD++, why not forecast: what the models detect per alarm window} (+3D). An onset $o$ is detected by an alarm in the window; mean over the 13 heads (Car:Stop, Car:Brake, Car:MovAway, Car:MovTow, Car:TurRht, Car:TurLft, Car:IncatRht, Ped:Xing, Ped:Mov, Ped:MovTow, Ped:Wait2X, AV-Stop, AV-Mov; superscript: heads run so far). Thresholds on val, metrics on test; rules = R + timing corrector. Same inputs in every window; detect: the target's own action labels are not inputs. Heads whose test FA exceeds 1.5$\times$ the budget: GBM anticipate @0.25: 1; GBM anticipate @1: 1; GBM forecast @0.25: 2; Transformer detect @0.25: 2; rules anticipate @0.25: 2; rules anticipate @1: 1; rules detect @0.25: 1; rules detect @1: 1; rules forecast @1: 1.}
+\caption{\textbf{ROAD++, why not forecast: what the models detect per alarm window} (+3D). An onset $o$ is detected by an alarm in the window (+3D without the orientation states, in every window); mean over the 13 heads (Car:Stop, Car:Brake, Car:MovAway, Car:MovTow, Car:TurRht, Car:TurLft, Car:IncatRht, Ped:Xing, Ped:Mov, Ped:MovTow, Ped:Wait2X, AV-Stop, AV-Mov; superscript: heads run so far). Thresholds on val, metrics on test; rules = R + timing corrector. Same inputs in every window; detect: the target's own action labels are not inputs. Heads whose test FA exceeds 1.5$\times$ the budget: GBM anticipate @0.25: 1; GBM anticipate @1: 1; GBM forecast @0.25: 2; Transformer detect @0.25: 2; rules anticipate @0.25: 2; rules anticipate @1: 1; rules detect @0.25: 1; rules detect @1: 1; rules forecast @1: 1.}
 \label{tab:roadpp-window}
 \end{table}
 
@@ -38,25 +38,25 @@ Transformer & \cellcolor{blue!3}0.05$^{10}$ & pending & \cellcolor{blue!18}0.30 
 \cmidrule(lr){4-6}\cmidrule(lr){7-9}\cmidrule(lr){10-12}
 head & onsets & rules & rules & GBM & Transf. & rules & GBM & Transf. & rules & GBM & Transf. \\
 \midrule
-Car:Stop & 52 & 8 & \cellcolor{blue!22}\textbf{0.37} & \cellcolor{blue!10}0.17 & \cellcolor{blue!8}0.13 & \cellcolor{blue!22}0.37 & \cellcolor{blue!45}\textbf{0.75} & \cellcolor{blue!35}0.58 & \cellcolor{blue!9}0.14 & \cellcolor{blue!24}\textbf{0.39} & \cellcolor{blue!21}0.36 \\
-Car:Brake & 79 & 12 & \cellcolor{blue!18}\textbf{0.30} & \cellcolor{blue!5}0.08 & \cellcolor{blue!6}0.10 & \cellcolor{blue!18}0.30 & \cellcolor{blue!33}\textbf{0.54} & \cellcolor{blue!27}0.46 & \cellcolor{blue!6}0.11 & \cellcolor{blue!15}\textbf{0.25} & \cellcolor{blue!12}0.20 \\
-Car:MovAway & 61 & 9 & \cellcolor{blue!12}0.20 & \cellcolor{blue!35}\textbf{0.59} & \cellcolor{blue!24}0.39 & \cellcolor{blue!12}0.20 & \cellcolor{blue!53}\textbf{0.89} & \cellcolor{blue!53}\textbf{0.89} & \cellcolor{blue!10}0.16 & \cellcolor{blue!35}\textbf{0.59} & \cellcolor{blue!31}0.51 \\
-Car:MovTow & 25 & 3 & \cellcolor{blue!12}0.20 & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!14}0.24 & \cellcolor{blue!12}0.20 & \cellcolor{blue!46}\textbf{0.76} & \cellcolor{blue!41}0.68 & \cellcolor{blue!2}0.04 & \cellcolor{blue!21}0.34 & \cellcolor{blue!25}\textbf{0.42} \\
-Car:TurRht & 22 & 1 & \cellcolor{blue!0}0.00 & \cellcolor{blue!5}0.09 & \cellcolor{blue!8}\textbf{0.14} & \cellcolor{blue!0}0.00 & \cellcolor{blue!5}0.09 & \cellcolor{blue!38}\textbf{0.64} & \cellcolor{blue!1}0.02 & \cellcolor{blue!3}0.05 & \cellcolor{blue!10}\textbf{0.17} \\
-Car:TurLft & 12 & 6 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!25}\textbf{0.42} & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!45}\textbf{0.75} & \cellcolor{blue!0}0.01 & \cellcolor{blue!2}0.03 & \cellcolor{blue!12}\textbf{0.21} \\
-Car:IncatRht & 19 & 0 & \cellcolor{blue!0}-- & \cellcolor{blue!3}\textbf{0.05} & \cellcolor{blue!3}\textbf{0.05} & \cellcolor{blue!0}-- & \cellcolor{blue!3}\textbf{0.05} & \cellcolor{blue!3}\textbf{0.05} & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.01 & \cellcolor{blue!1}\textbf{0.01} \\
-Ped:Xing & 23 & 2 & \cellcolor{blue!0}0.00 & \cellcolor{blue!23}\textbf{0.39} & \cellcolor{blue!42}0.70$^\dagger$ & \cellcolor{blue!0}0.00 & \cellcolor{blue!57}\textbf{0.96} & \cellcolor{blue!47}0.78 & \cellcolor{blue!7}0.12 & \cellcolor{blue!17}0.29 & \cellcolor{blue!27}\textbf{0.44} \\
-Ped:Mov & 12 & 5 & \cellcolor{blue!5}0.08 & \cellcolor{blue!5}0.08 & \cellcolor{blue!15}\textbf{0.25} & \cellcolor{blue!5}0.08 & \cellcolor{blue!40}\textbf{0.67} & \cellcolor{blue!40}\textbf{0.67} & \cellcolor{blue!1}0.02 & \cellcolor{blue!15}0.24 & \cellcolor{blue!17}\textbf{0.28} \\
-Ped:MovTow & 13 & 3 & \cellcolor{blue!18}\textbf{0.31} & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00$^\dagger$ & \cellcolor{blue!18}0.31 & \cellcolor{blue!28}\textbf{0.46} & \cellcolor{blue!0}0.00 & \cellcolor{blue!2}0.04 & \cellcolor{blue!6}\textbf{0.10} & \cellcolor{blue!0}0.01 \\
-Ped:Wait2X & 19 & 2 & \cellcolor{blue!3}0.05 & \cellcolor{blue!16}\textbf{0.26} & \cellcolor{blue!3}0.05 & \cellcolor{blue!3}0.05 & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!3}0.05 & \cellcolor{blue!9}0.15 & \cellcolor{blue!19}\textbf{0.32} & \cellcolor{blue!2}0.04 \\
-AV-Stop & 31 & 5 & \cellcolor{blue!35}\textbf{0.58} & \cellcolor{blue!31}0.52 & \cellcolor{blue!21}0.35 & \cellcolor{blue!35}0.58 & \cellcolor{blue!60}\textbf{1.00} & \cellcolor{blue!60}\textbf{1.00} & \cellcolor{blue!28}0.46 & \cellcolor{blue!44}\textbf{0.73} & \cellcolor{blue!36}0.60 \\
-AV-Mov & 54 & 6 & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!18}\textbf{0.30} & \cellcolor{blue!2}0.04 & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!39}\textbf{0.65} & \cellcolor{blue!22}0.37 & \cellcolor{blue!24}0.40 & \cellcolor{blue!41}\textbf{0.69} & \cellcolor{blue!39}0.66 \\
+Car:Stop & 52 & 8 & \cellcolor{blue!22}\textbf{0.37} & \cellcolor{blue!12}0.19 & pending & \cellcolor{blue!22}0.37 & \cellcolor{blue!43}\textbf{0.71} & pending & \cellcolor{blue!8}0.14 & \cellcolor{blue!26}\textbf{0.44} & pending \\
+Car:Brake & 79 & 12 & \cellcolor{blue!17}\textbf{0.29} & \cellcolor{blue!7}0.11 & pending & \cellcolor{blue!17}0.29 & \cellcolor{blue!29}\textbf{0.48} & pending & \cellcolor{blue!6}0.10 & \cellcolor{blue!14}\textbf{0.24} & pending \\
+Car:MovAway & 61 & 10 & \cellcolor{blue!12}0.20 & \cellcolor{blue!30}\textbf{0.49} & pending & \cellcolor{blue!12}0.20 & \cellcolor{blue!54}\textbf{0.90} & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!36}\textbf{0.60} & pending \\
+Car:MovTow & 25 & 3 & \cellcolor{blue!14}0.24 & \cellcolor{blue!41}\textbf{0.68} & pending & \cellcolor{blue!14}0.24 & \cellcolor{blue!53}\textbf{0.88} & pending & \cellcolor{blue!3}0.05 & \cellcolor{blue!18}\textbf{0.30} & pending \\
+Car:TurRht & 22 & 4 & \cellcolor{blue!19}0.32 & \cellcolor{blue!22}\textbf{0.36} & pending & \cellcolor{blue!19}0.32 & \cellcolor{blue!44}\textbf{0.73} & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!11}\textbf{0.19} & pending \\
+Car:TurLft & 12 & 2 & \cellcolor{blue!40}\textbf{0.67} & \cellcolor{blue!25}0.42 & pending & \cellcolor{blue!40}0.67 & \cellcolor{blue!55}\textbf{0.92} & pending & \cellcolor{blue!10}\textbf{0.17} & \cellcolor{blue!6}0.10 & pending \\
+Car:IncatRht & 19 & 0 & \cellcolor{blue!0}-- & \cellcolor{blue!6}\textbf{0.11} & pending & \cellcolor{blue!0}-- & \cellcolor{blue!22}\textbf{0.37} & pending & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}\textbf{0.02} & pending \\
+Ped:Xing & 23 & 3 & \cellcolor{blue!0}0.00 & \cellcolor{blue!16}\textbf{0.26} & pending & \cellcolor{blue!0}0.00 & \cellcolor{blue!57}\textbf{0.96} & pending & \cellcolor{blue!8}0.13 & \cellcolor{blue!26}\textbf{0.44} & pending \\
+Ped:Mov & 12 & 11 & \cellcolor{blue!15}\textbf{0.25} & \cellcolor{blue!0}0.00 & pending & \cellcolor{blue!15}0.25 & \cellcolor{blue!45}\textbf{0.75} & pending & \cellcolor{blue!2}0.03 & \cellcolor{blue!17}\textbf{0.28} & pending \\
+Ped:MovTow & 13 & 2 & \cellcolor{blue!14}\textbf{0.23} & \cellcolor{blue!5}0.08 & pending & \cellcolor{blue!14}0.23 & \cellcolor{blue!42}\textbf{0.69} & pending & \cellcolor{blue!10}\textbf{0.16} & \cellcolor{blue!9}0.16 & pending \\
+Ped:Wait2X & 19 & 2 & \cellcolor{blue!3}0.05 & \cellcolor{blue!6}\textbf{0.11} & pending & \cellcolor{blue!3}0.05 & \cellcolor{blue!6}\textbf{0.11} & pending & \cellcolor{blue!8}0.13 & \cellcolor{blue!22}\textbf{0.36} & pending \\
+AV-Stop & 31 & 5 & \cellcolor{blue!37}0.61 & \cellcolor{blue!39}\textbf{0.65} & pending & \cellcolor{blue!37}0.61 & \cellcolor{blue!60}\textbf{1.00} & pending & \cellcolor{blue!27}0.45 & \cellcolor{blue!46}\textbf{0.77} & pending \\
+AV-Mov & 54 & 6 & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!14}\textbf{0.24} & pending & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!37}\textbf{0.61} & pending & \cellcolor{blue!24}0.40 & \cellcolor{blue!41}\textbf{0.69} & pending \\
 \midrule
-\textbf{mean} &  &  & \cellcolor{blue!12}0.20 & \cellcolor{blue!15}0.25 & \cellcolor{blue!13}0.22 & \cellcolor{blue!12}0.20 & \cellcolor{blue!35}0.58 & \cellcolor{blue!32}0.53 & \cellcolor{blue!8}0.13 & \cellcolor{blue!19}0.31 & \cellcolor{blue!18}0.30 \\
+\textbf{mean} &  &  & \cellcolor{blue!17}0.29 & \cellcolor{blue!17}0.28 & pending & \cellcolor{blue!17}0.29 & \cellcolor{blue!42}0.70 & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!21}0.35 & pending \\
 mean, 2D boxes only &  &  & \cellcolor{blue!10}0.17 & \cellcolor{blue!13}0.21 & pending & \cellcolor{blue!10}0.17 & \cellcolor{blue!33}0.56 & pending & \cellcolor{blue!7}0.11 & \cellcolor{blue!16}0.26 & pending \\
 \bottomrule
 \end{tabular}}
-\caption{\textbf{ROAD++, detection of the current state} (+3D): an onset $o$ is detected by an alarm in $[o, o{+}2)$\,s; the target's own action labels are not inputs (its location labels, the other agents' labels and the 3D motion are). Onsets: test; rules: the size of R. Thresholds on val, metrics on test; rules = R + timing corrector (one operating point: the same alarms at every budget). Bold: best per block within the budget; $^\dagger$: test FA above 1.5$\times$ the budget; --: no rule passes val (counted as 0); superscript: heads run so far.}
+\caption{\textbf{ROAD++, detection of the current state} (+3D, with every agent's orientation, Table~\ref{tab:roadpp-heading}): an onset $o$ is detected by an alarm in $[o, o{+}2)$\,s; the target's own action labels are not inputs (its location labels, the other agents' labels and the 3D motion are). 2D boxes only: no 3D, no orientation. Onsets: test; rules: the size of R. Thresholds on val, metrics on test; rules = R + timing corrector (one operating point: the same alarms at every budget). Bold: best per block within the budget; $^\dagger$: test FA above 1.5$\times$ the budget; --: no rule passes val (counted as 0); superscript: heads run so far.}
 \label{tab:roadpp-detect}
 \end{table}
 
@@ -79,9 +79,15 @@ Car:TurLft & without & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellco
 \midrule
 Car:IncatRht & without & \cellcolor{blue!0}0.00 & \cellcolor{blue!3}0.05 & \cellcolor{blue!3}0.05 & \cellcolor{blue!0}0.00 & \cellcolor{blue!3}0.05 & \cellcolor{blue!3}0.05 & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.01 & \cellcolor{blue!1}0.01 \\
  & with & \cellcolor{blue!0}0.00 & \cellcolor{blue!6}0.11 & pending & \cellcolor{blue!0}0.00 & \cellcolor{blue!22}0.37 & pending & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.02 & pending \\
+\midrule
+mean, other 10 heads & without & \cellcolor{blue!16}0.26 & \cellcolor{blue!18}0.31 & pending & \cellcolor{blue!16}0.26 & \cellcolor{blue!44}0.74 & pending & \cellcolor{blue!10}0.17 & \cellcolor{blue!24}0.40 & pending \\
+ & with & \cellcolor{blue!17}0.28 & \cellcolor{blue!17}0.28 & pending & \cellcolor{blue!17}0.28 & \cellcolor{blue!43}0.71 & pending & \cellcolor{blue!10}0.17 & \cellcolor{blue!26}0.43 & pending \\
+\midrule
+mean, all 13 heads & without & \cellcolor{blue!12}0.20 & \cellcolor{blue!15}0.25 & pending & \cellcolor{blue!12}0.20 & \cellcolor{blue!35}0.58 & pending & \cellcolor{blue!8}0.13 & \cellcolor{blue!19}0.31 & pending \\
+ & with & \cellcolor{blue!17}0.29 & \cellcolor{blue!17}0.28 & pending & \cellcolor{blue!17}0.29 & \cellcolor{blue!42}0.70 & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!21}0.35 & pending \\
 \bottomrule
 \end{tabular}}
-\caption{\textbf{ROAD++ detection: the agent orientation (\texttt{--pr\_heading}) primitive.} Every agent's yaw rate in the world frame (\texttt{yaw\_l>c} / \texttt{yaw\_r>c}: turning left / right faster than $c$ = 0.05--0.4 rad/s) and its heading relative to the ego (same / oncoming / left / right), from its lidar box; the same atoms for every model. Detection setting of Table~\ref{tab:roadpp-detect}; $^\dagger$: test FA above 1.5$\times$ the budget.}
+\caption{\textbf{ROAD++ detection: the agent orientation (\texttt{--pr\_heading}) primitive.} Every agent's yaw rate in the world frame (\texttt{yaw\_l>c} / \texttt{yaw\_r>c}: turning left / right faster than $c$ = 0.05--0.4 rad/s) and its heading relative to the ego (same / oncoming / left / right), from its lidar box; the same atoms for every model. Detection as in Table~\ref{tab:roadpp-detect}; means over the heads with both settings (superscript: fewer heads so far); $^\dagger$: test FA above 1.5$\times$ the budget.}
 \label{tab:roadpp-heading}
 \end{table}
 
