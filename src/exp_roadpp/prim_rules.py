@@ -3459,6 +3459,11 @@ def main():
                         help="(2026-12-16) perception-only inputs: drop every annotated label atom (actions, locations, "
                              "traffic-light colours, the ego's labels) for the rules and the baselines; boxes, tracks, "
                              "classes, lidar quantities and the ego's odometry stay")
+    parser.add_argument("--pr_sel_diag", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-16, with --pr_r_mode precise) diagnosis only: why the precise R misses onsets - "
+                             "the kept rules that detect val onsets R misses, the reason each is not in R, and their "
+                             "test events (reported, never used); JSON r_select_diag")
+    parser.add_argument("--pr_sel_diag_top", type=int, default=40, help="rules listed by --pr_sel_diag")
     parser.add_argument("--pr_own_labels", type=str, default="auto", choices=["auto", "drop", "keep"],
                         help="(2026-12-15) the target's own action labels as atoms (ego heads: every ego:<AV label>; "
                              "agent heads: self:<action label or family>; with their ranges, past and negations; the "
@@ -5646,6 +5651,7 @@ def main():
                 det_c.append(ds_)
                 evc[ci] = ev_of(lambda k_: vfr[k_][0][:, ci])
             eprec_c = evc[:, 0] / np.maximum(evc[:, 0] + evc[:, 1], 1)
+            _sel_log = {}               # (2026-12-16) per hp: the greedy's choice, its failed tries and why it stopped
             def _build(hp):              # (2026-12-10) one hp: greedy cover + merge
                 elig = [ci for ci in range(len(cand_)) if eprec_c[ci] >= hp and vids_c[ci] >= args.pr_hp_videos]
                 if elig:
@@ -5656,11 +5662,13 @@ def main():
                 cur = [np.zeros(len(F_), bool) for F_, _o, _a in vfr]
                 cur_acc = [0, 0, 0, n_on_v, 1]
                 tried_ = set()
+                fails_, stop_ = {}, f"rule cap ({args.pr_hp_max})"
                 while len(sel_) < args.pr_hp_max:
                     gains = sorted(((len(det_c[ci] - covered), eprec_c[ci], ci) for ci in elig if ci not in tried_),
                                    reverse=True)
                     gains = [g for g in gains if g[0] >= args.pr_min_val_onsets]
                     if not gains:
+                        stop_ = f"no eligible rule adds >= {args.pr_min_val_onsets} new val onsets"
                         break
                     took = False
                     for g_, _p, ci in gains[:20]:
@@ -5673,8 +5681,12 @@ def main():
                             cur_acc = acc
                             took = True
                             break
+                        fails_[ci] = round(acc[0] / max(acc[0] + acc[1], 1), 3)
                     if not took:
+                        stop_ = (f"the top {min(20, len(gains))} by new val onsets all drop the union below hp "
+                                 f"({len(gains) - min(20, len(gains))} eligible rules with new onsets not tried)")
                         break
+                _sel_log[hp] = {"sel": list(sel_), "fails": dict(fails_), "stop": stop_}
                 # merge: rules that differ only in cuts / windows -> one rule over OR literals, if it stays precise
                 R_hp = [dict(cand_[ci], val_precision=float(eprec_c[ci])) for ci in sel_]
                 merged_n = 0
@@ -5718,8 +5730,114 @@ def main():
                       f"precision {hp_rep['R_val'][1]:.3f}; {time.time() - t_hp:.0f} s", flush=True)
                 return out_R, hp_rep
 
+            def _sel_diag(hp, log_):     # (2026-12-16, the user) why R misses onsets: DIAGNOSIS ONLY (R unchanged;
+                # test numbers are reported, never used). Per kept rule (all-atom literals, as R's candidates) that
+                # detects a val onset R misses: its val event precision / videos / onsets, the reason it is not in R
+                # (event precision < hp, videos < min, too few new onsets, the union's precision would drop below hp,
+                # or the greedy stopped before trying it), and its test events alone.
+                t_d = time.time()
+                sel_ = log_["sel"]
+                fails_ = log_["fails"]
+                covered = set().union(*[det_c[ci] for ci in sel_]) if sel_ else set()
+                all_on = {(k_, j) for k_, (_F, o_, _a) in enumerate(vfr) for j in range(len(o_))}
+                missed = all_on - covered
+                risk_v = max(int(evc[0, 4]) / FPS / 60, 1e-9) if len(evc) else 1e-9
+
+                def reason(ci):
+                    if ci in sel_:
+                        return "in R"
+                    if eprec_c[ci] < hp:
+                        return "event precision < hp"
+                    if vids_c[ci] < args.pr_hp_videos:
+                        return f"videos < {args.pr_hp_videos}"
+                    if len(det_c[ci] - covered) < args.pr_min_val_onsets:
+                        return f"new val onsets < {args.pr_min_val_onsets}"
+                    if ci in fails_:
+                        return "union precision would drop below hp"
+                    return "not tried (greedy stopped)"
+
+                def pbin(p):
+                    return ">= hp" if p >= hp else ">= 0.75" if p >= 0.75 else ">= 0.5" if p >= 0.5 else "< 0.5"
+                hit = [ci for ci in range(len(cand_)) if det_c[ci] & missed]
+                best_of = {}                # missed val onset -> its candidate of the highest val event precision
+                for ci in hit:
+                    for oj in det_c[ci] & missed:
+                        if oj not in best_of or eprec_c[ci] > eprec_c[best_of[oj]]:
+                            best_of[oj] = ci
+                val_by = Counter()
+                for oj in missed:
+                    ci = best_of.get(oj)
+                    val_by["no kept rule" if ci is None else f"{reason(ci)} | val event precision {pbin(eprec_c[ci])}"] += 1
+                top = sorted(hit, key=lambda ci: (-len(det_c[ci] & missed) * eprec_c[ci], -eprec_c[ci]))
+                top = top[:args.pr_sel_diag_top]
+                use = sorted(set(sel_) | set(top))
+                pos_ = {ci: i for i, ci in enumerate(use)}
+                t_det = {ci: set() for ci in use}
+                t_acc = {ci: [0, 0, 0, 0, 0] for ci in use}
+                t_all = set()
+                with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                    for vid, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["test"]):
+                        t_all.update((str(vid), j) for j in range(len(o_)))
+                        if not use:
+                            continue
+                        Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                        a_ = np.asarray(a_, bool)
+                        F_ = np.stack([fires(cand_[ci], "test", Xf, Bf) for ci in use], 1) & ~a_[:, None]
+                        for ci in use:
+                            f_ = F_[:, pos_[ci]]
+                            t_det[ci].update((str(vid), j) for j, o in enumerate(o_)
+                                             if f_[max(0, o - L_):max(0, o - MIN_LEAD)].any())
+                            t_acc[ci] = [x + y for x, y in zip(t_acc[ci], event_counts(f_, o_, a_, args.pr_episode_gap, L_))]
+                t_cov = set().union(*[t_det[ci] for ci in sel_]) if sel_ else set()
+                t_missed = t_all - t_cov
+                risk_t = max((t_acc[use[0]][4] if use else 0) / FPS / 60, 1e-9)
+                t_best = {}
+                for ci in top:
+                    for oj in t_det[ci] & t_missed:
+                        if oj not in t_best or eprec_c[ci] > eprec_c[t_best[oj]]:
+                            t_best[oj] = ci
+                test_by = Counter()
+                for oj in t_missed:
+                    ci = t_best.get(oj)
+                    test_by["no listed rule" if ci is None else f"{reason(ci)} | val event precision {pbin(eprec_c[ci])}"] += 1
+                rows_ = [{"rule": rule_text(cand_[ci]), "reason": reason(ci),
+                          "val_event_precision": round(float(eprec_c[ci]), 3), "val_videos": int(vids_c[ci]),
+                          "val_onsets": len(det_c[ci]), "val_new": len(det_c[ci] & missed),
+                          "val_fa_min": round(float(evc[ci, 1]) / risk_v, 3),
+                          "union_precision_if_added": fails_.get(ci),
+                          "test_event_precision": round(t_acc[ci][0] / max(t_acc[ci][0] + t_acc[ci][1], 1), 3),
+                          "test_onsets": len(t_det[ci]), "test_new": len(t_det[ci] & t_missed),
+                          "test_fa_min": round(t_acc[ci][1] / risk_t, 3)} for ci in top]
+                rep_ = {"hp": hp, "R_rules": len(sel_), "R_source": "precise" if sel_ else "compression (precise R empty)",
+                        "stop": log_["stop"], "candidates": len(cand_), "val_onsets": len(all_on),
+                        "val_covered": len(covered), "val_missed": len(missed), "val_missed_by": dict(val_by.most_common()),
+                        "candidates_hitting_missed": len(hit), "test_onsets": len(t_all), "test_covered_by_R": len(t_cov),
+                        "test_missed_by": dict(test_by.most_common()), "rules": rows_, "time_s": round(time.time() - t_d)}
+                print(f"[Prim] R selection diagnosis (hp {hp}, R {len(sel_)} rules, stop: {log_['stop']}): val onsets "
+                      f"{len(all_on)}, R covers {len(covered)}; missed {len(missed)} by their best kept rule: "
+                      + "; ".join(f"{k}: {v}" for k, v in val_by.most_common()) + f". Test: {len(t_all)} onsets, R "
+                      f"covers {len(t_cov)}; missed by the listed rules: "
+                      + "; ".join(f"{k}: {v}" for k, v in test_by.most_common()) + f"; {rep_['time_s']} s", flush=True)
+                for r_ in rows_[:10]:
+                    print(f"[Prim]   {r_['reason']:38s} val P {r_['val_event_precision']:.2f} new {r_['val_new']:2d}/"
+                          f"{r_['val_onsets']:2d} vids {r_['val_videos']:2d} FA {r_['val_fa_min']:.2f} | test P "
+                          f"{r_['test_event_precision']:.2f} new {r_['test_new']:2d}/{r_['test_onsets']:2d} FA "
+                          f"{r_['test_fa_min']:.2f} | {r_['rule']}", flush=True)
+                return rep_
+
+            def _diag_safe(hp):
+                if args.pr_sel_diag != "True" or hp not in _sel_log:
+                    return
+                try:
+                    inv_rep["r_select_diag"] = _sel_diag(hp, _sel_log[hp])
+                except Exception as e_:     # a diagnosis: never the run's end
+                    print(f"[Prim] R selection diagnosis FAILED: {e_!r}", flush=True)
+                    inv_rep["r_select_diag"] = {"error": repr(e_)}
+
             if not args.pr_hp_select:
-                return _build(args.pr_hp_prec)
+                out_ = _build(args.pr_hp_prec)
+                _diag_safe(args.pr_hp_prec)
+                return out_
             # (2026-12-10, A2) hp chosen on val: at eps 0.3 the true rule's val event precision is 0.89 < 0.9, and the
             # fixed hp left only narrow variants (rho 0.9: test recall 0.08). Per hp of the grid the precise R is
             # built; the one with the highest val F-beta of event recall and precision wins (--pr_hp_beta; ties: the
@@ -5737,6 +5855,7 @@ def main():
                                       "val_fa_min": r_["R_val"][2], "R": r_["R"], "score": sc_}
                                      for sc_, h_, _o, r_ in tried_hp]
             best_[3]["hp_chosen"] = best_[1]
+            _diag_safe(best_[1])
             print(f"[Prim] precision-first R, hp chosen on val (--pr_hp_select {args.pr_hp_select}): {best_[1]} ("
                   + "; ".join(f"{h_}: F{args.pr_hp_beta:g} {sc_:.3f}" for sc_, h_, _o, _r in tried_hp) + ")", flush=True)
             return best_[2], best_[3]
@@ -7470,6 +7589,22 @@ def main():
         for rec in rd_["rules"]:
             md.append(f"- {rec['rule']}: " + "; ".join(
                 f"{x['pattern']} {x['prec']:.2f} ({x['pos']})" for x in rec["table"].get("val", []) if x["pos"] + x["neg"]))
+    sd_ = (inv_rep or {}).get("r_select_diag")
+    if sd_ and sd_.get("rules") is not None:    # (2026-12-16) why R misses onsets (diagnosis only)
+        md += ["", f"## R selection diagnosis (hp {sd_['hp']}, R {sd_['R_rules']} rules from {sd_['R_source']}; "
+                   f"greedy stop: {sd_['stop']})", "",
+               f"Val: {sd_['val_onsets']} onsets, R covers {sd_['val_covered']}; the missed ones by the reason of their "
+               f"best kept rule (highest val event precision): "
+               + "; ".join(f"{k}: {v}" for k, v in sd_["val_missed_by"].items()) + ".",
+               "", f"Test (reported only): {sd_['test_onsets']} onsets, R covers {sd_['test_covered_by_R']}; the missed "
+               f"ones by the listed rules: " + "; ".join(f"{k}: {v}" for k, v in sd_["test_missed_by"].items()) + ".", "",
+               "| rule | why not in R | val event P | val new / onsets | videos | val FA/min | union P if added | "
+               "test event P | test new / onsets | test FA/min |", "|---|---|---|---|---|---|---|---|---|---|"]
+        md += [f"| {r['rule']} | {r['reason']} | {r['val_event_precision']:.2f} | {r['val_new']} / {r['val_onsets']} | "
+               f"{r['val_videos']} | {r['val_fa_min']:.2f} | "
+               f"{'-' if r['union_precision_if_added'] is None else format(r['union_precision_if_added'], '.2f')} | "
+               f"{r['test_event_precision']:.2f} | {r['test_new']} / {r['test_onsets']} | {r['test_fa_min']:.2f} |"
+               for r in sd_["rules"]]
     tag_ = ("_truth" if truth and truth["cands"] else "") + ("_bk" if bk else "") + ("_inv" if inv else "") \
         + (f"_w{WINDOW}" if args.pr_window > 0 else "") \
         + ("_ac" if ac else "") \
@@ -7491,7 +7626,7 @@ def main():
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "tag": args.pr_tag, "args": args_json(args), "fps": FPS,     # (2026-12-15)
                    "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
-                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "gbm_top": gbm_top, "refine": refine_rep, "rule_diag": inv_rep.get("rule_diag") if inv_rep else None, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
+                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "gbm_top": gbm_top, "refine": refine_rep, "rule_diag": inv_rep.get("rule_diag") if inv_rep else None, "r_select_diag": inv_rep.get("r_select_diag") if inv_rep else None, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
                    "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}

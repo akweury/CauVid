@@ -18,7 +18,8 @@ from pathlib import Path
 HEADS = ["Car:Stop", "Car:Brake", "Car:MovAway", "Car:MovTow", "Car:TurRht", "Car:TurLft", "Car:IncatRht",
          "Ped:Xing", "Ped:Mov", "Ped:MovTow", "Ped:Wait2X", "AV-Stop", "AV-Mov"]
 WINDOWS = [("f3", r"forecast\\$[o{-}4, o{-}2)$\,s"), ("3", r"anticipate\\$[o{-}2, o)$\,s"),
-           ("d3", r"detect\\$[o, o{+}2)$\,s")]
+           ("d3", r"detect\\$[o, o{+}2)$\,s")]           # with annotated labels (+3D, no orientation)
+PWINDOWS = [("f3hp", WINDOWS[0][1]), ("3hp", WINDOWS[1][1]), ("d3hp", WINDOWS[2][1])]   # (2026-12-16) perception
 MODELS = [("rules", "rules"), ("hgb", "GBM"), ("former", "Transformer")]
 BUDGETS = (0.25, 1.0)
 OVER = 1.5                  # test FA above OVER x budget: the val threshold did not transfer (marked)
@@ -100,18 +101,18 @@ def shade(v):
     return f"\\cellcolor{{blue!{round(max(0.0, min(v, 1.0)) * 60)}}}"
 
 
-def window_table(runs):
+def window_table(runs, windows=PWINDOWS, label="tab:roadpp-window", inputs="perception"):
     """Experiment 1: rows = metric blocks x models, columns = alarm windows; mean over the heads run so far."""
     n_all = len(HEADS)
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{6pt}",
          r"\begin{tabular}{l ccc}", r"\toprule",
-         "model & " + " & ".join(r"\shortstack{" + t + "}" for _, t in WINDOWS) + r" \\", r"\midrule"]
+         "model & " + " & ".join(r"\shortstack{" + t + "}" for _, t in windows) + r" \\", r"\midrule"]
     over = {}
     for metric, title in [(0.25, "recall at 0.25 FA/min"), (1.0, "recall at 1 FA/min"), ("ap", "frame AP")]:
         L.append(rf"\multicolumn{{4}}{{l}}{{\emph{{{title}}}}} \\")
         for model, mname in MODELS:
             cells = []
-            for s, _ in WINDOWS:
+            for s, _ in windows:
                 vals = [cell(runs, h, s, model, metric) for h in HEADS]
                 got = [v for v in vals if v is not None and v[0] is not None]
                 if not got:
@@ -128,19 +129,33 @@ def window_table(runs):
         if metric != "ap":
             L.append(r"\midrule")
     L += [r"\bottomrule", r"\end{tabular}"]
-    wname = {s: t.split("\\\\")[0] for s, t in WINDOWS}
+    wname = {s: t.split("\\\\")[0] for s, t in windows}
     ov = "; ".join(f"{m} {wname[s]} @{b:g}: {n}" for (m, s, b), n in sorted(over.items())) or "none"
-    L.append(r"\caption{\textbf{ROAD++, why not forecast: what the models detect per alarm window} (+3D). An onset $o$ "
-             r"is detected by an alarm in the window (+3D without the orientation states, in every window); mean over the " + str(n_all) + r" heads (" + ", ".join(HEADS) +
-             r"; superscript: heads run so far). Thresholds on val, metrics on test; rules = R + timing corrector. "
-             r"Same inputs in every window; detect: the target's own action labels are not inputs. Heads whose test "
-             r"FA exceeds " + f"{OVER:g}" + r"$\times$ the budget: " + ov + r".}")
-    L += [r"\label{tab:roadpp-window}", r"\end{table}"]
+    if inputs == "perception":
+        what = (r"\textbf{ROAD++, why not forecast: what the models detect per alarm window} (perception-only "
+                r"inputs: boxes, tracks, classes, lidar 3D and orientation, ego odometry; no annotated label). ")
+    else:
+        what = (r"\textbf{ROAD++ with annotated labels as inputs, per alarm window} (+3D without the orientation "
+                r"states; detect: the target's own action labels are not inputs). ")
+    L.append(r"\caption{" + what + r"An onset $o$ is detected by an alarm in the window; mean over the " + str(n_all)
+             + r" heads (" + ", ".join(HEADS) + r"; superscript: heads run so far). Thresholds on val, metrics on "
+             r"test; rules = R + timing corrector. Same inputs in every window. Heads whose test FA exceeds " + f"{OVER:g}"
+             + r"$\times$ the budget: " + ov + r".}")
+    L += [r"\label{" + label + "}", r"\end{table}"]
     return L
 
 
-def detect_table(runs, s="d3h", s_boxes="db"):
-    """Experiment 2: detection of the current state per head (+3D), a mean row, and the boxes-only mean."""
+def pick_setting(runs, h, settings):
+    """The first setting of `settings` run on head h (rules + GBM or + Transformer); None: none."""
+    for s in settings:
+        if (h, s, "hgb") in runs or (h, s, "former") in runs:
+            return s
+    return None
+
+
+def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect", inputs="perception"):
+    """Experiment 2: detection of the current state per head, a mean row, and the boxes-only mean. s / s_boxes: the
+    settings in order of preference per head (a head on a later one is marked)."""
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{3pt}",
          r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l rr ccc ccc ccc}", r"\toprule",
          r" & & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{recall at 1 FA/min} & "
@@ -148,13 +163,18 @@ def detect_table(runs, s="d3h", s_boxes="db"):
          r"\cmidrule(lr){4-6}\cmidrule(lr){7-9}\cmidrule(lr){10-12}",
          r"head & onsets & rules & " + " & ".join(["rules & GBM & Transf."] * 3) + r" \\", r"\midrule"]
     sums = {}
+    n_fb = 0
     for h in HEADS:
-        r0 = runs.get((h, s, "hgb")) or runs.get((h, s, "former"))
-        if r0 is None:
+        sh = pick_setting(runs, h, s)
+        if sh is None:
             continue
-        row = [h, str(r0["test_onsets"] or "?"), str(r0["n_rules"])]
+        r0 = runs.get((h, sh, "hgb")) or runs.get((h, sh, "former"))
+        n_r = r0["n_rules"]
+        mark = "" if sh == s[0] else r"$^\ast$"
+        n_fb += bool(mark)
+        row = [h + mark, str(r0["test_onsets"] or "?"), str(n_r)]
         for metric in (0.25, 1.0, "ap"):
-            vals = [cell(runs, h, s, m, metric) for m, _ in MODELS]
+            vals = [cell(runs, h, sh, m, metric) for m, _ in MODELS]
             ok = [v[0] for v in vals if v is not None and v[0] is not None   # (best within the budget only)
                   and (metric == "ap" or v[1] <= OVER * metric)]
             best = max(ok, default=None)
@@ -164,7 +184,7 @@ def detect_table(runs, s="d3h", s_boxes="db"):
                     continue
                 sums.setdefault((m, metric), []).append(v[0])
                 txt = f"{v[0]:.2f}"
-                if m == "rules" and metric != "ap" and r0["n_rules"] == 0:
+                if m == "rules" and metric != "ap" and n_r == 0:
                     txt = "--"
                 if best and v[0] == best and best > 0 and (metric == "ap" or v[1] <= OVER * metric):
                     txt = r"\textbf{" + txt + "}"
@@ -183,20 +203,27 @@ def detect_table(runs, s="d3h", s_boxes="db"):
     row = [r"mean, 2D boxes only", "", ""]
     for metric in (0.25, 1.0, "ap"):
         for m, _ in MODELS:
-            v = [cell(runs, h, s_boxes, m, metric) for h in HEADS]
+            v = [cell(runs, h, pick_setting(runs, h, s_boxes), m, metric) for h in HEADS
+                 if pick_setting(runs, h, s_boxes)]
             v = [x[0] for x in v if x is not None and x[0] is not None]
             row.append("pending" if not v else shade(sum(v) / len(v)) + f"{sum(v) / len(v):.2f}"
                        + ("" if len(v) == len(HEADS) else f"$^{{{len(v)}}}$"))
     L.append(" & ".join(row) + r" \\")
     L += [r"\bottomrule", r"\end{tabular}}"]
-    L.append(r"\caption{\textbf{ROAD++, detection of the current state} (+3D, with every agent's orientation, "
-             r"Table~\ref{tab:roadpp-heading}): an onset $o$ is detected by an alarm in "
-             r"$[o, o{+}2)$\,s; the target's own action labels are not inputs (its location labels, the other agents' "
-             r"labels and the 3D motion are). 2D boxes only: no 3D, no orientation. Onsets: test; rules: the size of R. Thresholds on val, metrics on test; "
-             r"rules = R + timing corrector (one operating point: the same alarms at every budget). Bold: best per "
-             r"block within the budget; $^\dagger$: test FA above " + f"{OVER:g}" + r"$\times$ the budget; --: no rule passes val "
-             r"(counted as 0); superscript: heads run so far.}")
-    L += [r"\label{tab:roadpp-detect}", r"\end{table}"]
+    if inputs == "perception":
+        what = (r"\textbf{ROAD++, detection of the current state from perception only}: boxes, tracks and classes, "
+                r"lidar 3D quantities and every agent's orientation, the ego's odometry; no annotated label is an "
+                r"input (Table~\ref{tab:roadpp-nolabels}). ")
+    else:
+        what = (r"\textbf{ROAD++ with annotated labels as inputs, detection of the current state} (+3D, with every "
+                r"agent's orientation): the target's own action labels are not inputs (its location labels, the other "
+                r"agents' labels and the 3D motion are). ")
+    L.append(r"\caption{" + what + r"An onset $o$ is detected by an alarm in $[o, o{+}2)$\,s. 2D boxes only: no 3D, no "
+             r"orientation. Onsets: test; rules: the size of R. Thresholds on val, metrics on test; rules = R + timing "
+             r"corrector" + (r"; $^\ast$: a fallback setting" if n_fb else "") + r". Bold: best "
+             r"per block within the budget; $^\dagger$: test FA above " + f"{OVER:g}" + r"$\times$ the budget; --: "
+             r"no rule passes val (counted as 0); superscript: heads run so far.}")
+    L += [r"\label{" + label + "}", r"\end{table}"]
     return L
 
 
@@ -217,7 +244,7 @@ REFINE_DESC = (r"The rules' thresholds learned after the search (\texttt{--pr\_r
 
 def ablation_table(runs, base="d3", new="d3h", what=r"agent orientation (\texttt{--pr\_heading})",
                    label="tab:roadpp-heading", desc=HEADING_DESC, cols=("without", "with"), head_col="orientation",
-                   focus=("Car:TurRht", "Car:TurLft", "Car:IncatRht")):
+                   focus=("Car:TurRht", "Car:TurLft", "Car:IncatRht"), ref="tab:roadpp-detect-labels"):
     """(2026-12-16) A primitive ablation on detection: the focus heads one by one, then the mean over the other heads
     run with `new` and over all of them (means over the heads with both settings of that model)."""
     run_heads = [h for h in HEADS if (h, new, "hgb") in runs or (h, new, "former") in runs]
@@ -264,7 +291,7 @@ def ablation_table(runs, base="d3", new="d3h", what=r"agent orientation (\texttt
         L.append(r"\midrule" if gi < len(groups) - 1 else r"\bottomrule")
     L += [r"\end{tabular}}"]
     L.append(r"\caption{\textbf{ROAD++ detection: the " + what + r" primitive.} " + desc + r"; the same atoms "
-             r"for every model. Detection as in Table~\ref{tab:roadpp-detect}; means over the heads with both "
+             r"for every model. Detection as in Table~\ref{" + ref + r"}; means over the heads with both "
              r"settings (superscript: fewer heads so far); $^\dagger$: test FA above " + f"{OVER:g}"
              + r"$\times$ the budget.}")
     L += [r"\label{" + label + "}", r"\end{table}"]
@@ -281,17 +308,26 @@ def main():
     have = sorted({(s, m) for (_h, s, m) in runs})
     print("[det_table] runs:", ", ".join(f"{s}/{m}: {sum(1 for k in runs if k[1] == s and k[2] == m)}"
                                          for s, m in have))
-    out = ["% (generated by scripts/roadpp_det_table.py; do not edit by hand)"] + window_table(runs) + [""] \
-        + detect_table(runs) + [""] + ablation_table(runs) + [""] \
+    pfocus = ("Car:MovAway", "Car:MovTow", "Ped:Xing", "Ped:Wait2X")
+    out = ["% (generated by scripts/roadpp_det_table.py; do not edit by hand)",
+           "% perception-only inputs (the default since 2026-12-16)"] \
+        + window_table(runs) + [""] + detect_table(runs) + [""] \
+        + ablation_table(runs, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
+                         label="tab:roadpp-nolabels", desc=NOLABEL_DESC, cols=("with labels", "perception only"),
+                         head_col="input", focus=pfocus, ref="tab:roadpp-detect") + [""] \
+        + ablation_table(runs, base="d3hp", new="d3hps", what=r"two-sided ladder (\texttt{--pr\_two\_sided}), "
+                         r"perception only", label="tab:roadpp-twosided-p", desc=TWO_SIDED_DESC,
+                         cols=("heading", "+ two-sided"), head_col="atoms", focus=pfocus, ref="tab:roadpp-detect") \
+        + ["", "% ---- appendix: annotated labels as inputs (the runs before 2026-12-16) ----"] \
+        + window_table(runs, WINDOWS, label="tab:roadpp-window-labels", inputs="labels") + [""] \
+        + detect_table(runs, s=("d3h",), s_boxes=("db",), label="tab:roadpp-detect-labels", inputs="labels") + [""] \
+        + ablation_table(runs, label="tab:roadpp-heading") + [""] \
         + ablation_table(runs, base="d3h", new="d3hs", what=r"two-sided ladder (\texttt{--pr\_two\_sided})",
                          label="tab:roadpp-twosided", desc=TWO_SIDED_DESC, cols=("heading", "+ two-sided"),
                          head_col="atoms", focus=("Car:MovAway", "Car:MovTow", "Ped:MovTow", "Ped:Mov")) + [""] \
         + ablation_table(runs, base="d3h", new="d3hr", what=r"threshold refinement (\texttt{--pr\_refine})",
                          label="tab:roadpp-refine", desc=REFINE_DESC, cols=("fixed cuts", "refined"),
-                         head_col="thresholds", focus=("Car:MovAway", "Car:MovTow")) + [""] \
-        + ablation_table(runs, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
-                         label="tab:roadpp-nolabels", desc=NOLABEL_DESC, cols=("with labels", "perception only"),
-                         head_col="input", focus=("Car:MovAway", "Car:MovTow", "Ped:Xing", "Ped:Wait2X"))
+                         head_col="thresholds", focus=("Car:MovAway", "Car:MovTow"))
     Path(a.tex).write_text("\n".join(out) + "\n")
     print(f"[det_table] -> {a.tex}")
 
