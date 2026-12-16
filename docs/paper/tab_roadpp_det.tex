@@ -38,10 +38,10 @@ Transformer & \cellcolor{blue!6}0.10 & \cellcolor{blue!10}0.16 & \cellcolor{blue
 \cmidrule(lr){4-6}\cmidrule(lr){7-9}\cmidrule(lr){10-12}
 head & onsets & rules & rules & GBM & Transf. & rules & GBM & Transf. & rules & GBM & Transf. \\
 \midrule
-Car:Stop & 52 & 8 & \cellcolor{blue!22}\textbf{0.37} & \cellcolor{blue!12}0.19 & pending & \cellcolor{blue!22}0.37 & \cellcolor{blue!43}\textbf{0.71} & pending & \cellcolor{blue!8}0.14 & \cellcolor{blue!26}\textbf{0.44} & pending \\
+Car:Stop & 52 & 8 & \cellcolor{blue!22}\textbf{0.37} & \cellcolor{blue!12}0.19 & \cellcolor{blue!9}0.15 & \cellcolor{blue!22}0.37 & \cellcolor{blue!43}\textbf{0.71} & \cellcolor{blue!36}0.60 & \cellcolor{blue!8}0.14 & \cellcolor{blue!26}\textbf{0.44} & \cellcolor{blue!24}0.41 \\
 Car:Brake & 79 & 12 & \cellcolor{blue!17}\textbf{0.29} & \cellcolor{blue!7}0.11 & pending & \cellcolor{blue!17}0.29 & \cellcolor{blue!29}\textbf{0.48} & pending & \cellcolor{blue!6}0.10 & \cellcolor{blue!14}\textbf{0.24} & pending \\
 Car:MovAway & 61 & 10 & \cellcolor{blue!12}0.20 & \cellcolor{blue!30}\textbf{0.49} & pending & \cellcolor{blue!12}0.20 & \cellcolor{blue!54}\textbf{0.90} & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!36}\textbf{0.60} & pending \\
-Car:MovTow & 25 & 3 & \cellcolor{blue!14}0.24 & \cellcolor{blue!41}\textbf{0.68} & pending & \cellcolor{blue!14}0.24 & \cellcolor{blue!53}\textbf{0.88} & pending & \cellcolor{blue!3}0.05 & \cellcolor{blue!18}\textbf{0.30} & pending \\
+Car:MovTow & 25 & 3 & \cellcolor{blue!14}0.24 & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!19}0.32 & \cellcolor{blue!14}0.24 & \cellcolor{blue!53}\textbf{0.88} & \cellcolor{blue!43}0.72 & \cellcolor{blue!3}0.05 & \cellcolor{blue!18}0.30 & \cellcolor{blue!27}\textbf{0.45} \\
 Car:TurRht & 22 & 4 & \cellcolor{blue!19}0.32 & \cellcolor{blue!22}\textbf{0.36} & \cellcolor{blue!11}0.18 & \cellcolor{blue!19}0.32 & \cellcolor{blue!44}\textbf{0.73} & \cellcolor{blue!38}0.64 & \cellcolor{blue!10}0.16 & \cellcolor{blue!11}0.19 & \cellcolor{blue!18}\textbf{0.30} \\
 Car:TurLft & 12 & 2 & \cellcolor{blue!40}\textbf{0.67} & \cellcolor{blue!25}0.42 & \cellcolor{blue!25}0.42 & \cellcolor{blue!40}0.67 & \cellcolor{blue!55}\textbf{0.92} & \cellcolor{blue!55}\textbf{0.92} & \cellcolor{blue!10}0.17 & \cellcolor{blue!6}0.10 & \cellcolor{blue!24}\textbf{0.40} \\
 Car:IncatRht & 19 & 0 & \cellcolor{blue!0}-- & \cellcolor{blue!6}0.11 & \cellcolor{blue!9}\textbf{0.16} & \cellcolor{blue!0}-- & \cellcolor{blue!22}\textbf{0.37} & \cellcolor{blue!9}0.16 & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.02 & \cellcolor{blue!2}\textbf{0.03} \\
@@ -52,7 +52,7 @@ Ped:Wait2X & 19 & 2 & \cellcolor{blue!3}0.05 & \cellcolor{blue!6}\textbf{0.11} &
 AV-Stop & 31 & 5 & \cellcolor{blue!37}0.61 & \cellcolor{blue!39}\textbf{0.65} & pending & \cellcolor{blue!37}0.61 & \cellcolor{blue!60}\textbf{1.00} & pending & \cellcolor{blue!27}0.45 & \cellcolor{blue!46}\textbf{0.77} & pending \\
 AV-Mov & 54 & 6 & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!14}\textbf{0.24} & pending & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!37}\textbf{0.61} & pending & \cellcolor{blue!24}0.40 & \cellcolor{blue!41}\textbf{0.69} & pending \\
 \midrule
-\textbf{mean} &  &  & \cellcolor{blue!17}0.29 & \cellcolor{blue!17}0.28 & \cellcolor{blue!15}0.25$^{3}$ & \cellcolor{blue!17}0.29 & \cellcolor{blue!42}0.70 & \cellcolor{blue!34}0.57$^{3}$ & \cellcolor{blue!10}0.16 & \cellcolor{blue!21}0.35 & \cellcolor{blue!15}0.24$^{3}$ \\
+\textbf{mean} &  &  & \cellcolor{blue!17}0.29 & \cellcolor{blue!17}0.28 & \cellcolor{blue!15}0.25$^{5}$ & \cellcolor{blue!17}0.29 & \cellcolor{blue!42}0.70 & \cellcolor{blue!36}0.61$^{5}$ & \cellcolor{blue!10}0.16 & \cellcolor{blue!21}0.35 & \cellcolor{blue!19}0.32$^{5}$ \\
 mean, 2D boxes only &  &  & \cellcolor{blue!10}0.17 & \cellcolor{blue!13}0.21 & \cellcolor{blue!11}0.18 & \cellcolor{blue!10}0.17 & \cellcolor{blue!33}0.56 & \cellcolor{blue!25}0.42 & \cellcolor{blue!7}0.11 & \cellcolor{blue!16}0.26 & \cellcolor{blue!14}0.23 \\
 \bottomrule
 \end{tabular}}
@@ -80,11 +80,11 @@ Car:TurLft & without & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellco
 Car:IncatRht & without & \cellcolor{blue!0}0.00 & \cellcolor{blue!3}0.05 & \cellcolor{blue!3}0.05 & \cellcolor{blue!0}0.00 & \cellcolor{blue!3}0.05 & \cellcolor{blue!3}0.05 & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.01 & \cellcolor{blue!1}0.01 \\
  & with & \cellcolor{blue!0}0.00 & \cellcolor{blue!6}0.11 & \cellcolor{blue!9}0.16 & \cellcolor{blue!0}0.00 & \cellcolor{blue!22}0.37 & \cellcolor{blue!9}0.16 & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.02 & \cellcolor{blue!2}0.03 \\
 \midrule
-mean, other 10 heads & without & \cellcolor{blue!16}0.26 & \cellcolor{blue!18}0.31 & pending & \cellcolor{blue!16}0.26 & \cellcolor{blue!44}0.74 & pending & \cellcolor{blue!10}0.17 & \cellcolor{blue!24}0.40 & pending \\
- & with & \cellcolor{blue!17}0.28 & \cellcolor{blue!17}0.28 & pending & \cellcolor{blue!17}0.28 & \cellcolor{blue!43}0.71 & pending & \cellcolor{blue!10}0.17 & \cellcolor{blue!26}0.43 & pending \\
+mean, other 10 heads & without & \cellcolor{blue!16}0.26 & \cellcolor{blue!18}0.31 & \cellcolor{blue!11}0.19$^{2}$ & \cellcolor{blue!16}0.26 & \cellcolor{blue!44}0.74 & \cellcolor{blue!38}0.63$^{2}$ & \cellcolor{blue!10}0.17 & \cellcolor{blue!24}0.40 & \cellcolor{blue!23}0.39$^{2}$ \\
+ & with & \cellcolor{blue!17}0.28 & \cellcolor{blue!17}0.28 & \cellcolor{blue!14}0.24$^{2}$ & \cellcolor{blue!17}0.28 & \cellcolor{blue!43}0.71 & \cellcolor{blue!39}0.66$^{2}$ & \cellcolor{blue!10}0.17 & \cellcolor{blue!26}0.43 & \cellcolor{blue!26}0.43$^{2}$ \\
 \midrule
-mean, all 13 heads & without & \cellcolor{blue!12}0.20 & \cellcolor{blue!15}0.25 & \cellcolor{blue!12}0.20$^{3}$ & \cellcolor{blue!12}0.20 & \cellcolor{blue!35}0.58 & \cellcolor{blue!29}0.48$^{3}$ & \cellcolor{blue!8}0.13 & \cellcolor{blue!19}0.31 & \cellcolor{blue!8}0.13$^{3}$ \\
- & with & \cellcolor{blue!17}0.29 & \cellcolor{blue!17}0.28 & \cellcolor{blue!15}0.25$^{3}$ & \cellcolor{blue!17}0.29 & \cellcolor{blue!42}0.70 & \cellcolor{blue!34}0.57$^{3}$ & \cellcolor{blue!10}0.16 & \cellcolor{blue!21}0.35 & \cellcolor{blue!15}0.24$^{3}$ \\
+mean, all 13 heads & without & \cellcolor{blue!12}0.20 & \cellcolor{blue!15}0.25 & \cellcolor{blue!12}0.20$^{5}$ & \cellcolor{blue!12}0.20 & \cellcolor{blue!35}0.58 & \cellcolor{blue!32}0.54$^{5}$ & \cellcolor{blue!8}0.13 & \cellcolor{blue!19}0.31 & \cellcolor{blue!14}0.23$^{5}$ \\
+ & with & \cellcolor{blue!17}0.29 & \cellcolor{blue!17}0.28 & \cellcolor{blue!15}0.25$^{5}$ & \cellcolor{blue!17}0.29 & \cellcolor{blue!42}0.70 & \cellcolor{blue!36}0.61$^{5}$ & \cellcolor{blue!10}0.16 & \cellcolor{blue!21}0.35 & \cellcolor{blue!19}0.32$^{5}$ \\
 \bottomrule
 \end{tabular}}
 \caption{\textbf{ROAD++ detection: the agent orientation (\texttt{--pr\_heading}) primitive.} Every agent's yaw rate in the world frame (\texttt{yaw\_l>c} / \texttt{yaw\_r>c}: turning left / right faster than $c$ = 0.05--0.4 rad/s) and its heading relative to the ego (same / oncoming / left / right), from its lidar box; the same atoms for every model. Detection as in Table~\ref{tab:roadpp-detect}; means over the heads with both settings (superscript: fewer heads so far); $^\dagger$: test FA above 1.5$\times$ the budget.}
@@ -105,7 +105,7 @@ head & atoms & rules & GBM & Transf. & rules & GBM & Transf. & rules & GBM & Tra
 Car:MovAway & heading & \cellcolor{blue!12}0.20 & \cellcolor{blue!30}0.49 & pending & \cellcolor{blue!12}0.20 & \cellcolor{blue!54}0.90 & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!36}0.60 & pending \\
  & + two-sided & \cellcolor{blue!18}0.30 & \cellcolor{blue!29}0.48 & pending & \cellcolor{blue!18}0.30 & \cellcolor{blue!57}0.95 & pending & \cellcolor{blue!11}0.19 & \cellcolor{blue!39}0.65 & pending \\
 \midrule
-Car:MovTow & heading & \cellcolor{blue!14}0.24 & \cellcolor{blue!41}0.68 & pending & \cellcolor{blue!14}0.24 & \cellcolor{blue!53}0.88 & pending & \cellcolor{blue!3}0.05 & \cellcolor{blue!18}0.30 & pending \\
+Car:MovTow & heading & \cellcolor{blue!14}0.24 & \cellcolor{blue!41}0.68 & \cellcolor{blue!19}0.32 & \cellcolor{blue!14}0.24 & \cellcolor{blue!53}0.88 & \cellcolor{blue!43}0.72 & \cellcolor{blue!3}0.05 & \cellcolor{blue!18}0.30 & \cellcolor{blue!27}0.45 \\
  & + two-sided & \cellcolor{blue!14}0.24 & \cellcolor{blue!5}0.08 & pending & \cellcolor{blue!14}0.24 & \cellcolor{blue!46}0.76 & pending & \cellcolor{blue!11}0.19 & \cellcolor{blue!15}0.25 & pending \\
 \midrule
 Ped:Mov & heading & \cellcolor{blue!15}0.25 & \cellcolor{blue!0}0.00 & pending & \cellcolor{blue!15}0.25 & \cellcolor{blue!45}0.75 & pending & \cellcolor{blue!2}0.03 & \cellcolor{blue!17}0.28 & pending \\
@@ -114,7 +114,7 @@ Ped:Mov & heading & \cellcolor{blue!15}0.25 & \cellcolor{blue!0}0.00 & pending &
 Ped:MovTow & heading & \cellcolor{blue!14}0.23 & \cellcolor{blue!5}0.08 & pending & \cellcolor{blue!14}0.23 & \cellcolor{blue!42}0.69 & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!9}0.16 & pending \\
  & + two-sided & \cellcolor{blue!9}0.15 & \cellcolor{blue!5}0.08 & pending & \cellcolor{blue!9}0.15 & \cellcolor{blue!32}0.54 & pending & \cellcolor{blue!11}0.18 & \cellcolor{blue!13}0.22 & pending \\
 \midrule
-mean, other 1 heads & heading & \cellcolor{blue!22}0.37 & \cellcolor{blue!12}0.19 & pending & \cellcolor{blue!22}0.37 & \cellcolor{blue!43}0.71 & pending & \cellcolor{blue!8}0.14 & \cellcolor{blue!26}0.44 & pending \\
+mean, other 1 heads & heading & \cellcolor{blue!22}0.37 & \cellcolor{blue!12}0.19 & \cellcolor{blue!9}0.15 & \cellcolor{blue!22}0.37 & \cellcolor{blue!43}0.71 & \cellcolor{blue!36}0.60 & \cellcolor{blue!8}0.14 & \cellcolor{blue!26}0.44 & \cellcolor{blue!24}0.41 \\
  & + two-sided & \cellcolor{blue!22}0.37 & \cellcolor{blue!16}0.27 & pending & \cellcolor{blue!22}0.37 & \cellcolor{blue!45}0.75 & pending & \cellcolor{blue!8}0.14 & \cellcolor{blue!28}0.46 & pending \\
 \midrule
 mean, all 5 heads & heading & \cellcolor{blue!15}0.26 & \cellcolor{blue!17}0.29 & pending & \cellcolor{blue!15}0.26 & \cellcolor{blue!47}0.79 & pending & \cellcolor{blue!6}0.11 & \cellcolor{blue!21}0.36 & pending \\
@@ -124,4 +124,5 @@ mean, all 5 heads & heading & \cellcolor{blue!15}0.26 & \cellcolor{blue!17}0.29 
 \caption{\textbf{ROAD++ detection: the two-sided ladder (\texttt{--pr\_two\_sided}) primitive.} The other side of the one-sided metric ladders (the quantities existed, the atoms did not): \texttt{opening>c} (the distance to the ego grows faster than $c$ m/s), \texttt{dist\_steady} ($|$closing$|<0.5$ m/s), \texttt{v\_obj>=c} (the agent itself moves), \texttt{acc>c} (it speeds up); on top of the orientation; the same atoms for every model. Detection as in Table~\ref{tab:roadpp-detect}; means over the heads with both settings (superscript: fewer heads so far); $^\dagger$: test FA above 1.5$\times$ the budget.}
 \label{tab:roadpp-twosided}
 \end{table}
+
 

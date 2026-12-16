@@ -207,6 +207,9 @@ TWO_SIDED_DESC = (r"The other side of the one-sided metric ladders (the quantiti
                   r"\texttt{opening>c} (the distance to the ego grows faster than $c$ m/s), \texttt{dist\_steady} "
                   r"($|$closing$|<0.5$ m/s), \texttt{v\_obj>=c} (the agent itself moves), \texttt{acc>c} (it speeds up); "
                   r"on top of the orientation")
+NOLABEL_DESC = (r"Perception-only inputs (\texttt{--pr\_no\_labels}): every annotated label atom dropped (the "
+                r"other agents' actions and locations, the target's location, traffic-light colours, the ego's labels); "
+                r"boxes, tracks, classes, lidar quantities, orientation and the ego's odometry remain")
 REFINE_DESC = (r"The rules' thresholds learned after the search (\texttt{--pr\_refine}): the search runs on the coarse "
                r"cut ladders, then each literal of a candidate moves to the cut of a fine ladder (steps $\le\sqrt2$) with "
                r"the best train Wilson bound; the val selection is unchanged. The models see the fine atoms too")
@@ -285,7 +288,10 @@ def main():
                          head_col="atoms", focus=("Car:MovAway", "Car:MovTow", "Ped:MovTow", "Ped:Mov")) + [""] \
         + ablation_table(runs, base="d3h", new="d3hr", what=r"threshold refinement (\texttt{--pr\_refine})",
                          label="tab:roadpp-refine", desc=REFINE_DESC, cols=("fixed cuts", "refined"),
-                         head_col="thresholds", focus=("Car:MovAway", "Car:MovTow"))
+                         head_col="thresholds", focus=("Car:MovAway", "Car:MovTow")) + [""] \
+        + ablation_table(runs, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
+                         label="tab:roadpp-nolabels", desc=NOLABEL_DESC, cols=("with labels", "perception only"),
+                         head_col="input", focus=("Car:MovAway", "Car:MovTow", "Ped:Xing", "Ped:Wait2X"))
     Path(a.tex).write_text("\n".join(out) + "\n")
     print(f"[det_table] -> {a.tex}")
 

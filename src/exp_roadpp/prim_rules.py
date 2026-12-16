@@ -237,6 +237,18 @@ FIXED_GEO = {k: globals()[k] for k in GEO_Q}         # the hand ladders (cascade
 # then `refine_rules` moves each literal of a candidate to the cut of its fine ladder with the best train bound.
 # The steady bands (size_steady, lateral_steady) keep the coarse first cut.
 REFINE = os.environ.get("PR_REFINE", "False") == "True"
+
+
+def label_atom_rx(vocab, ego_labels):
+    """(2026-12-16, the user) --pr_no_labels: predict from perception outputs only - the boxes / tracks / classes, the
+    lidar quantities and the ego's odometry; no annotated label (actions, locations - also the small-letter ones xing,
+    parking, rightParking -, traffic-light colours, the ego's own labels). The regex of the label atoms: a label of the
+    vocabulary (or its family "Xing*") right after the subject or inside a bound atom, as a whole token."""
+    labs = sorted({str(x) for v in (vocab or {}).values() for x in v} | {str(x) for x in (ego_labels or ())},
+                  key=len, reverse=True)
+    if not labs:
+        return ""
+    return r"(?:[:{]|& )(?:" + "|".join(re.escape(x) for x in labs) + r")\*?(?=$|@| |\})"
 FINE_LEVELS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95)    # (contains GEO_LEVELS)
 REFINE_LADDERS = {"H_CUTS": (0.0, 1.0), "OFF_CUTS": (0.0, 0.5), "Y_CUTS": (0.0, 1.0), "LOOM_CUTS": (0.0, None),
                   "LAT_CUTS": (0.0, None), "TAU_CUTS": (0.0, None), "TAU_LAT_CUTS": (0.0, None),
@@ -3443,6 +3455,10 @@ def main():
                              "frames later, so an alarm in [o + D - event_lead, o + D) detects the onset o (20 with "
                              "the default event lead: an alarm in the first 2 s of the action); the target's own "
                              "action labels are then dropped from the atoms (--pr_own_labels)")
+    parser.add_argument("--pr_no_labels", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16) perception-only inputs: drop every annotated label atom (actions, locations, "
+                             "traffic-light colours, the ego's labels) for the rules and the baselines; boxes, tracks, "
+                             "classes, lidar quantities and the ego's odometry stay")
     parser.add_argument("--pr_own_labels", type=str, default="auto", choices=["auto", "drop", "keep"],
                         help="(2026-12-15) the target's own action labels as atoms (ego heads: every ego:<AV label>; "
                              "agent heads: self:<action label or family>; with their ranges, past and negations; the "
@@ -3857,6 +3873,11 @@ def main():
         args.pr_drop_atoms = "|".join(f"(?:{x})" for x in (args.pr_drop_atoms, own_rx) if x)
         print(f"[Prim] own action labels dropped (--pr_own_labels {args.pr_own_labels}, --pr_label_delay "
               f"{LABEL_DELAY}): {own_rx}", flush=True)
+    if args.pr_no_labels == "True":     # (2026-12-16) perception-only inputs: every annotated label atom dropped
+        rx_nl_ = label_atom_rx(vocab, ego_labels)
+        args.pr_drop_atoms = "|".join(f"(?:{x})" for x in (args.pr_drop_atoms, rx_nl_) if x)
+        print(f"[Prim] --pr_no_labels: every label atom dropped (actions, locations, traffic-light colours, the ego's "
+              f"labels; also inside bound atoms): {rx_nl_[:300]}", flush=True)
     rx_drop_ = re.compile(args.pr_drop_atoms) if args.pr_drop_atoms else None
 
     def _drop_ix():             # (2026-12-15) --pr_drop_atoms: e.g. the agent's own motion (a precursor, not a cause)
@@ -7458,7 +7479,8 @@ def main():
         + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
         + ("_hd" if HEADING and W3D else "") \
         + ("_ts" if TWO_SIDED else "") \
-        + ("_rf" if REFINE else "")
+        + ("_rf" if REFINE else "") \
+        + ("_nl" if args.pr_no_labels == "True" else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     if inv_rep and inv_rep.get("cascade_spec"):
