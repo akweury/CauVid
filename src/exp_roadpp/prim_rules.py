@@ -95,6 +95,7 @@ TAU_LAT_CUTS = (1, 2, 4)
 HW_CUTS = (1, 2, 3, 4)              # s to reach the agent's position at the ego's speed (headway; depth from the box bottom)
 TTC_CUTS = (2, 3, 4, 6)             # s: depth / closing speed (time to contact along the line of sight)
 CLOSE_CUTS = (1, 3, 6)              # m/s closing speed (the depth shrinks)
+OPEN_CUTS = (1, 3, 6)               # m/s opening speed (the depth grows; --pr_two_sided; quantile: closing < 0)
 VOBJ_CUTS = (1, 3)                  # m/s: the object's own speed along the line of sight (ego speed - closing): ~0 stopped
 LATM_CUTS = (0.5, 1.0, 1.6, 2.5, 4.0)   # m: |lateral offset| from the ego's line (ground plane; 1.6 ~ half a lane)
 LATV_CUTS = (0.3, 0.8, 1.5)         # m/s: the lateral offset grows (out: leaves the ego's line) / shrinks (in)
@@ -113,6 +114,11 @@ YAW_CUTS = (0.05, 0.1, 0.2, 0.4)    # rad/s (~3, 6, 11, 23 deg/s): turning left 
 YAW_K = 5                           # frames: the yaw rate over the last 0.5 s (backward: causal)
 YAW_JUMP = 1.0                      # rad within YAW_K frames: a flipped box heading (front / back), not a turn -> n/a
 HD_SAME, HD_OPP = 30.0, 150.0       # deg: |heading relative to the ego| below: same direction, above: oncoming
+# (2026-12-16) --pr_two_sided: the other side of the one-sided metric ladders - the quantities exist already (closing
+# is signed, v_obj / acc3 too), only the atoms were missing: opening>c (the distance to the ego grows faster than c
+# m/s), dist_steady (|closing| < STEADY_V), v_obj>=c (the agent itself moves), acc>c (it speeds up; --pr_wod3d)
+TWO_SIDED = os.environ.get("PR_TWO_SIDED", "False") == "True"
+STEADY_V = 0.5                      # m/s
 # (2026-12-15, the user: far small objects are not considered) --pr_min_box_h: a road user's frame with a box lower
 # than this share of the image height is dropped (box and labels; the agent is not visible there); traffic lights
 # are kept. 0.03 ~ a car beyond ~80 m in the Waymo FRONT camera, outside the lidar labels (~75 m)
@@ -129,7 +135,7 @@ DV_WINS = (5, 20)                   # frames: the speed change over the last 0.5
 DV_CUTS = (1, 3)                    # m/s
 PAST_WINS = ((5, 20), (20, 40))     # frames ago: [0.5-2) s, [2-4) s
 PAST_FAMS = ("closing>", "grows>", "shrinks>", "v_obj<", "ttc<", "lat_in>", "lat_out>", "dec>", "slow", "fast",
-             "yaw_")
+             "yaw_", "opening>", "v_obj>=", "acc>")
 DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
 EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -178,13 +184,19 @@ Z_CUTS = (10, 20, 30, 50)           # m: ground-plane depth (the defaults; --pr_
 # GEO_LEVELS of the train agents' values (`geo_cuts`); the other states keep their fixed ladders
 GEO_LEVELS = (0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95)
 GEO_Q = {"TTC_CUTS": "ttc", "CLOSE_CUTS": "closing", "VOBJ_CUTS": "v_obj", "HW_CUTS": "hw", "Z_CUTS": "Z",
-         "LATM_CUTS": "latm", "LATV_CUTS": "latv"}
+         "LATM_CUTS": "latm", "LATV_CUTS": "latv", "OPEN_CUTS": "opening"}
 
 
 def heading_names():
     """--pr_heading: the orientation states (geo_states / heading_states order)."""
     return ([f"yaw_l>{c:g}" for c in YAW_CUTS] + [f"yaw_r>{c:g}" for c in YAW_CUTS]
             + ["hd_same", "hd_opp", "hd_left", "hd_right"])
+
+
+def two_sided_names():
+    """--pr_two_sided: the other sides of the one-sided ladders (geo_states / two_sided_states order)."""
+    return ([f"opening>{c:g}" for c in OPEN_CUTS] + ["dist_steady"] + [f"v_obj>={c:g}" for c in VOBJ_CUTS]
+            + ([f"acc>{c:g}" for c in DEC_CUTS] if W3D else []))
 
 
 def build_geo():
@@ -202,7 +214,8 @@ def build_geo():
             + ["out_lane", "left_of_me", "right_of_me"]
             + [f"z<{c:g}" for c in Z_CUTS] + [f"z>={c:g}" for c in Z_CUTS]
             + ([f"dec>{c:g}" for c in DEC_CUTS] if W3D else [])
-            + (heading_names() if W3D and HEADING else []))
+            + (heading_names() if W3D and HEADING else [])
+            + (two_sided_names() if TWO_SIDED else []))
 
 
 def set_geo_cuts(cuts):
@@ -227,9 +240,11 @@ def geo_cuts(samples, levels=GEO_LEVELS):
     positive part (the side the states test), the others of their finite values; 2 significant digits."""
     out = {}
     for lad, qn in GEO_Q.items():
-        x = np.asarray(samples.get(qn, []), float)
+        x = np.asarray(samples.get("closing" if qn == "opening" else qn, []), float)
         x = x[np.isfinite(x)]
-        if qn in ("closing", "latv"):
+        if qn == "opening":         # (--pr_two_sided) the negative part of the closing speed
+            x = -x
+        if qn in ("closing", "latv", "opening"):
             x = x[x > 0.05]
         if qn == "ttc":
             x = x[x < 60]
@@ -414,8 +429,18 @@ def geo_states(q):
                 + [ln < 0.5, X > SIDE_M, X < -SIDE_M]
                 + [Zd < c for c in Z_CUTS] + [np.isfinite(Zd) & (Zd >= c) for c in Z_CUTS]
                 + ([q.get("acc3", nan) < -c for c in DEC_CUTS] if W3D else [])
-                + (heading_states(q, len(h)) if W3D and HEADING else []))
+                + (heading_states(q, len(h)) if W3D and HEADING else [])
+                + (two_sided_states(q, len(h)) if TWO_SIDED else []))
     return np.stack(cols, axis=1)
+
+
+def two_sided_states(q, T):
+    """--pr_two_sided: (the two_sided_names order) bool columns; nan: false."""
+    nan = np.full(T, np.nan)
+    vc, vo = q.get("closing", nan), q.get("v_obj", nan)
+    with np.errstate(invalid="ignore"):
+        return ([vc < -c for c in OPEN_CUTS] + [np.abs(vc) < STEADY_V] + [vo >= c for c in VOBJ_CUTS]
+                + ([q.get("acc3", nan) > c for c in DEC_CUTS] if W3D else []))
 
 
 def heading_states(q, T):
@@ -3274,6 +3299,11 @@ def main():
                         help="(2026-12-16, with --pr_wod3d) the agents' orientation from their lidar boxes as states of "
                              "every agent: yaw rate in the world frame (yaw_l>c / yaw_r>c rad/s: turning left / right) "
                              "and heading relative to the ego (hd_same / hd_opp / hd_left / hd_right)")
+    parser.add_argument("--pr_two_sided", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16) the other side of the one-sided metric ladders as states of every agent "
+                             "(the quantities exist, the atoms were missing): opening>c (the distance to the ego grows, "
+                             "m/s), dist_steady (|closing| < 0.5 m/s), v_obj>=c (the agent itself moves), acc>c (it "
+                             "speeds up; with --pr_wod3d)")
     parser.add_argument("--pr_min_box_h", type=float, default=0.0,
                         help="(2026-12-15) drop a road user's frames whose box is lower than this share of the image "
                              "height (far small objects; traffic lights kept); 0.03 ~ beyond ~80 m (the lidar labels)")
@@ -3286,7 +3316,10 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED
+    TWO_SIDED = args.pr_two_sided == "True"
+    os.environ["PR_TWO_SIDED"] = args.pr_two_sided           # the workers (GEO at import)
+    GEO = build_geo()
     HEADING = args.pr_heading == "True"
     os.environ["PR_HEADING"] = args.pr_heading               # the workers (GEO at import)
     if HEADING and not args.pr_wod3d:
@@ -7121,7 +7154,8 @@ def main():
         + (("_ag" + ("_abk" if abk_on else "")) if ah is not None else "") \
         + (f"_ml{MIN_LEAD}" if MIN_LEAD else "") \
         + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
-        + ("_hd" if HEADING and W3D else "")
+        + ("_hd" if HEADING and W3D else "") \
+        + ("_ts" if TWO_SIDED else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     if inv_rep and inv_rep.get("cascade_spec"):

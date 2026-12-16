@@ -9,6 +9,7 @@
 #      db, d3 detect      alarm in [o, o + 2 s)         (--pr_label_delay 20: the current state; the target's own
 #                                                        action labels are dropped from the atoms)
 #      d3h, 3h            d3 / 3 + --pr_heading True (the agents' yaw rate and heading relative to the ego)
+#      d3hs               d3h + --pr_two_sided True (opening>, dist_steady, v_obj>=, acc>)
 #    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
 #    construction - replaced by f3 on 2026-12-15; prim_rules now refuses it.)
 #   screen -dmS rpp_heads bash -c "PAR=8 bash scripts/rpp_heads.sh 2>&1 | tee logs/rpp_heads.log; exec bash"
@@ -51,6 +52,7 @@ job() {   # job <setting> <head>
     db) X="--pr_label_delay 20" ;;
     d3h) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True" ;;     # (2026-12-16) + agent orientation / yaw rate
     3h)  X="--pr_wod3d $W --pr_heading True" ;;
+    d3hs) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_two_sided True" ;;   # + both ladder sides
     *)  echo "[heads] unknown setting $s"; return 1 ;;
   esac
   [ -n "$SPLIT" ] && X="$X --pr_split_file $SPLIT"
