@@ -16,6 +16,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 _A = {}
+LIGHT_STATES = ("IncatLft", "IncatRht", "HazLit")      # not observable from boxes / tracks / lidar (L in the list)
 
 
 def _winit(labels, with_loc):
@@ -71,14 +72,18 @@ def main():
             tot[of[vid]].update(c)
     heads = sorted(set().union(*tot.values()), key=lambda h: -tot["train"][h])
     rows = {h: {s: tot[s][h] for s in tot} for h in heads}
-    sel = [h for h in heads if rows[h]["train"] >= a.min_train and rows[h]["test"] >= a.min_test]
+    # (2026-12-16, the user) light states (indicators, hazard lights) are not detected: a visual cue that boxes,
+    # tracks and lidar do not carry, so no model on our inputs can see it
+    light = [h for h in heads if h.split(":")[-1] in LIGHT_STATES]
+    sel = [h for h in heads if rows[h]["train"] >= a.min_train and rows[h]["test"] >= a.min_test and h not in light]
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "roadpp_heads.json").write_text(json.dumps({"min_train": a.min_train, "min_test": a.min_test,
                                                        "selected": sel, "onsets": rows}, indent=1))
     print("head | train / val / test onsets")
     for h in heads:
-        print(f"{'*' if h in sel else ' '} {h:28s} {rows[h]['train']:5d} {rows[h]['val']:5d} {rows[h]['test']:5d}")
+        print(f"{'*' if h in sel else 'L' if h in light else ' '} {h:28s} {rows[h]['train']:5d} {rows[h]['val']:5d} "
+              f"{rows[h]['test']:5d}")
     print(f"[heads] {len(sel)} of {len(heads)} heads with train >= {a.min_train} and test >= {a.min_test} onsets "
           f"-> {out / 'roadpp_heads.json'}")
     print(" ".join(sel))

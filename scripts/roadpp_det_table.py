@@ -15,8 +15,10 @@ import json
 import re
 from pathlib import Path
 
-HEADS = ["Car:Stop", "Car:Brake", "Car:MovAway", "Car:MovTow", "Car:TurRht", "Car:TurLft", "Car:IncatRht",
+HEADS = ["Car:Stop", "Car:Brake", "Car:MovAway", "Car:MovTow", "Car:TurRht", "Car:TurLft",
          "Ped:Xing", "Ped:Mov", "Ped:MovTow", "Ped:Wait2X", "AV-Stop", "AV-Mov"]
+# (2026-12-16, the user) Car:IncatRht removed: an indicator is a visual cue that boxes, tracks and lidar do not carry
+# (scripts/roadpp_heads.py LIGHT_STATES); its runs stay in the sync folder
 WINDOWS = [("f3", r"forecast\\$[o{-}4, o{-}2)$\,s"), ("3", r"anticipate\\$[o{-}2, o)$\,s"),
            ("d3", r"detect\\$[o, o{+}2)$\,s")]           # with annotated labels (+3D, no orientation)
 PWINDOWS = [("f3hp", WINDOWS[0][1]), ("3hp", WINDOWS[1][1]), ("d3hp", WINDOWS[2][1])]   # (2026-12-16) perception
@@ -213,7 +215,8 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
     if inputs == "perception":
         what = (r"\textbf{ROAD++, detection of the current state from perception only}: boxes, tracks and classes, "
                 r"lidar 3D quantities and every agent's orientation, the ego's odometry; no annotated label is an "
-                r"input (Table~\ref{tab:roadpp-nolabels}). ")
+                r"input (Table~\ref{tab:roadpp-nolabels}); light states (indicators, hazard lights) are not detected, "
+                r"a visual cue these inputs do not carry. ")
     else:
         what = (r"\textbf{ROAD++ with annotated labels as inputs, detection of the current state} (+3D, with every "
                 r"agent's orientation): the target's own action labels are not inputs (its location labels, the other "
