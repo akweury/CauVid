@@ -27,21 +27,21 @@ the best event precision on AV-Stop (0.42 at 0.21 FA/min). AtomFormer: the older
 \centering
 \small
 \setlength{\tabcolsep}{6pt}
-\begin{tabular}{l ccc}
+\begin{tabular}{l cc}
 \toprule
-model & boxes & + 3D & + 3D, alarm 2--4\,s ahead \\
+model & boxes & + 3D \\
 \midrule
-\multicolumn{4}{l}{\emph{recall at 0.25 FA/min}} \\
-rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!8}0.14 & pending \\
-GBM & \cellcolor{blue!4}0.06 & \cellcolor{blue!11}0.18 & pending \\
+\multicolumn{3}{l}{\emph{recall at 0.25 FA/min}} \\
+rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!8}0.14 \\
+GBM & \cellcolor{blue!4}0.06 & \cellcolor{blue!11}0.18 \\
 \midrule
-\multicolumn{4}{l}{\emph{recall at 1 FA/min}} \\
-rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!9}0.15 & pending \\
-GBM & \cellcolor{blue!15}0.24 & \cellcolor{blue!18}0.30 & pending \\
+\multicolumn{3}{l}{\emph{recall at 1 FA/min}} \\
+rules & \cellcolor{blue!4}0.07 & \cellcolor{blue!9}0.15 \\
+GBM & \cellcolor{blue!15}0.24 & \cellcolor{blue!18}0.30 \\
 \midrule
-\multicolumn{4}{l}{\emph{frame AP}} \\
-rules & \cellcolor{blue!4}0.06 & \cellcolor{blue!5}0.09 & pending \\
-GBM & \cellcolor{blue!9}0.16 & \cellcolor{blue!13}0.22 & pending \\
+\multicolumn{3}{l}{\emph{frame AP}} \\
+rules & \cellcolor{blue!4}0.06 & \cellcolor{blue!5}0.09 \\
+GBM & \cellcolor{blue!9}0.16 & \cellcolor{blue!13}0.22 \\
 \bottomrule
 \end{tabular}
 \caption{\textbf{ROAD++: within the last 2\,s part of the events is detectable.} Mean over the 12
@@ -51,6 +51,6 @@ Thresholds on val (rules = R + timing corrector); cell shade $\propto$ value on 
 vehicle pose and lidar boxes (causal filters). What 3D adds is the agent's \emph{own} motion -- a stop already under
 way (AV-Stop: \texttt{ego:dec>0.5 \& ego:v<0.5}; Car:Stop: \texttt{self:dec>1 \& self:v\_obj<1.4}). Five heads
 stay near zero in every setting (Car:IncatRht, Car:TurRht, Ped:Mov, Ped:MovTow, Ped:Wait2X: frame AP $\leq 0.04$
-with boxes). The earlier `$\geq 2$\,s' column (recall 0) used an empty alarm window [$o-2$\,s, $o-2$\,s) and is withdrawn; 2--4\,s ahead is being rerun.}
+with boxes). Other alarm windows (forecast, detect) and the Transformer: Table~\ref{tab:roadpp-window}.}
 \label{tab:roadpp-3d}
 \end{table}
