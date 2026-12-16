@@ -8,19 +8,19 @@
 model & \shortstack{forecast\\$[o{-}4, o{-}2)$\,s} & \shortstack{anticipate\\$[o{-}2, o)$\,s} & \shortstack{detect\\$[o, o{+}2)$\,s} \\
 \midrule
 \multicolumn{4}{l}{\emph{recall at 0.25 FA/min}} \\
-rules & \cellcolor{blue!2}0.04 & \cellcolor{blue!8}0.14$^{12}$ & \cellcolor{blue!12}0.20 \\
-GBM & \cellcolor{blue!2}0.03 & \cellcolor{blue!11}0.18$^{12}$ & \cellcolor{blue!15}0.25 \\
-Transformer & pending & pending & \cellcolor{blue!13}0.22 \\
+rules & \cellcolor{blue!2}0.04 & \cellcolor{blue!8}0.13 & \cellcolor{blue!12}0.20 \\
+GBM & \cellcolor{blue!2}0.03 & \cellcolor{blue!10}0.16 & \cellcolor{blue!15}0.25 \\
+Transformer & \cellcolor{blue!1}0.02$^{10}$ & pending & \cellcolor{blue!13}0.22 \\
 \midrule
 \multicolumn{4}{l}{\emph{recall at 1 FA/min}} \\
-rules & \cellcolor{blue!5}0.08 & \cellcolor{blue!9}0.15$^{12}$ & \cellcolor{blue!12}0.20 \\
-GBM & \cellcolor{blue!8}0.14 & \cellcolor{blue!18}0.30$^{12}$ & \cellcolor{blue!35}0.58 \\
-Transformer & pending & pending & \cellcolor{blue!32}0.53 \\
+rules & \cellcolor{blue!5}0.08 & \cellcolor{blue!8}0.14 & \cellcolor{blue!12}0.20 \\
+GBM & \cellcolor{blue!8}0.14 & \cellcolor{blue!17}0.28 & \cellcolor{blue!35}0.58 \\
+Transformer & \cellcolor{blue!8}0.13$^{10}$ & pending & \cellcolor{blue!32}0.53 \\
 \midrule
 \multicolumn{4}{l}{\emph{frame AP}} \\
-rules & \cellcolor{blue!2}0.04 & \cellcolor{blue!5}0.09$^{12}$ & \cellcolor{blue!8}0.13 \\
-GBM & \cellcolor{blue!7}0.12 & \cellcolor{blue!13}0.22$^{12}$ & \cellcolor{blue!19}0.31 \\
-Transformer & pending & pending & \cellcolor{blue!18}0.30 \\
+rules & \cellcolor{blue!2}0.04 & \cellcolor{blue!5}0.08 & \cellcolor{blue!8}0.13 \\
+GBM & \cellcolor{blue!7}0.12 & \cellcolor{blue!12}0.20 & \cellcolor{blue!19}0.31 \\
+Transformer & \cellcolor{blue!3}0.05$^{10}$ & pending & \cellcolor{blue!18}0.30 \\
 \bottomrule
 \end{tabular}
 \caption{\textbf{ROAD++, why not forecast: what the models detect per alarm window} (+3D). An onset $o$ is detected by an alarm in the window; mean over the 13 heads (Car:Stop, Car:Brake, Car:MovAway, Car:MovTow, Car:TurRht, Car:TurLft, Car:IncatRht, Ped:Xing, Ped:Mov, Ped:MovTow, Ped:Wait2X, AV-Stop, AV-Mov; superscript: heads run so far). Thresholds on val, metrics on test; rules = R + timing corrector. Same inputs in every window; detect: the target's own action labels are not inputs. Heads whose test FA exceeds 1.5$\times$ the budget: GBM anticipate @0.25: 1; GBM anticipate @1: 1; GBM forecast @0.25: 2; Transformer detect @0.25: 2; rules anticipate @0.25: 2; rules anticipate @1: 1; rules detect @0.25: 1; rules detect @1: 1; rules forecast @1: 1.}
@@ -58,4 +58,29 @@ mean, 2D boxes only &  &  & \cellcolor{blue!10}0.17 & \cellcolor{blue!13}0.21 & 
 \end{tabular}}
 \caption{\textbf{ROAD++, detection of the current state} (+3D): an onset $o$ is detected by an alarm in $[o, o{+}2)$\,s; the target's own action labels are not inputs (its location labels, the other agents' labels and the 3D motion are). Onsets: test; rules: the size of R. Thresholds on val, metrics on test; rules = R + timing corrector (one operating point: the same alarms at every budget). Bold: best per block within the budget; $^\dagger$: test FA above 1.5$\times$ the budget; --: no rule passes val (counted as 0); superscript: heads run so far.}
 \label{tab:roadpp-detect}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l l ccc ccc ccc}
+\toprule
+ & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{recall at 1 FA/min} & \multicolumn{3}{c}{frame AP} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+head & orientation & rules & GBM & Transf. & rules & GBM & Transf. & rules & GBM & Transf. \\
+\midrule
+Car:TurRht & without & \cellcolor{blue!0}0.00 & \cellcolor{blue!5}0.09 & \cellcolor{blue!8}0.14 & \cellcolor{blue!0}0.00 & \cellcolor{blue!5}0.09 & \cellcolor{blue!38}0.64 & \cellcolor{blue!1}0.02 & \cellcolor{blue!3}0.05 & \cellcolor{blue!10}0.17 \\
+ & with & \cellcolor{blue!19}0.32 & \cellcolor{blue!22}0.36 & pending & \cellcolor{blue!19}0.32 & \cellcolor{blue!44}0.73 & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!11}0.19 & pending \\
+\midrule
+Car:TurLft & without & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!25}0.42 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!45}0.75 & \cellcolor{blue!0}0.01 & \cellcolor{blue!2}0.03 & \cellcolor{blue!12}0.21 \\
+ & with & \cellcolor{blue!40}0.67 & \cellcolor{blue!25}0.42 & pending & \cellcolor{blue!40}0.67 & \cellcolor{blue!55}0.92 & pending & \cellcolor{blue!10}0.17 & \cellcolor{blue!6}0.10 & pending \\
+\midrule
+Car:IncatRht & without & \cellcolor{blue!0}0.00 & \cellcolor{blue!3}0.05 & \cellcolor{blue!3}0.05 & \cellcolor{blue!0}0.00 & \cellcolor{blue!3}0.05 & \cellcolor{blue!3}0.05 & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.01 & \cellcolor{blue!1}0.01 \\
+ & with & \cellcolor{blue!0}0.00 & \cellcolor{blue!6}0.11 & pending & \cellcolor{blue!0}0.00 & \cellcolor{blue!22}0.37 & pending & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}0.02 & pending \\
+\bottomrule
+\end{tabular}}
+\caption{\textbf{ROAD++ detection: the agent orientation (\texttt{--pr\_heading}) primitive.} Every agent's yaw rate in the world frame (\texttt{yaw\_l>c} / \texttt{yaw\_r>c}: turning left / right faster than $c$ = 0.05--0.4 rad/s) and its heading relative to the ego (same / oncoming / left / right), from its lidar box; the same atoms for every model. Detection setting of Table~\ref{tab:roadpp-detect}; $^\dagger$: test FA above 1.5$\times$ the budget.}
+\label{tab:roadpp-heading}
 \end{table}
