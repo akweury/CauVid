@@ -141,6 +141,25 @@ DV_CUTS = (1, 3)                    # m/s
 PAST_WINS = ((5, 20), (20, 40))     # frames ago: [0.5-2) s, [2-4) s
 PAST_FAMS = ("closing>", "grows>", "shrinks>", "v_obj<", "ttc<", "lat_in>", "lat_out>", "dec>", "slow", "fast",
              "yaw_", "opening>", "v_obj>=", "acc>")
+# (2026-12-16, the user: a car first waits in the left / right arm, then turns, then moves away - the rules must see
+# the order of such states) --pr_past_pose (with --pr_temporal): the past of the pose states too - the heading
+# relative to the ego (hd_same / hd_opp / hd_left / hd_right) and the side (left_of_me / right_of_me / in_lane /
+# out_lane): "was[20-40):hd_left" = pointed left (crossing from the right) at some frame 2-4 s ago, also if it no
+# longer does or was hidden in between; and a third past window [4-8) s
+PAST_POSE = os.environ.get("PR_PAST_POSE", "False") == "True"
+POSE_FAMS = ("hd_", "left_of_me", "right_of_me", "in_lane", "out_lane")
+if PAST_POSE:
+    PAST_FAMS = PAST_FAMS + POSE_FAMS
+    PAST_WINS = PAST_WINS + ((40, 80),)
+# (2026-12-16, the user: turns are fast or slow - no fixed past windows, only the order) --pr_order: per agent
+# "ever:X" = X held at some frame of the last ORDER_H frames (now included; a hidden agent holds nothing, so the
+# horizon also stops at its appearance) for the pose and turn states, and "seq:A->B" = A held at some frame strictly
+# before a frame where B held, both in the last ORDER_H frames, for the pairs of ORDER_STATES (heading, side, turn at
+# 0.1 rad/s - the lowest yaw cut is noise). E.g. "self:seq:right_of_me->yaw_r>0.1 & self:opening>0.43".
+ORDER = os.environ.get("PR_ORDER", "False") == "True"
+ORDER_H = 80                        # frames: 8 s
+ORDER_FAMS = ("hd_", "left_of_me", "right_of_me", "in_lane", "out_lane", "yaw_")
+ORDER_STATES = ("hd_same", "hd_opp", "hd_left", "hd_right", "left_of_me", "right_of_me", "yaw_l>0.1", "yaw_r>0.1")
 DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
 EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
@@ -178,7 +197,7 @@ def range_name(i, j):
 
 
 RANGE_NAMES = [range_name(i, j) for i, j in RANGES]
-CORE_RE = re.compile(r"^(veh|ped|cyc)\.any:(?!was\[|(?:slow|fast)[0-9.]+s>)([^@]+)(?:@(\[[0-9+-]+\)))?$")
+CORE_RE = re.compile(r"^(veh|ped|cyc)\.any:(?!was\[|ever:|seq:|(?:slow|fast)[0-9.]+s>)([^@]+)(?:@(\[[0-9+-]+\)))?$")
 # (--pr_temporal states excluded: not per-frame states of one agent)
 
 
@@ -365,11 +384,57 @@ def past_sources(base, labels):
 
 def temporal_names(vocab_g):
     """The temporal states of one group or self: (--pr_temporal; [] when off): the speed changes, then per past
-    window the past of the motion states, the labels and the speed changes ("was[20-40):closing>3")."""
-    if not TEMPORAL:
+    window the past of the motion states, the labels and the speed changes ("was[20-40):closing>3"); then the
+    order states (--pr_order)."""
+    out = []
+    if TEMPORAL:
+        src = past_sources(group_states(vocab_g) + dv_names(), set(vocab_g))
+        out = dv_names() + [f"was[{a}-{b}):{n}" for a, b in PAST_WINS for n in src]
+    return out + order_names()
+
+
+def order_sources():
+    """(ever sources, seq states): GEO only (no labels)."""
+    ever = [n for n in GEO if n.startswith(ORDER_FAMS)]
+    seq = [n for n in ORDER_STATES if n in GEO]
+    return ever, seq
+
+
+def order_names():
+    """--pr_order: "ever:X" per pose / turn state, then "seq:A->B" per ordered pair of ORDER_STATES ([] when off)."""
+    if not ORDER:
         return []
-    src = past_sources(group_states(vocab_g) + dv_names(), set(vocab_g))
-    return dv_names() + [f"was[{a}-{b}):{n}" for a, b in PAST_WINS for n in src]
+    ever, seq = order_sources()
+    return [f"ever:{n}" for n in ever] + [f"seq:{a}->{b}" for a in seq for b in seq if a != b]
+
+
+def order_states(S):
+    """(T, len(order_names())) of one agent from its GEO states S (columns in GEO order)."""
+    T = S.shape[0]
+    ever, seq = order_sources()
+    t = np.arange(T)
+    lo = np.clip(t - ORDER_H + 1, 0, T)
+    if ever:
+        E = S[:, [GEO.index(n) for n in ever]].astype(bool)
+        cs = np.vstack([np.zeros((1, E.shape[1]), np.int64), np.cumsum(E, axis=0, dtype=np.int64)])
+        out = [(cs[t + 1] - cs[lo]) > 0]
+    else:
+        out = [np.zeros((T, 0), bool)]
+    Q = S[:, [GEO.index(n) for n in seq]].astype(bool)
+    nxt, prv = [], []
+    for k in range(Q.shape[1]):     # first frame >= s where A holds; last frame <= t where B holds
+        nxt.append(np.minimum.accumulate(np.where(Q[:, k], t, T)[::-1])[::-1])
+        prv.append(np.maximum.accumulate(np.where(Q[:, k], t, -1)))
+    cols = []
+    for i in range(len(seq)):
+        first_a = nxt[i][lo]
+        for j in range(len(seq)):
+            if i == j:
+                continue
+            last_b = prv[j]
+            cols.append((first_a <= t) & (last_b >= lo) & (first_a < last_b))
+    out.append(np.stack(cols, axis=1) if cols else np.zeros((T, 0), bool))
+    return np.concatenate(out, axis=1)
 
 
 def ego_temporal_names(ego_labels):
@@ -409,13 +474,18 @@ def past_held(B):
 def temporal_states(S, q, vocab_g):
     """(T, len(temporal_names)) of one agent: S = its agent_state (group_states order), q its quantities."""
     T = S.shape[0]
-    v = np.asarray(q.get("v_obj", np.full(T, np.nan)), float)
-    D = speed_change(v)
-    base = group_states(vocab_g) + dv_names()
-    src = past_sources(base, set(vocab_g))
-    ix = [base.index(n) for n in src]
-    B = np.concatenate([S, D], axis=1)[:, ix]
-    return np.concatenate([D, past_held(B)], axis=1)
+    out = [np.zeros((T, 0), bool)]
+    if TEMPORAL:
+        v = np.asarray(q.get("v_obj", np.full(T, np.nan)), float)
+        D = speed_change(v)
+        base = group_states(vocab_g) + dv_names()
+        src = past_sources(base, set(vocab_g))
+        ix = [base.index(n) for n in src]
+        B = np.concatenate([S, D], axis=1)[:, ix]
+        out = [D, past_held(B)]
+    if ORDER:
+        out.append(order_states(S[:, :len(GEO)]))
+    return np.concatenate(out, axis=1)
 
 
 def atom_names(vocab, ego_labels, neg_states=False):
@@ -615,7 +685,7 @@ def bind_literal(name):
     for g in BIND_GROUPS:
         if name.startswith(f"{g}.any:"):
             lit = name[len(g) + 5:]
-            if lit.startswith("was[") or re.match(r"(slow|fast)[0-9.]+s>", lit):
+            if lit.startswith(("was[", "ever:", "seq:")) or re.match(r"(slow|fast)[0-9.]+s>", lit):
                 return None     # (--pr_temporal states: per agent over time, not bound to one agent per frame)
             return g, lit
     return None
@@ -1436,7 +1506,7 @@ def unit_atoms(vid, T, agents, X, u, Qa=None, ego=None):
     q_ = agent_quantities(r["box"])
     s = agent_state(r, q_, voc, families(voc), T)
     cols = [X, s, in_ranges(run_ages(s)).reshape(T, -1)]
-    if TEMPORAL:
+    if TEMPORAL or ORDER:
         cols.append(temporal_states(s, {**q_, **r.get("dq", {})}, voc))
     if (_G.get("truth") or {}).get("abk_cuts") is not None:
         cols.append(abk_cols((Qa or {}).get(u["uid"][len(vid) + 1:]), T))
@@ -3753,6 +3823,15 @@ def main():
                         help="(2026-12-16) how long every agent has been visible as states: age<c / age>=c (c = 1, 2, "
                              "4, 8 s; frames since its current visible run began, gaps <= 1 s joined) - just entered "
                              "the view / came out of an occlusion vs. tracked for a while")
+    parser.add_argument("--pr_order", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16) order states without fixed windows, per agent: ever:X (X held in the last "
+                             "8 s) for heading / side / turn states, seq:A->B (A before B, both in the last 8 s) for "
+                             "pairs of hd_same/opp/left/right, left_of_me, right_of_me, yaw_l>0.1, yaw_r>0.1")
+    parser.add_argument("--pr_past_pose", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16, with --pr_temporal) the past of the pose states - heading relative to the "
+                             "ego (hd_*) and side (left_of_me, right_of_me, in_lane, out_lane) - as was[a-b): atoms, "
+                             "and a third past window [40-80) frames: orders like 'crossed from the right, turned, "
+                             "now moves away'")
     parser.add_argument("--pr_window_fix", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-16, the user) with --pr_r_mode precise: supplementary rules of R where one "
                              "literal's state holds but with another duration than the rule's window (mined on train, "
@@ -3788,7 +3867,7 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE, ORDER
     TWO_SIDED = args.pr_two_sided == "True"
     os.environ["PR_TWO_SIDED"] = args.pr_two_sided           # the workers (GEO at import)
     TRACK_AGE = args.pr_track_age == "True"
@@ -3800,6 +3879,16 @@ def main():
         print("[Prim] --pr_heading True needs --pr_wod3d (the lidar boxes): no orientation states", flush=True)
     TEMPORAL = args.pr_temporal == "True"
     os.environ["PR_TEMPORAL"] = args.pr_temporal             # the workers
+    global PAST_POSE, PAST_FAMS, PAST_WINS
+    if args.pr_past_pose == "True" and not PAST_POSE:
+        if not TEMPORAL:
+            raise SystemExit("[Prim] --pr_past_pose needs --pr_temporal True (the was[a-b): atoms)")
+        PAST_POSE = True
+        PAST_FAMS = PAST_FAMS + POSE_FAMS
+        PAST_WINS = PAST_WINS + ((40, 80),)
+    os.environ["PR_PAST_POSE"] = args.pr_past_pose           # the workers (at import)
+    ORDER = args.pr_order == "True"
+    os.environ["PR_ORDER"] = args.pr_order                   # the workers
     SCENE_OTHERS = args.pr_scene_others == "True"
     os.environ["PR_SCENE_OTHERS"] = args.pr_scene_others     # the workers
     if args.pr_min_box_h > 0:        # the workers read it at import
@@ -8029,6 +8118,7 @@ def main():
         + ("_hd" if HEADING and W3D else "") \
         + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") \
         + ("_wf" if args.pr_window_fix == "True" else "") \
+        + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") \
         + ("_rf" if REFINE else "") \
         + ("_nl" if args.pr_no_labels == "True" else "")
     out = config.sync_dir(args, "prim_rules" + tag_)

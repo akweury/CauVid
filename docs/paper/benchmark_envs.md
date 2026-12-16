@@ -70,6 +70,16 @@ Columns:
 
 ## Log
 
+- 2026-12-16 **Order atoms (`--pr_order`, setting `d3hpso`, tag `_or`).** The user: turns are fast or slow, so fixed `was[a-b)` windows are wrong; only the order should count. Per agent (self: and the any-groups): `ever:X` = X held at some frame of the last 8 s (heading hd_*, side left/right_of_me, in/out_lane, all yaw cuts); `seq:A->B` = A held strictly before a frame where B held, both in the last 8 s, for ordered pairs of hd_same/opp/left/right, left_of_me, right_of_me, yaw_l>0.1, yaw_r>0.1 (56 pairs; 0.1 rad/s since the lowest cut is noise). Hidden frames hold nothing, so occlusions between A and B are fine. 72 atoms per group. Toy test equals brute force. Target rules like `self:seq:right_of_me->yaw_r>0.1 & self:opening>c`. Run: MovAway + MovTow, s211f0, vs d3hps.
+- 2026-12-16 (--pr_past_pose with --pr_temporal, setting d3hpst; the user: a car first is in the left / right arm,
+  then turns, then moves away - the rules must express such orders, e.g. left arm + left turn -> MovAway, right arm +
+  right turn -> MovAway; learned, not hand-given). The was[a-b): atoms (held at some frame a-b frames ago, may have
+  ended, survive an occlusion in between) now also cover the pose states - heading relative to the ego (hd_same /
+  hd_opp / hd_left / hd_right) and side (left_of_me / right_of_me / in_lane / out_lane) - and a third past window
+  [40-80). The arm itself is no atom (no map): from the right arm = was[..]:hd_left (pointing left, crossing) /
+  was[..]:right_of_me. E.g. FN_train_00087 (right arm, right turn, hidden, reappears in the window):
+  was[20-40):hd_left & was[20-40):yaw_r>0.2 & self:opening>c would hold on its reappearance. Toy-tested (176
+  temporal names = columns; was[] across a 15-frame occlusion). Run: MovAway + MovTow on s211f0 vs d3hps.
 - 2026-12-16 (--pr_window_fix, setting d3hpsw; the user, from the failure clips: many misses are left / right-arm
   cars turning away; the missing literal of the closest rule is active, only its duration is outside the rule's
   window - fix the time, not the rule). After the precise R: per rule of R (conjunction) and windowed literal, the
