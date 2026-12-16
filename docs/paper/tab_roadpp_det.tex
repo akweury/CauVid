@@ -53,7 +53,7 @@ AV-Stop & 31 & 5 & \cellcolor{blue!37}0.61 & \cellcolor{blue!39}\textbf{0.65} & 
 AV-Mov & 54 & 6 & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!14}\textbf{0.24} & pending & \cellcolor{blue!32}0.54$^\dagger$ & \cellcolor{blue!37}\textbf{0.61} & pending & \cellcolor{blue!24}0.40 & \cellcolor{blue!41}\textbf{0.69} & pending \\
 \midrule
 \textbf{mean} &  &  & \cellcolor{blue!17}0.29 & \cellcolor{blue!17}0.28 & pending & \cellcolor{blue!17}0.29 & \cellcolor{blue!42}0.70 & pending & \cellcolor{blue!10}0.16 & \cellcolor{blue!21}0.35 & pending \\
-mean, 2D boxes only &  &  & \cellcolor{blue!10}0.17 & \cellcolor{blue!13}0.21 & \cellcolor{blue!10}0.16$^{6}$ & \cellcolor{blue!10}0.17 & \cellcolor{blue!33}0.56 & \cellcolor{blue!26}0.44$^{6}$ & \cellcolor{blue!7}0.11 & \cellcolor{blue!16}0.26 & \cellcolor{blue!12}0.19$^{6}$ \\
+mean, 2D boxes only &  &  & \cellcolor{blue!10}0.17 & \cellcolor{blue!13}0.21 & \cellcolor{blue!11}0.19$^{12}$ & \cellcolor{blue!10}0.17 & \cellcolor{blue!33}0.56 & \cellcolor{blue!25}0.42$^{12}$ & \cellcolor{blue!7}0.11 & \cellcolor{blue!16}0.26 & \cellcolor{blue!12}0.20$^{12}$ \\
 \bottomrule
 \end{tabular}}
 \caption{\textbf{ROAD++, detection of the current state} (+3D, with every agent's orientation, Table~\ref{tab:roadpp-heading}): an onset $o$ is detected by an alarm in $[o, o{+}2)$\,s; the target's own action labels are not inputs (its location labels, the other agents' labels and the 3D motion are). 2D boxes only: no 3D, no orientation. Onsets: test; rules: the size of R. Thresholds on val, metrics on test; rules = R + timing corrector (one operating point: the same alarms at every budget). Bold: best per block within the budget; $^\dagger$: test FA above 1.5$\times$ the budget; --: no rule passes val (counted as 0); superscript: heads run so far.}
@@ -124,3 +124,4 @@ mean, all 5 heads & heading & \cellcolor{blue!15}0.26 & \cellcolor{blue!17}0.29 
 \caption{\textbf{ROAD++ detection: the two-sided ladder (\texttt{--pr\_two\_sided}) primitive.} The other side of the one-sided metric ladders (the quantities existed, the atoms did not): \texttt{opening>c} (the distance to the ego grows faster than $c$ m/s), \texttt{dist\_steady} ($|$closing$|<0.5$ m/s), \texttt{v\_obj>=c} (the agent itself moves), \texttt{acc>c} (it speeds up); on top of the orientation; the same atoms for every model. Detection as in Table~\ref{tab:roadpp-detect}; means over the heads with both settings (superscript: fewer heads so far); $^\dagger$: test FA above 1.5$\times$ the budget.}
 \label{tab:roadpp-twosided}
 \end{table}
+

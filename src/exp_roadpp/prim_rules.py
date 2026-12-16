@@ -231,6 +231,66 @@ def set_geo_cuts(cuts):
 
 GEO = build_geo()
 FIXED_GEO = {k: globals()[k] for k in GEO_Q}         # the hand ladders (cascade specs without their own cuts)
+# (2026-12-16, the user: tune a found rule's thresholds to the data instead of choosing among fixed cuts) --pr_refine:
+# every ladder gets a fine version (the coarse cuts + geometric steps of <= sqrt 2 between them + one step beyond each
+# end; the quantile ladders: FINE_LEVELS); the search uses the coarse atoms only (the fine-only atoms are forbidden),
+# then `refine_rules` moves each literal of a candidate to the cut of its fine ladder with the best train bound.
+# The steady bands (size_steady, lateral_steady) keep the coarse first cut.
+REFINE = os.environ.get("PR_REFINE", "False") == "True"
+FINE_LEVELS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95)    # (contains GEO_LEVELS)
+REFINE_LADDERS = {"H_CUTS": (0.0, 1.0), "OFF_CUTS": (0.0, 0.5), "Y_CUTS": (0.0, 1.0), "LOOM_CUTS": (0.0, None),
+                  "LAT_CUTS": (0.0, None), "TAU_CUTS": (0.0, None), "TAU_LAT_CUTS": (0.0, None),
+                  "YAW_CUTS": (0.0, None), "DEC_CUTS": (0.0, None), "EGO_V_CUTS": (0.0, None),
+                  "EGO_LOOM_CUTS": (0.0, None), **{k: (None, None) for k in GEO_Q}}     # (bounds of the values)
+LOOM_STEADY, LAT_STEADY = LOOM_CUTS[0], LAT_CUTS[0]
+_LADDERS_REFINED = False
+
+
+def fine_ladder(cuts, lo=None, hi=None, r=2 ** 0.5):
+    """The coarse cuts (kept as they are: the coarse atom names stay) + geometric steps of <= r between neighbours
+    (arithmetic where a cut is <= 0) + one step beyond each end, within (lo, hi); new cuts at 2 significant digits."""
+    c = sorted(cuts)
+    new = []
+    for a, b in zip(c, c[1:]):
+        k = int(math.ceil(math.log(b / a) / math.log(r) - 1e-9)) if a > 0 else 2
+        new += [a * (b / a) ** (i / k) if a > 0 else a + (b - a) * i / k for i in range(1, max(k, 1))]
+    if c:
+        new += [c[0] / r if c[0] > 0 else c[0] - (c[1] - c[0] if len(c) > 1 else 1.0),
+                c[-1] * r if c[-1] > 0 else c[-1] + 1.0]
+    out = list(c)
+    for v in new:
+        v = float(f"{v:.2g}")
+        if (lo is None or v > lo) and (hi is None or v < hi) and all(abs(v - o) > 1e-12 * max(1.0, abs(o)) for o in out):
+            out.append(v)
+    return tuple(sorted(out))
+
+
+def refine_ladders():
+    """--pr_refine: every ladder of REFINE_LADDERS -> its fine version (once); GEO rebuilt."""
+    global GEO, _LADDERS_REFINED
+    if _LADDERS_REFINED:
+        return
+    g = globals()
+    for k, (lo, hi) in REFINE_LADDERS.items():
+        g[k] = fine_ladder(g[k], lo, hi)
+    _LADDERS_REFINED = True
+    GEO = build_geo()
+
+
+def ladder_states():
+    """The state names of every ladder (GEO + the ego's speed / deceleration ladders), for the fine-only set."""
+    return (list(GEO) + [f"speed>{c}" for c in EGO_LOOM_CUTS] + [f"speed<{c}" for c in EGO_LOOM_CUTS]
+            + [f"v<{c:g}" for c in EGO_V_CUTS] + [f"dec>{c:g}" for c in DEC_CUTS])
+
+
+def atom_state(name):
+    """'!veh.any:hw<4@[5-10)' -> 'hw<4' (the state between the subject and the event window)."""
+    s = name.lstrip("!")
+    return s.split(":", 1)[1].split("@", 1)[0] if ":" in s else s
+
+
+if REFINE:
+    refine_ladders()
 if os.environ.get("PR_GEO_CUTS"):
     set_geo_cuts(json.loads(os.environ["PR_GEO_CUTS"]))
 
@@ -418,8 +478,8 @@ def geo_states(q):
     with np.errstate(invalid="ignore"):
         cols = ([h > c for c in H_CUTS] + [h < c for c in H_CUTS] + [off < c for c in OFF_CUTS]
                 + [off > c for c in OFF_CUTS] + [y > c for c in Y_CUTS] + [y < c for c in Y_CUTS]
-                + [lo > c for c in LOOM_CUTS] + [lo < -c for c in LOOM_CUTS] + [np.abs(lo) < LOOM_CUTS[0]]
-                + [la < -c for c in LAT_CUTS] + [la > c for c in LAT_CUTS] + [np.abs(la) < LAT_CUTS[0]]
+                + [lo > c for c in LOOM_CUTS] + [lo < -c for c in LOOM_CUTS] + [np.abs(lo) < LOOM_STEADY]
+                + [la < -c for c in LAT_CUTS] + [la > c for c in LAT_CUTS] + [np.abs(la) < LAT_STEADY]
                 + [tau < c for c in TAU_CUTS] + [tl < c for c in TAU_LAT_CUTS]
                 + [hw < c for c in HW_CUTS] + [np.isfinite(hw) & (hw >= c) for c in HW_CUTS]
                 + [ttc < c for c in TTC_CUTS] + [vc > c for c in CLOSE_CUTS] + [vo < c for c in VOBJ_CUTS]
@@ -2056,6 +2116,82 @@ def search(bits, args, forbid=(), trace=None, fam=None):
     return list(cands)
 
 
+def refine_siblings(names, K):
+    """atom -> the atoms that differ from it only in the cut (same subject, quantity, comparison and window; the
+    coarse and the fine cuts of its ladder), for `refine_rules`; atoms without a ladder (labels, ...) have none."""
+    fam = defaultdict(list)
+    key = {}
+    for i, n in enumerate(names[:K]):
+        m = CUT_RE.match(n)
+        if m:
+            key[i] = (m.group(1), m.group(2), m.group(3), m.group(5) or "")
+            fam[key[i]].append(i)
+    return {i: np.asarray(fam[k], dtype=np.int64) for i, k in key.items() if len(fam[k]) > 1}
+
+
+CUT_RE = re.compile(r"^(!?[a-z]+(?:\.[a-z]+)?:)([a-z_]+)(>=|<|>)([0-9][0-9.e+-]*)(@\[[0-9+-]+\))?$")
+
+
+def refine_rules(bits, rules, sib, min_onsets, top=0, passes=3):
+    """(2026-12-16, the user: after a rule is found, tune its thresholds to the data) Coordinate ascent per candidate:
+    each literal with a ladder moves to the sibling cut (`refine_siblings`: the coarse and the fine cuts) with the best
+    train Wilson bound of the rule (the search's criterion; >= min_onsets train onsets), the other literals fixed;
+    until no literal moves or `passes`. The `top` candidates by the train bound (0: all). A refined rule replaces its
+    original (the val keep test sees no extra hypotheses); duplicates merged (first place kept).
+    -> (rules, report)."""
+    t0 = time.time()
+    w, K = bits.w, bits.K
+    if not rules:
+        return rules, {"refined": 0, "changed": 0, "moves": 0, "time_s": 0.0, "examples": []}
+    L = max(len(r) for r in rules)
+    R = pad(rules, L, K)
+    pc, nc, _cov = bits.stats(R)
+    lb = wilson(pc, pc + w * nc)
+    order = np.argsort(-lb, kind="stable")
+    if top > 0:
+        order = order[:top]
+    out, n_ch, n_mv, ex = list(rules), 0, 0, []
+    for ci in order:
+        r = list(rules[ci])
+        if not any(a in sib for a in r):
+            continue
+        cur, moved = float(lb[ci]), False
+        for _p in range(passes):
+            any_ = False
+            for j in range(len(r)):
+                s = sib.get(r[j])
+                if s is None:
+                    continue
+                rest = [x for k, x in enumerate(r) if k != j]
+                p, n = bits.masks(pad([tuple(rest)], L, K))
+                p, n = p[0], n[0]
+                ps = bits.P[s] & p[None, :]
+                cp = ps.sum(1)
+                cn = LUT[bits.Nb[s] & n[None, :]].sum(1, dtype=np.int64)
+                clb = wilson(cp, cp + w * cn)
+                clb[bits.cover(ps).sum(1) < min_onsets] = -1.0
+                clb[np.isin(s, rest)] = -1.0
+                b = int(np.argmax(clb))
+                if clb[b] > cur + 1e-9 and int(s[b]) != r[j]:
+                    r[j], cur, any_, moved = int(s[b]), float(clb[b]), True, True
+                    n_mv += 1
+            if not any_:
+                break
+        if moved:
+            out[ci] = tuple(sorted(r))
+            n_ch += 1
+            ex.append((cur - float(lb[ci]), rules[ci], out[ci], float(lb[ci]), cur))
+    seen, res = set(), []
+    for r in out:
+        if r not in seen:
+            seen.add(r)
+            res.append(r)
+    ex.sort(key=lambda x: -x[0])
+    rep = {"refined": int(len(order)), "changed": n_ch, "moves": n_mv, "merged": len(out) - len(res),
+           "time_s": round(time.time() - t0, 1), "examples": ex[:20]}
+    return res, rep
+
+
 def hyp_terms(h):
     """The conjunctions of a hypothesis: "rule" [atoms] = one; "any_of" [[atoms], ...] = their OR (2026-12-09: the
     cause OR the confounder, as the compression builds it, against the cause alone)."""
@@ -2373,6 +2509,39 @@ def fit_card(F, y, w, M, max_pts=5):
 TM_LAST = (0, 5, 10, 20, 40)        # frames since R last alarmed
 TM_FIRST = (5, 10, 20, 40)          # frames the corrector has been armed
 TM_LAMBDAS = (0.05, 0.1, 0.2, 0.4, 0.8)   # false alarms weighed against onsets in the greedy selection
+
+
+def gbm_atoms(m, cols, names, X, y, sw, top=40):
+    """(2026-12-16, gap analysis: what the GBM uses that the rules do not) The atoms a fitted HistGradientBoosting
+    model splits on: the split gain summed per atom (share of all gain), the number of splits, and on the train rows
+    the weighted precision with the atom on (prec_on) / off (prec_off; > prec_on: the model uses its ABSENCE, which a
+    rule body cannot express for most atoms) and its share of the positive rows (on_pos). None: not an HGB model."""
+    if not hasattr(m, "_predictors"):
+        return None
+    g, n = np.zeros(len(cols)), np.zeros(len(cols), np.int64)
+    try:
+        for it in m._predictors:
+            for p in it:
+                nd = p.nodes
+                s = ~nd["is_leaf"].astype(bool)
+                np.add.at(g, nd["feature_idx"][s], np.maximum(nd["gain"][s], 0.0))
+                np.add.at(n, nd["feature_idx"][s], 1)
+    except (KeyError, ValueError, IndexError) as e:   # (another sklearn tree layout)
+        print(f"[Prim] GBM atom gains unavailable: {e}", flush=True)
+        return None
+    tot = max(float(g.sum()), 1e-12)
+    y, sw = np.asarray(y, bool), np.asarray(sw, float)
+    out = []
+    for i in np.argsort(-g, kind="stable")[:top]:
+        if g[i] <= 0:
+            break
+        x = np.asarray(X[:, cols[i]], bool)
+        won, woff = sw[x].sum(), sw[~x].sum()
+        out.append({"atom": names[cols[i]], "gain": round(float(g[i]) / tot, 4), "splits": int(n[i]),
+                    "prec_on": round(float(sw[x & y].sum() / max(won, 1e-12)), 4),
+                    "prec_off": round(float(sw[~x & y].sum() / max(woff, 1e-12)), 4),
+                    "on_pos": round(float(x[y].mean()) if y.any() else 0.0, 4)})
+    return out
 
 
 def tm_names(names, tm_cols, n_rules):
@@ -3304,6 +3473,14 @@ def main():
                              "(the quantities exist, the atoms were missing): opening>c (the distance to the ego grows, "
                              "m/s), dist_steady (|closing| < 0.5 m/s), v_obj>=c (the agent itself moves), acc>c (it "
                              "speeds up; with --pr_wod3d)")
+    parser.add_argument("--pr_refine", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16, the user) learn the thresholds of the found rules: the search runs on the "
+                             "coarse ladders, then each literal of a candidate moves to the cut of its fine ladder "
+                             "(same subject, quantity, comparison and window) with the best train Wilson bound")
+    parser.add_argument("--pr_refine_top", type=int, default=10000,
+                        help="candidates refined: the best by the train bound (0: all)")
+    parser.add_argument("--pr_refine_passes", type=int, default=3,
+                        help="coordinate-ascent passes over a candidate's literals (stops early without a move)")
     parser.add_argument("--pr_min_box_h", type=float, default=0.0,
                         help="(2026-12-15) drop a road user's frames whose box is lower than this share of the image "
                              "height (far small objects; traffic lights kept); 0.03 ~ beyond ~80 m (the lidar labels)")
@@ -3316,7 +3493,7 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE
     TWO_SIDED = args.pr_two_sided == "True"
     os.environ["PR_TWO_SIDED"] = args.pr_two_sided           # the workers (GEO at import)
     GEO = build_geo()
@@ -3455,10 +3632,25 @@ def main():
             for d_ in ex.map(geo_sample, paths["train"][:300], chunksize=8):
                 for k, v in d_.items():
                     smp.setdefault(k, []).append(v)
-        gcuts = geo_cuts({k: np.concatenate(v) for k, v in smp.items()})
+        smp = {k: np.concatenate(v) for k, v in smp.items()}
+        gcuts = geo_cuts(smp)
         set_geo_cuts(gcuts)
         os.environ["PR_GEO_CUTS"] = json.dumps(gcuts)     # the workers (spawned or forked later) build the same GEO
         print("[Prim] GEO cuts (train quantiles): " + "; ".join(f"{k} {v}" for k, v in gcuts.items()), flush=True)
+    REFINE = args.pr_refine == "True"
+    fine_only = set()
+    if REFINE:                  # (2026-12-16) the coarse ladders are the search's; the fine ones the refinement's
+        coarse_states = set(ladder_states())
+        refine_ladders()
+        if args.pr_geo_cuts == "quantile":
+            gfine = geo_cuts(smp, FINE_LEVELS)
+            set_geo_cuts(gfine)
+            os.environ["PR_GEO_CUTS"] = json.dumps(gfine)
+        os.environ["PR_REFINE"] = "True"              # the workers: refine_ladders at import, then PR_GEO_CUTS
+        fine_only = set(ladder_states()) - coarse_states
+        print(f"[Prim] --pr_refine: {len(coarse_states)} coarse ladder states -> {len(ladder_states())} with the fine "
+              f"cuts ({len(fine_only)} fine-only: forbidden in the search, used by the refinement), e.g. "
+              f"{', '.join(sorted(fine_only)[:8])}", flush=True)
     names, neg_of = atom_names(vocab, ego_labels, args.pr_neg_states == "True")
     extra = json.loads(Path(args.pr_extra).read_text()) if args.pr_extra else None
     inv = json.loads(Path(args.pr_inv).read_text())["preds"] if args.pr_inv else None
@@ -3602,7 +3794,13 @@ def main():
     # Keyed by a hash of the data itself, so any change of rows / atoms / noise gives a new key. Not with --pr_trace
     # (the trace records the search as it runs). forbid (2026-12-12, the re-search after an intervention ban): the
     # banned atoms are part of the key.
+    refine_rep = []             # (--pr_refine) one report per search
+
     def _search_cached(forbid, trace):
+        ban_ = set(int(x) for x in forbid)
+        if fine_only:           # (--pr_refine) the search runs on the coarse atoms; the fine ones only refine
+            forbid = tuple(sorted(ban_ | {i for i, n_ in enumerate(names[:bits["train"].K])
+                                          if atom_state(n_) in fine_only}))
         s_cache = None
         if args.pr_search_cache == "True" and not trace:
             import hashlib
@@ -3629,6 +3827,22 @@ def main():
             rules = search(bits["train"], args, forbid=forbid, trace=trace, fam=fam_ids)
             if s_cache is not None:
                 _cache_put(s_cache, rules)
+        if fine_only and rules:     # (2026-12-16) the thresholds of the candidates tuned on train
+            sib_ = {a_: s_[~np.isin(s_, list(ban_))] for a_, s_ in
+                    refine_siblings(names, bits["train"].K).items() if a_ not in ban_}
+            n_in_ = len(rules)
+            rules, rr_ = refine_rules(bits["train"], rules, sib_, args.pr_min_onsets, args.pr_refine_top,
+                                      args.pr_refine_passes)
+            rr_["examples"] = [{"gain": round(g_, 4), "from": " & ".join(names[x] for x in r0_),
+                                "to": " & ".join(names[x] for x in r1_), "lb_from": round(l0_, 4),
+                                "lb_to": round(l1_, 4)} for g_, r0_, r1_, l0_, l1_ in rr_["examples"]]
+            rr_.update(candidates=n_in_, ladder_atoms=len(sib_))
+            refine_rep.append(rr_)
+            print(f"[Prim] --pr_refine: {rr_['refined']} of {n_in_} candidates refined (the best by the train "
+                  f"bound), {rr_['changed']} changed ({rr_['moves']} cut moves, {rr_['merged']} merged into "
+                  f"duplicates); {rr_['time_s']:.0f} s; e.g. "
+                  + "; ".join(f"{e_['from']} -> {e_['to']} (LB {e_['lb_from']:.3f} -> {e_['lb_to']:.3f})"
+                              for e_ in rr_["examples"][:3]), flush=True)
         return rules
     # ---- same-agent bound atoms (--pr_bind, p7, 2026-12-13, the user): the language has only "any" atoms; a first
     # search over them, then the literals of one group that its candidates combine ("veh.any:Brake & veh.any:z<43":
@@ -4851,7 +5065,7 @@ def main():
     ap_rules = float(average_precision_score(y_t, score, sample_weight=sw)) if tb.N and tb.P.shape[1] else float("nan")
     prec_rules = float((score[y_t == 1] > 0).sum() / max((score[y_t == 1] > 0).sum() + w * (score[y_t == 0] > 0).sum(), 1e-9))
     ap_gbm = float("nan")
-    gbm, gbm_cols = None, None
+    gbm, gbm_cols, gbm_top = None, None, None
     gbm_int_info = {"variant": args.pr_gbm_int, "int_rows": 0, "int_pos": 0, "int_weight": 0.0, "banned": 0}
     if args.pr_baseline == "True":
         from sklearn.ensemble import HistGradientBoostingClassifier
@@ -4888,6 +5102,11 @@ def main():
             m = HistGradientBoostingClassifier(max_iter=200, random_state=0)
             m.fit(Xg_[:, keep_cols].astype(np.uint8), ytr, sample_weight=sw_)
         gbm, gbm_cols = m, keep_cols
+        gbm_top = gbm_atoms(m, keep_cols, names, Xg_, ytr, sw_)
+        if gbm_top:
+            print("[Prim] GBM atoms by split gain: " + "; ".join(
+                f"{a['atom']} {a['gain']:.3f} (on {a['prec_on']:.2f} / off {a['prec_off']:.2f})" for a in gbm_top[:15]),
+                flush=True)
         te = data["test"]
         yte = np.array([k is not None for k in te["keys"]])
         ap_gbm = float(average_precision_score(yte, m.predict_proba(te["X"][:, keep_cols].astype(np.uint8))[:, 1],
@@ -7155,7 +7374,8 @@ def main():
         + (f"_ml{MIN_LEAD}" if MIN_LEAD else "") \
         + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
         + ("_hd" if HEADING and W3D else "") \
-        + ("_ts" if TWO_SIDED else "")
+        + ("_ts" if TWO_SIDED else "") \
+        + ("_rf" if REFINE else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
     (out / "prim_rules.md").write_text("\n".join(md) + "\n")
     if inv_rep and inv_rep.get("cascade_spec"):
@@ -7166,7 +7386,7 @@ def main():
     with open(out / "prim_rules.json", "w") as fh:
         json.dump({"version": VERSION, "tag": args.pr_tag, "args": args_json(args), "fps": FPS,     # (2026-12-15)
                    "vocab": vocab, "n_atoms": len(names), "by_cause": dict(by_cause),
-                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
+                   "ap_rules": ap_rules, "ap_gbm": ap_gbm, "counterex": cx_info, "gbm_int": gbm_int_info, "gbm_top": gbm_top, "refine": refine_rep, "baseline_model": args.pr_baseline_model, "precision": prec_rules, "canonical": canon,
                    "kept": [{"rule": text(rules[kept[j]]), "val_precision": float(vprec[kept[j]]),
                              "test_onsets": int(xcov[j].sum())} for j in range(len(kept))],
                    "invention": {k: {kk: vv for kk, vv in v.items() if kk not in ("per",)}
