@@ -2533,6 +2533,51 @@ def event_counts(f, onsets, active, gap, lead):
     return tp, fp, det, len(onsets), int((~active).sum())
 
 
+def window_mismatch_candidates(R, X, y, oid, names, min_onsets):
+    """(--pr_window_fix) Supplementary rules of R: per conjunction of single atoms and windowed literal, the positive
+    rows (y; onset ids oid) where every other literal holds and the literal's state holds now ("now" atom: no window)
+    but not in the rule's window; per other window of the same state and cut that holds on >= min_onsets of those
+    onsets: the rule with that window. -> [{"lits", "parent", "from", "to", "n"}] (no duplicates, none of R)."""
+    pos_ix = {}
+    for a, n in enumerate(names):
+        if not n.startswith("!"):
+            pos_ix[atom_parts(n)] = a
+    have = {frozenset([r["core"]] + list(r["ev"])) for r in R}
+    out, seen = [], set()
+    for pi, r in enumerate(R):
+        lits = [r["core"]] + list(r["ev"])
+        if r.get("form") != "A" or r["theta"] < len(r["ev"]) or any(l[0] != "x" for l in lits):
+            continue
+        cols = [X[:, l[1]] for l in lits]
+        for j, l in enumerate(lits):
+            st, cut, win = atom_parts(names[l[1]])
+            now = pos_ix.get((st, cut, None))
+            if win is None or now is None:
+                continue
+            oth = y.copy()
+            for k, c in enumerate(cols):
+                if k != j:
+                    oth &= c
+            mis = oth & X[:, now] & ~cols[j]
+            if not mis.any():
+                continue
+            for w in RANGE_NAMES:
+                a2 = pos_ix.get((st, cut, w))
+                if w == win or a2 is None:
+                    continue
+                hit = mis & X[:, a2]
+                n_on = len(np.unique(oid[hit]))
+                if n_on < min_onsets:
+                    continue
+                new = [("x", a2) if k == j else x for k, x in enumerate(lits)]
+                key = frozenset(new)
+                if key in have or key in seen:
+                    continue
+                seen.add(key)
+                out.append({"lits": new, "parent": pi, "from": names[l[1]], "to": names[a2], "n": int(n_on)})
+    return out
+
+
 def event_detail(f, onsets, active, gap, lead):
     """(2026-12-16, --pr_viz_spec) `event_counts` per event: (detected per onset [bool], false episodes [(a, b)],
     true episodes [(a, b)]); the same rules (masking, MIN_LEAD, MAX_EARLY)."""
@@ -3708,6 +3753,11 @@ def main():
                         help="(2026-12-16) how long every agent has been visible as states: age<c / age>=c (c = 1, 2, "
                              "4, 8 s; frames since its current visible run began, gaps <= 1 s joined) - just entered "
                              "the view / came out of an occlusion vs. tracked for a while")
+    parser.add_argument("--pr_window_fix", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-16, the user) with --pr_r_mode precise: supplementary rules of R where one "
+                             "literal's state holds but with another duration than the rule's window (mined on train, "
+                             "accepted by R's val test; the rule with that window joins R)")
+    parser.add_argument("--pr_wfix_max", type=int, default=12, help="--pr_window_fix: at most this many supplements")
     parser.add_argument("--pr_viz_spec", type=str, default="",
                         help="(2026-12-16) no search: failure clips of a finished agent-head run - its cascade_spec.json "
                              "(R, vocabulary, cuts), or 'auto' = the latest sync run with this --pr_tag; run with the "
@@ -6104,11 +6154,112 @@ def main():
                   + "; ".join(f"{h_}: F{args.pr_hp_beta:g} {sc_:.3f}" for sc_, h_, _o, _r in tried_hp) + ")", flush=True)
             return best_[2], best_[3]
 
+        # 2c''. window fix (--pr_window_fix, 2026-12-16, the user: in the failure clips a rule of R often misses an
+        # onset only because one literal's state holds with another duration than the rule's window). Per rule of R
+        # (a conjunction) and windowed literal: the train onset rows where every other literal holds and the literal's
+        # state holds now, but not in the rule's window; per other window of the same state (and cut) that covers >=
+        # --pr_min_onsets of those train onsets a supplementary rule = the rule with that window (R's disjunction:
+        # the literal's window widened). The supplements pass R's own test on val (event precision >= hp, >=
+        # --pr_hp_videos videos, >= --pr_min_val_onsets new val onsets, R's union stays >= hp) and are added greedily
+        # (<= --pr_wfix_max). Train mines them, val accepts them; test is not used.
+        def _window_fix(R_, hp):
+            t_wf = time.time()
+            L_ = args.pr_event_lead
+            cands_ = []
+            for c in window_mismatch_candidates(R_, data["train"]["X"], yv["train"], oix["train"], names,
+                                                args.pr_min_onsets):
+                r2_ = conj(c["lits"])
+                _p, on_ = stats(fires(r2_, "train"), "train")
+                cands_.append({"rule": r2_, "parent": c["parent"], "from": c["from"], "to": c["to"],
+                               "train_mismatch_onsets": c["n"], "train_onsets": int(on_.sum())})
+            rep_ = {"candidates": len(cands_), "added": [], "hp": hp}
+            if not cands_:
+                print(f"[Prim] window fix: no supplementary rule (no window mismatch on >= {args.pr_min_onsets} train "
+                      f"onsets); {time.time() - t_wf:.0f} s", flush=True)
+                return R_, rep_
+            allr_ = list(R_) + [c["rule"] for c in cands_]
+            vfr_ = []
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, paths["val"]):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                    a_ = np.asarray(a_, bool)
+                    F_ = np.stack([fires(r, "val", Xf, Bf) for r in allr_], 1)
+                    vfr_.append((F_ & ~a_[:, None], list(o_), a_))
+            nR_ = len(R_)
+
+            def ev_(get_f):
+                acc = [0, 0, 0, 0, 0]
+                for k_, (F_, o_, a_) in enumerate(vfr_):
+                    acc = [x + y for x, y in zip(acc, event_counts(get_f(k_), o_, a_, args.pr_episode_gap, L_))]
+                return acc
+
+            def det_(get_f):
+                out_, vids_ = set(), 0
+                for k_, (F_, o_, a_) in enumerate(vfr_):
+                    f_ = get_f(k_)
+                    hit_ = [j for j, o in enumerate(o_) if f_[max(0, o - L_):max(0, o - MIN_LEAD)].any()]
+                    out_.update((k_, j) for j in hit_)
+                    vids_ += bool(hit_)
+                return out_, vids_
+            cur_ = [F_[:, :nR_].any(1) for F_, _o, _a in vfr_]
+            covered_, _vv = det_(lambda k_: cur_[k_])
+            info_ = []
+            for ci_, c in enumerate(cands_):
+                acc = ev_(lambda k_: vfr_[k_][0][:, nR_ + ci_])
+                d_, v_ = det_(lambda k_: vfr_[k_][0][:, nR_ + ci_])
+                c.update(val_precision=acc[0] / max(acc[0] + acc[1], 1), val_onsets=len(d_), val_videos=int(v_))
+                info_.append(d_)
+            added_ = []
+            while len(added_) < args.pr_wfix_max:
+                order_ = sorted(((len(info_[ci_] - covered_), c["val_precision"], ci_) for ci_, c in enumerate(cands_)
+                                 if ci_ not in added_ and c["val_precision"] >= hp
+                                 and c["val_videos"] >= args.pr_hp_videos), reverse=True)
+                order_ = [o for o in order_ if o[0] >= args.pr_min_val_onsets]
+                took_ = False
+                for _g, _p, ci_ in order_:
+                    acc = ev_(lambda k_: cur_[k_] | vfr_[k_][0][:, nR_ + ci_])
+                    if acc[0] / max(acc[0] + acc[1], 1) >= hp:
+                        added_.append(ci_)
+                        cur_ = [cur_[k_] | vfr_[k_][0][:, nR_ + ci_] for k_ in range(len(vfr_))]
+                        covered_ |= info_[ci_]
+                        took_ = True
+                        break
+                if not took_:
+                    break
+            accR_ = ev_(lambda k_: cur_[k_])
+            for ci_ in added_:
+                c = cands_[ci_]
+                rep_["added"].append({"rule": rule_text(c["rule"]), "parent": rule_text(R_[c["parent"]]),
+                                      "from": c["from"], "to": c["to"], "train_mismatch_onsets": c["train_mismatch_onsets"],
+                                      "train_onsets": c["train_onsets"], "val_precision": round(c["val_precision"], 3),
+                                      "val_onsets": c["val_onsets"], "val_videos": c["val_videos"]})
+            rep_.update(eligible=sum(c["val_precision"] >= hp and c["val_videos"] >= args.pr_hp_videos for c in cands_),
+                        R_before=nR_, R_after=nR_ + len(added_),
+                        val_after={"recall": accR_[2] / max(accR_[3], 1),
+                                   "precision": accR_[0] / max(accR_[0] + accR_[1], 1),
+                                   "fa_min": accR_[1] / max(accR_[4] / FPS / 60, 1e-9)},
+                        time_s=round(time.time() - t_wf, 1),
+                        top_candidates=[{**{k: (round(v, 3) if isinstance(v, float) else v) for k, v in c.items()
+                                            if k != "rule"}, "rule": rule_text(c["rule"])}
+                                        for c in sorted(cands_, key=lambda c: -c["val_onsets"])[:30]])
+            print(f"[Prim] window fix (hp {hp}): {len(cands_)} supplementary candidates from R's window mismatches on "
+                  f"train, {rep_['eligible']} pass val (event precision >= {hp}, >= {args.pr_hp_videos} videos); "
+                  f"{len(added_)} added -> R {nR_ + len(added_)}: val recall {rep_['val_after']['recall']:.3f}, "
+                  f"precision {rep_['val_after']['precision']:.3f}, FA/min {rep_['val_after']['fa_min']:.2f}; "
+                  f"{rep_['time_s']} s", flush=True)
+            for a in rep_["added"]:
+                print(f"[Prim]   + {a['rule']}  ({a['from']} -> {a['to']}; train mismatch onsets "
+                      f"{a['train_mismatch_onsets']}, val P {a['val_precision']:.2f} on {a['val_onsets']})", flush=True)
+            return list(R_) + [dict(cands_[ci_]["rule"], val_precision=float(cands_[ci_]["val_precision"]),
+                                    window_fix=cands_[ci_]["from"] + " -> " + cands_[ci_]["to"]) for ci_ in added_], rep_
+
         hp_rep = None
         if args.pr_r_mode == "precise" and sets.get("p1"):
             out_R_, hp_rep = _precise_r()
             if out_R_:
                 sets["R"] = out_R_
+                if args.pr_window_fix == "True":
+                    sets["R"], inv_rep["window_fix"] = _window_fix(sets["R"], float(hp_rep["prec"]))
             inv_rep["precise"] = hp_rep
         # 2d. coverage completion (2026-12-08, the user: the kept rules that hold before a missed onset but are not in R):
         # kept rules added to R greedily by the val onsets R misses that they detect, while the increment is precise
@@ -7116,6 +7267,25 @@ def main():
                    "| chosen rule (in order) | val event precision | val onsets | videos |", "|---|---|---|---|"] + [
                 f"| {r_['rule']} | {r_['val_precision']:.2f} | {r_['val_onsets']} | {r_['videos']} |"
                 for r_ in hq_["rules"]] + [""]
+        wf_ = inv_rep.get("window_fix")
+        if wf_ is not None:
+            va_ = wf_.get("val_after") or {}
+            md += [f"Window fix (--pr_window_fix): {wf_['candidates']} supplementary rules from R's window mismatches on "
+                   f"train (one literal's state holds, its duration outside the rule's window), {wf_.get('eligible', 0)} "
+                   f"pass val (event precision >= {wf_['hp']:g}); {len(wf_['added'])} added"
+                   + (f" -> R {wf_['R_after']}: val recall {va_['recall']:.3f}, precision {va_['precision']:.3f}, "
+                      f"FA/min {va_['fa_min']:.2f}" if va_ else "") + ".", ""]
+            if wf_["added"]:
+                md += ["| added rule | window (from -> to) | train mismatch onsets | val P | val onsets |",
+                       "|---|---|---|---|---|"] + [
+                    f"| {a['rule']} | {a['from']} -> {a['to']} | {a['train_mismatch_onsets']} | {a['val_precision']:.2f} "
+                    f"| {a['val_onsets']} |" for a in wf_["added"]] + [""]
+            if wf_.get("top_candidates"):
+                md += ["Candidates (by val onsets):", "", "| candidate | from -> to | train mismatch / onsets | val P | "
+                       "val onsets | videos |", "|---|---|---|---|---|---|"] + [
+                    f"| {c['rule']} | {c['from']} -> {c['to']} | {c['train_mismatch_onsets']} / {c['train_onsets']} | "
+                    f"{c['val_precision']:.2f} | {c['val_onsets']} | {c['val_videos']} |"
+                    for c in wf_["top_candidates"][:15]] + [""]
         cp_ = inv_rep.get("complete")
         if cp_ is not None:
             md += [f"Coverage completion (--pr_complete): {len(cp_['added'])} of {cp_['candidates']} kept rules added to R "
@@ -7858,6 +8028,7 @@ def main():
         + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
         + ("_hd" if HEADING and W3D else "") \
         + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") \
+        + ("_wf" if args.pr_window_fix == "True" else "") \
         + ("_rf" if REFINE else "") \
         + ("_nl" if args.pr_no_labels == "True" else "")
     out = config.sync_dir(args, "prim_rules" + tag_)

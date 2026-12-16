@@ -70,6 +70,21 @@ Columns:
 
 ## Log
 
+- 2026-12-16 (--pr_window_fix, setting d3hpsw; the user, from the failure clips: many misses are left / right-arm
+  cars turning away; the missing literal of the closest rule is active, only its duration is outside the rule's
+  window - fix the time, not the rule). After the precise R: per rule of R (conjunction) and windowed literal, the
+  train onset rows where every other literal holds and the literal's state holds now but not in the window; per other
+  window of the same state and cut covering >= --pr_min_onsets of them, a supplementary rule = the rule with that
+  window (R's disjunction widens the window). Accepted with R's own val test (event precision >= the chosen hp, >= 3
+  videos, >= 2 new val onsets, union >= hp), greedy, <= --pr_wfix_max 12; test unused. Miner toy-tested
+  (window_mismatch_candidates). Variant B (new duration atoms @[a+)) not done by the user's choice. Run: MovAway +
+  MovTow on s211f0 vs d3hps.
+- 2026-12-16 TODO (the user, after FN_train_00087_3d575175_f112: a car turns right from the right arm while the
+  ego waits, then moves away): multi-step reasoning with predicted agent states. (1) --pr_no_labels must keep the
+  p:<label> atoms of --pr_cascade (predicted from perception; now label_atom_rx drops self:p:TurRht with the labels);
+  (2) feed the R of every agent head as p: labels into every head's language (no hand-picked pairs; the search
+  chooses); (3) with --pr_temporal (was[a-b): held some frame a-b ago, may have ended) for orders like "turned,
+  then moves away"; (4) one hop first on MovAway / MovTow, multi-hop later. Needs the R of the other heads (s211f0).
 - 2026-12-16 (tool, the user: visualise the failures of Car:MovAway / Car:MovTow): prim_rules --pr_viz_spec
   (rpp_heads.sh VIZ=<n>) replays a finished run's R (cascade_spec.json: vocabulary, cuts, rules; the atoms checked
   against the run's) on the test videos without a search; cases per test unit by `event_detail` (= event_counts per
