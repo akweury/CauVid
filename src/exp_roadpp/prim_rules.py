@@ -1845,9 +1845,50 @@ def _abk_of(vid, T):
     return agent_bk(vid, T) if (_G.get("truth") or {}).get("abk_cuts") is not None else None
 
 
+_FULL_CACHE = {}            # (2026-12-17, faster runs) (initargs hash, path) -> process_full's units, read-only
+_FULL_BYTES = [0]
+FULL_CACHE_GB = float(os.environ.get("PR_FULL_CACHE_GB", 48))
+
+
+def _ex_key(ex):
+    """A hash of an executor's initializer arguments (the workers' state process_full depends on); None: unhashable."""
+    try:
+        import pickle
+        return zlib.crc32(pickle.dumps(getattr(ex, "_initargs", None), protocol=4))
+    except Exception:
+        return None
+
+
+def _frozen(units):
+    nb = 0
+    for u in units:
+        for x in u:
+            if isinstance(x, np.ndarray):
+                x.setflags(write=False)     # a consumer that writes in place fails loudly instead of corrupting
+                nb += x.nbytes
+    return nb
+
+
 def fmap(ex, fn, paths, chunksize=4):
-    """ex.map over videos of a worker returning a list of units, flattened."""
-    for lst in ex.map(fn, paths, chunksize=chunksize):
+    """ex.map over videos of a worker returning a list of units, flattened. process_full's results are kept in memory
+    (--pr_full_cache, up to PR_FULL_CACHE_GB): a later pass over the same videos with the same worker state reads them
+    instead of recomputing every atom (a run made ~10 passes over val / train / test)."""
+    paths = list(paths)
+    key = _ex_key(ex) if (fn is process_full and FULL_CACHE_GB > 0) else None
+    if key is None:
+        for lst in ex.map(fn, paths, chunksize=chunksize):
+            yield from lst
+        return
+    miss = [p for p in paths if (key, p) not in _FULL_CACHE]
+    it = iter(ex.map(fn, miss, chunksize=chunksize)) if miss else iter(())    # in path order: streamed
+    for p in paths:
+        if (key, p) in _FULL_CACHE:
+            yield from _FULL_CACHE[(key, p)]
+            continue
+        lst = next(it)
+        if _FULL_BYTES[0] < FULL_CACHE_GB * 2 ** 30:
+            _FULL_BYTES[0] += _frozen(lst)
+            _FULL_CACHE[(key, p)] = lst
         yield from lst
 
 
@@ -3596,6 +3637,9 @@ def main():
                              "highest val F-beta of event recall / precision (--pr_hp_beta; ties: the higher hp); empty: "
                              "the fixed --pr_hp_prec")
     parser.add_argument("--pr_hp_beta", type=float, default=0.5, help="F-beta of --pr_hp_select (0.5: precision first)")
+    parser.add_argument("--pr_full_cache_gb", type=float, default=48,
+                        help="(2026-12-17) GB of process_full results kept in memory across the run's passes over the "
+                             "same videos (same worker state); 0: off")
     parser.add_argument("--pr_r_pool", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-17) precise R (--pr_r_mode precise): the event precision, videos, new onsets "
                              "and the hp choice over train + val pooled instead of val alone (the candidates are still "
@@ -3900,6 +3944,8 @@ def main():
         PAST_FAMS = PAST_FAMS + POSE_FAMS
         PAST_WINS = PAST_WINS + ((40, 80),)
     os.environ["PR_PAST_POSE"] = args.pr_past_pose           # the workers (at import)
+    global FULL_CACHE_GB
+    FULL_CACHE_GB = args.pr_full_cache_gb
     ORDER = args.pr_order == "True"
     os.environ["PR_ORDER"] = args.pr_order                   # the workers
     SCENE_OTHERS = args.pr_scene_others == "True"
