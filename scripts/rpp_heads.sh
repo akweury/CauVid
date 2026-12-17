@@ -74,7 +74,11 @@ echo "[heads] heads: $HEADS"
 job() {   # job <setting> <head>
   local s=$1 H=$2 T=${2/:/_}
   local B="--exp full --machine dgx-jing --pr_workers ${WORKERS:-24} --pr_head $H --pr_timing True --pr_scorecard False \
---pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_min_box_h 0.03"
+--pr_r_mode precise --pr_hp_select 0.9,0.85,0.8,0.75 --pr_min_box_h 0.03 \
+--pr_r_pool True --pr_hp_max 20 --pr_hp_min_new 1"
+  # (2026-12-17, the user) R selected on train + val pooled, <= 20 rules, >= 1 new onset each: the default of every
+  # setting from now on (d3hpspx on folds 0 + 1: mean recall @0.25 .30 -> .35 over d3hps, FA <= .12); runs before
+  # 2026-12-17 10:40 used val alone, <= 12 rules, >= 2 new onsets
   local X
   case $s in
     b)  X="" ;;
