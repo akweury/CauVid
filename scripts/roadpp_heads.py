@@ -53,6 +53,9 @@ def main():
     ap.add_argument("--split_dir", default="/storage-01/ml-jsha/CauVid_output/roadpp/full",
                     help="the output_dir of the runs (load_split: the same split as prim_rules --exp full)")
     ap.add_argument("--out", default="/storage-01/ml-jsha/CauVid_output/roadpp/full/sync")
+    ap.add_argument("--split_file", default="",
+                    help="(2026-12-17) a split json ({'splits': {train, val, test}}, e.g. meta/split_211_f0.json) "
+                         "instead of the runs' default split; the counts go to roadpp_heads_<file stem>.json")
     ap.add_argument("--min_train", type=int, default=50)
     ap.add_argument("--min_test", type=int, default=20)
     ap.add_argument("--min_box_h", type=float, default=0.03)
@@ -63,7 +66,8 @@ def main():
     from src.exp_roadpp import prim_rules as pr
     ds = Path(a.dataset)
     labels = json.loads((ds / "gt" / "label.json").read_text())
-    split = pr.load_split(Path(a.split_dir), ds)
+    split = (json.loads(Path(a.split_file).read_text())["splits"] if a.split_file
+             else pr.load_split(Path(a.split_dir), ds))
     of = {v: s for s, vs in split.items() for v in vs}
     paths = [str(ds / "gt" / f"{v}_gt.json") for v in sorted(of) if (ds / "gt" / f"{v}_gt.json").exists()]
     tot = {s: Counter() for s in ("train", "val", "test")}
@@ -78,14 +82,15 @@ def main():
     sel = [h for h in heads if rows[h]["train"] >= a.min_train and rows[h]["test"] >= a.min_test and h not in light]
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "roadpp_heads.json").write_text(json.dumps({"min_train": a.min_train, "min_test": a.min_test,
+    fn = f"roadpp_heads_{Path(a.split_file).stem}.json" if a.split_file else "roadpp_heads.json"
+    (out / fn).write_text(json.dumps({"min_train": a.min_train, "min_test": a.min_test,
                                                        "selected": sel, "onsets": rows}, indent=1))
     print("head | train / val / test onsets")
     for h in heads:
         print(f"{'*' if h in sel else 'L' if h in light else ' '} {h:28s} {rows[h]['train']:5d} {rows[h]['val']:5d} "
               f"{rows[h]['test']:5d}")
     print(f"[heads] {len(sel)} of {len(heads)} heads with train >= {a.min_train} and test >= {a.min_test} onsets "
-          f"-> {out / 'roadpp_heads.json'}")
+          f"-> {out / fn}")
     print(" ".join(sel))
 
 
