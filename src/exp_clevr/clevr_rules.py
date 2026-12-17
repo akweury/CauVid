@@ -233,8 +233,11 @@ def random_queries(r, E, c, scenes, img_idx, n, n_imgs, rng, Xe, ye, hp):
                 if (f & ye).sum() / max(f.sum(), 1) >= hp:
                     H.add(sub)
     H = sorted(H)
-    if n == 0 or len(img_idx) == 0:
-        return tuple(r), []
+    if n == 0 or len(img_idx) == 0:      # (2026-12-17) no query: the Occam control (shortest, then most precise)
+        def key0(h):
+            f = rule_fires(h, Xe)
+            return (len(h), -float((f & ye).sum() / max(f.sum(), 1)))
+        return min(H, key=key0), []
     scs, A = edit_pool(c, scenes, img_idx, n_imgs, rng)
     b = rng.choice(len(scs), min(n, len(scs)), replace=False)
     ans = np.array([c in C.gt_classes(scs[i]) for i in b])
@@ -249,14 +252,22 @@ def random_queries(r, E, c, scenes, img_idx, n, n_imgs, rng, Xe, ye, hp):
     return min(H, key=key), samples
 
 
-def gbm_fit_eval(data, Xi, yi, wt):
-    """GBM on train + the intervened images (weight wt). -> (accuracy per split, test prediction counts per class)."""
+def gbm_fit_eval(data, Xi, yi, wt, ovr=True):
+    """GBM on train + the intervened images (weight wt). ovr (2026-12-17): one binary GBM per class (an image of no
+    class is a negative of every class; a multiclass GBM with a 4th class of <= 6 images collapsed: test 0.46), the
+    class with the highest probability. -> (accuracy per split, test prediction counts per class)."""
     from sklearn.ensemble import HistGradientBoostingClassifier
-    Xg = np.concatenate([data["train"][0].astype(np.uint8), Xi])
-    yg = np.concatenate([data["train"][1], yi])
+    Xg = np.concatenate([data["train"][0].astype(np.uint8), Xi]) if len(Xi) else data["train"][0].astype(np.uint8)
+    yg = np.concatenate([data["train"][1], yi]) if len(Xi) else data["train"][1]
     sw = np.r_[np.ones(len(data["train"][0])), np.full(len(Xi), wt)]
-    gi = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(Xg, yg, sample_weight=sw)
-    pred = {s: gi.predict(data[s][0].astype(np.uint8)) for s in ("val", "test")}
+    if ovr:
+        cls = sorted(int(c) for c in np.unique(data["train"][1]))
+        ms = [HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(Xg, yg == c, sample_weight=sw) for c in cls]
+        pred = {s: np.array(cls)[np.stack([m.predict_proba(data[s][0].astype(np.uint8))[:, 1] for m in ms], 1).argmax(1)]
+                for s in ("val", "test")}
+    else:
+        gi = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(Xg, yg, sample_weight=sw)
+        pred = {s: gi.predict(data[s][0].astype(np.uint8)) for s in ("val", "test")}
     return ({s: float((pred[s] == data[s][1]).mean()) for s in pred},
             np.bincount(pred["test"].astype(int), minlength=NONE_CLASS + 1).tolist())
 
@@ -302,6 +313,8 @@ def main():
                     help="sample weights of the intervened images in the fair GBM")
     ap.add_argument("--rand_seeds", default="0,1,2,3,4",
                     help="ablation: per seed the same number of random queries from the same edit pool ('' = off)")
+    ap.add_argument("--gbm_ovr", default="True", choices=["True", "False"],
+                    help="one binary GBM per class (else one multiclass GBM with a 'no class' class)")
     ap.add_argument("--int_literals", default="True", choices=["True", "False"],
                     help="step 3b: per literal of the chosen rule an intervention that makes only it false")
     a = ap.parse_args()
@@ -322,6 +335,8 @@ def main():
     scores_r = {sd: {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")} for sd in seeds}
     rand_samples = {sd: [] for sd in seeds}
     rand_rules = {sd: {} for sd in seeds}
+    scores_o = {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")}
+    occam_rules = {}
     lines = [f"# CLEVR-Hans3 rules, observation then interventions ({a.tag})", "",
              f"{len(names)} image atoms; train / val / test {len(data['train'][0])} / {len(data['val'][0])} / "
              f"{len(data['test'][0])} images; R on {'train + val pooled' if a.pool == 'True' else 'val'}.", ""]
@@ -386,6 +401,11 @@ def main():
             if pick is not None:
                 R_i.append(pick)
                 P_i.append(p)
+            if seeds:                 # control: no query, the shortest precise rule of the same hypotheses
+                po_, _s = random_queries(r, E, c, scenes, img_idx, 0, a.int_imgs, None, Xe, ye, hp)
+                occam_rules.setdefault(c, []).append(" & ".join(names[j] for j in po_))
+                for s in ("val", "test"):
+                    scores_o[s][:, c] = np.maximum(scores_o[s][:, c], np.where(rule_fires(po_, data[s][0]), p, 0.0))
             for sd in seeds:          # ablation: as many random queries from the same pool
                 rr = np.random.default_rng(1000 + sd + 97 * c + 7919 * len(recs))
                 pr_, smp = random_queries(r, E, c, scenes, img_idx, len(qs), a.int_imgs, rr, Xe, ye, hp)
@@ -456,6 +476,14 @@ def main():
                     acc_r[sd][s] = float((pred == data[s][1]).mean())
                 print(f"[clevr] rules + {n_queries} random queries (seed {sd}): accuracy val {acc_r[sd]['val']:.3f}, "
                       f"test {acc_r[sd]['test']:.3f}; rules {rand_rules[sd]}", flush=True)
+            acc_o = {}
+            for s in ("val", "test"):
+                pred = np.where(scores_o[s].max(1) > 0, scores_o[s].argmax(1), -1)
+                acc_o[s] = float((pred == data[s][1]).mean())
+            rep["rules_occam"] = {"accuracy": acc_o, "rules": occam_rules}
+            lines.append(f"| rules + Occam, 0 queries (same hypotheses) | {acc_o['val']:.3f} | {acc_o['test']:.3f} |")
+            print(f"[clevr] rules + Occam (0 queries): accuracy val {acc_o['val']:.3f}, test {acc_o['test']:.3f}; "
+                  f"rules {occam_rules}", flush=True)
             mt = float(np.mean([acc_r[sd]["test"] for sd in seeds]))
             rep["rules_rand"] = {"per_seed": acc_r, "rules": rand_rules, "test_mean": mt}
             lines.append(f"| rules + {n_queries} random queries (mean of {len(seeds)} seeds) | "
@@ -463,10 +491,8 @@ def main():
             print(f"[clevr] rules + random queries: test mean {mt:.3f} "
                   f"(min {min(acc_r[sd]['test'] for sd in seeds):.3f})", flush=True)
     if a.gbm == "True":
-        from sklearn.ensemble import HistGradientBoostingClassifier
-        g = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(data["train"][0].astype(np.uint8),
-                                                                              data["train"][1])
-        gacc = {s: float((g.predict(data[s][0].astype(np.uint8)) == data[s][1]).mean()) for s in ("val", "test")}
+        ovr = a.gbm_ovr == "True"
+        gacc, _cnt = gbm_fit_eval(data, np.zeros((0, len(names)), np.uint8), np.zeros(0, int), 1.0, ovr)
         rep["gbm_accuracy"] = gacc
         lines.append(f"| GBM (same atoms) | {gacc['val']:.3f} | {gacc['test']:.3f} |")
         print(f"[clevr] GBM accuracy val {gacc['val']:.3f}, test {gacc['test']:.3f}", flush=True)
@@ -478,7 +504,7 @@ def main():
             yi = np.array([y for _x, y in INT_SAMPLES])
             rep["gbm_int"] = {}
             for wt in wts:
-                ga, cnt = gbm_fit_eval(data, Xi, yi, wt)
+                ga, cnt = gbm_fit_eval(data, Xi, yi, wt, ovr)
                 rep["gbm_int"][str(wt)] = dict(ga, test_pred_counts=cnt)
                 lines.append(f"| GBM + the {len(Xi)} intervened images (weight {wt:g}) | {ga['val']:.3f} | "
                              f"{ga['test']:.3f} |")
@@ -494,7 +520,7 @@ def main():
                         continue
                     Xr = np.stack([x for x, _y in rand_samples[sd]]).astype(np.uint8)
                     yr = np.array([y for _x, y in rand_samples[sd]])
-                    ga, cnt = gbm_fit_eval(data, Xr, yr, wt)
+                    ga, cnt = gbm_fit_eval(data, Xr, yr, wt, ovr)
                     accs.append(ga)
                     print(f"[clevr] GBM + {len(Xr)} random intervened images (seed {sd}, weight {wt:g}): accuracy "
                           f"val {ga['val']:.3f}, test {ga['test']:.3f} (their classes "
