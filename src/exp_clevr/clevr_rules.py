@@ -19,6 +19,15 @@ import numpy as np
 from src.exp_clevr import clevr_hans as C
 from src.exp_roadpp import prim_rules as PR
 
+INT_SAMPLES = []    # (2026-12-17) every queried intervention: (atoms, the generator's class; 3 = none) - the fair GBM
+NONE_CLASS = 3
+
+
+def _record(atoms, objs):
+    g = C.gt_classes(objs)
+    INT_SAMPLES.append((np.asarray(atoms, bool), g[0] if len(g) == 1 else NONE_CLASS))
+
+
 CONFOUNDERS = {0: ("gray", "large", "cube"), 1: ("metal", "small", "sphere")}   # (attribute, on the object size, shape)
 
 
@@ -138,6 +147,7 @@ def intervene_set(E, c, scenes, img_idx, k, n_imgs, rng):
         if split[b] == 0:
             break
         ans = c in C.gt_classes(scs[b])
+        _record(A[b], scs[b])
         before = len(alive)
         alive = [e for e in alive if bool(P[b, e]) == ans]
         queries.append({"intervention": desc[b], "class_kept": bool(ans), "rules_before": before,
@@ -177,6 +187,7 @@ def literal_tests(r, c, scenes, img_idx, Xe, ye, hp, k, names):
                 continue
             i, o_, kw, new = found
             ans = c in C.gt_classes(new)
+            _record(C.scene_atoms(new), new)
             o = scenes[i]["objects"][o_]
             what = "removed" if "remove" in kw else ", ".join(f"{a} -> {b}" for a, b in kw.items())
             f = rule_fires(rest, Xe)
@@ -232,6 +243,8 @@ def main():
     ap.add_argument("--interventions", default="True", choices=["True", "False"])
     ap.add_argument("--int_k", type=int, default=10, help="generator queries per class at most")
     ap.add_argument("--int_imgs", type=int, default=20, help="evidence images the candidate interventions edit")
+    ap.add_argument("--gbm_int_weights", default="1,10,100,1000",
+                    help="sample weights of the intervened images in the fair GBM")
     ap.add_argument("--int_literals", default="True", choices=["True", "False"],
                     help="step 3b: per literal of the chosen rule an intervention that makes only it false")
     a = ap.parse_args()
@@ -373,6 +386,23 @@ def main():
         rep["gbm_accuracy"] = gacc
         lines.append(f"| GBM (same atoms) | {gacc['val']:.3f} | {gacc['test']:.3f} |")
         print(f"[clevr] GBM accuracy val {gacc['val']:.3f}, test {gacc['test']:.3f}", flush=True)
+        # the fair baseline: the GBM given the same queried interventions as labelled training images (class 3 = the
+        # intervened scene is no class; predicting it counts as wrong), per sample weight
+        if INT_SAMPLES:
+            Xi = np.stack([x for x, _y in INT_SAMPLES]).astype(np.uint8)
+            yi = np.array([y for _x, y in INT_SAMPLES])
+            rep["gbm_int"] = {}
+            for wt in [float(x) for x in a.gbm_int_weights.split(",")]:
+                Xg = np.concatenate([data["train"][0].astype(np.uint8), Xi])
+                yg = np.concatenate([data["train"][1], yi])
+                sw = np.r_[np.ones(len(data["train"][0])), np.full(len(Xi), wt)]
+                gi = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(Xg, yg, sample_weight=sw)
+                ga = {s: float((gi.predict(data[s][0].astype(np.uint8)) == data[s][1]).mean()) for s in ("val", "test")}
+                rep["gbm_int"][str(wt)] = ga
+                lines.append(f"| GBM + the {len(Xi)} intervened images (weight {wt:g}) | {ga['val']:.3f} | "
+                             f"{ga['test']:.3f} |")
+                print(f"[clevr] GBM + {len(Xi)} intervened images (weight {wt:g}): accuracy val {ga['val']:.3f}, "
+                      f"test {ga['test']:.3f} (their classes {np.bincount(yi, minlength=4).tolist()})", flush=True)
     print(f"[clevr] rules accuracy val {acc['val']['accuracy']:.3f}, test {acc['test']['accuracy']:.3f} (no rule fires: "
           f"val {acc['val']['no_rule']}, test {acc['test']['no_rule']}); {time.time() - t0:.0f} s", flush=True)
     out = Path(a.sync) / f"{time.strftime('%Y%m%d-%H%M%S')}_clevr_rules_{a.tag}"
