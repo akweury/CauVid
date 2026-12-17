@@ -24,6 +24,7 @@
 #      d3hpsop d3hpso + --pr_r_pool
 #      d3hpspx d3hpsp + --pr_hp_max 20 --pr_hp_min_new 1 (pooled R may take more rules: spare precision -> recall; 2026-12-17)
 #      d3hpsl  d3hps + --pr_rule_list (the other kept rules as a ranked list below R + timing: recall past R's cap; 2026-12-17)
+#      d3hpsf  d3hps + the list uncapped (precision >= 0.05, 1 video): fill the FA budget; d3hpsf5 + keep test 0.5 (2026-12-17)
 #    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
 #    construction - replaced by f3 on 2026-12-15; prim_rules now refuses it.)
 #   screen -dmS rpp_heads bash -c "PAR=8 bash scripts/rpp_heads.sh 2>&1 | tee logs/rpp_heads.log; exec bash"
@@ -49,7 +50,7 @@
 set -u
 cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"d3hp f3hp 3hp dbp"}; PAR=${PAR:-8}
-VIZ=${VIZ:-}; SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
+VIZ=${VIZ:-}; VIZ_TP=${VIZ_TP:-}; QUICK=${QUICK:-}; WORKERS=${WORKERS:-24}; SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
 # (2026-12-16, the user) the default split: 2:1:1, fold FOLD (0-3; scripts/make_split.py --ratio 2:1:1);
 # SPLIT=main: the old 556 / 119 / 119 split (no --pr_split_file, no tag)
 META=/storage-01/ml-jsha/CauVid_output/roadpp/full/meta; FOLD=${FOLD:-0}
@@ -107,6 +108,10 @@ job() {   # job <setting> <head>
     d3hpsop) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_order True --pr_r_pool True" ;;   # + order + pooled R
     d3hpspx) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_r_pool True --pr_hp_max 20 --pr_hp_min_new 1" ;;   # + pooled R, more rules
     d3hpsl) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_rule_list True" ;;   # + ranked rule list below R + timing (2026-12-17)
+    # (2026-12-17, the user: use the whole FA budget) the list uncapped, down to precision 0.05 and 1 video; f5: also a
+    # looser keep test (val precision >= 0.5 instead of 0.7: more candidate rules)
+    d3hpsf)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1" ;;
+    d3hpsf5) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1 --pr_min_prec 0.5" ;;
     f3hp)  X="--pr_wod3d $W --pr_event_lead 40 --pr_min_lead 20 --pr_heading True --pr_no_labels True" ;;
     3hp)   X="--pr_wod3d $W --pr_heading True --pr_no_labels True" ;;
     dbp)   X="--pr_label_delay 20 --pr_no_labels True" ;;   # 2D boxes only (no lidar, no heading)

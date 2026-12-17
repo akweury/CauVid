@@ -3772,7 +3772,9 @@ def main():
                         help="(2026-12-17) precise R: the other val-kept rules (>= --pr_hp_videos videos, pooled event "
                              "precision >= --pr_list_min_prec) as a ranked list below R + timing: extra budget rows "
                              "(timing.budgets_list) and frame AP (frame_ap.rules_list); R + timing's rows unchanged")
-    parser.add_argument("--pr_list_max", type=int, default=100, help="rules of the ranked list at most")
+    parser.add_argument("--pr_list_max", type=int, default=100, help="rules of the ranked list at most (0: no cap)")
+    parser.add_argument("--pr_list_videos", type=int, default=-1,
+                        help="videos a list rule detects an onset in (-1: --pr_hp_videos)")
     parser.add_argument("--pr_list_min_prec", type=float, default=0.2, help="pooled event precision of a list rule")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
@@ -6431,10 +6433,13 @@ def main():
                 if args.pr_rule_list != "True":
                     return []
                 sel_ = set(_sel_log.get(hp, {}).get("sel", []))
-                ok_ = [ci for ci in range(len(cand_)) if ci not in sel_ and vids_c[ci] >= args.pr_hp_videos
+                # (2026-12-17, the user: fill the 1 FA/min budget) --pr_list_videos (default: --pr_hp_videos) and
+                # --pr_list_max 0 = no cap: d3hpsl used only 0.03-0.23 val FA/min at budget 1 (GBM 0.5-0.95)
+                mv_ = args.pr_hp_videos if args.pr_list_videos < 0 else args.pr_list_videos
+                ok_ = [ci for ci in range(len(cand_)) if ci not in sel_ and vids_c[ci] >= mv_
                        and det_c[ci] and eprec_c[ci] >= args.pr_list_min_prec]
                 ok_.sort(key=lambda ci: (-eprec_c[ci], -len(det_c[ci])))
-                return [(cand_[ci], float(eprec_c[ci])) for ci in ok_[:args.pr_list_max]]
+                return [(cand_[ci], float(eprec_c[ci])) for ci in ok_[:args.pr_list_max or None]]
 
             if not args.pr_hp_select:
                 out_ = _build(args.pr_hp_prec)
