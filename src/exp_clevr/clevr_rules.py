@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from src.exp_clevr import clevr_hans as C
 from src.exp_roadpp import prim_rules as PR
 
 CONFOUNDERS = {0: ("gray", "large", "cube"), 1: ("metal", "small", "sphere")}   # (attribute, on the object size, shape)
@@ -99,6 +100,51 @@ def precise_r(cands, X, y, hp_grid, beta, hp_max, min_new, min_imgs):
     return [cands[i] for i in sel], [float(prec[i]) for i in sel], hp, tried
 
 
+def equivalents(r, kept, F_kept, Xe):
+    """Step 2 (observation): the kept rules that fire on exactly the same evidence images as r - the data cannot
+    tell them apart; every other kept rule differs on some image and is decided by the data."""
+    f = rule_fires(r, Xe)
+    return [kept[i] for i in np.nonzero((F_kept == f[:, None]).all(0))[0]]
+
+
+def intervene_set(E, c, scenes, img_idx, k, n_imgs, rng):
+    """Step 3 (interventions): candidate interventions = one attribute of one object changed, or the object removed,
+    in up to n_imgs evidence images where E fires; the rules' own predictions on them are free (no query). Greedy:
+    ask the generator (the class rule) about the intervention that splits the surviving rules most evenly, drop the
+    rules it contradicts; until no intervention splits them or k queries. -> (survivors, queries)."""
+    if len(E) < 2:
+        return list(E), []
+    imgs = rng.choice(img_idx, min(n_imgs, len(img_idx)), replace=False)
+    scs, desc = [], []
+    for i in imgs:
+        objs = scenes[i]["objects"]
+        for j, o in enumerate(objs):
+            for slot, vals in C.SLOTS:
+                for v in vals:
+                    if v != o[slot]:
+                        scs.append(C.intervene(objs, j, **{slot: v}))
+                        desc.append(f"image {scenes[i]['image']}: object {j} ({o['size']} {o['color']} {o['material']} "
+                                    f"{o['shape']}) {slot} -> {v}")
+            scs.append(C.intervene(objs, j, remove=True))
+            desc.append(f"image {scenes[i]['image']}: object {j} ({o['size']} {o['color']} {o['material']} "
+                        f"{o['shape']}) removed")
+    A = np.stack([C.scene_atoms(x) for x in scs])
+    P = np.stack([rule_fires(r, A) for r in E], 1)            # (interventions, rules): the rules' predictions
+    alive, queries = list(range(len(E))), []
+    while len(queries) < k and len(alive) > 1:
+        nf = P[:, alive].sum(1)
+        split = np.minimum(nf, len(alive) - nf)
+        b = int(np.argmax(split))
+        if split[b] == 0:
+            break
+        ans = c in C.gt_classes(scs[b])
+        before = len(alive)
+        alive = [e for e in alive if bool(P[b, e]) == ans]
+        queries.append({"intervention": desc[b], "class_kept": bool(ans), "rules_before": before,
+                        "rules_after": len(alive)})
+    return [E[e] for e in alive], queries
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--atoms", default="/storage-01/ml-jsha/CauVid_output/clevr_hans3/atoms")
@@ -115,6 +161,10 @@ def main():
     ap.add_argument("--pool", default="True", choices=["True", "False"], help="R on train + val (else val)")
     ap.add_argument("--gbm", default="True", choices=["True", "False"])
     ap.add_argument("--tag", default="h3")
+    ap.add_argument("--root", default="/storage-01/ml-jsha/CauVid_Data/clevr_hans/CLEVR-Hans3", help="the scenes")
+    ap.add_argument("--interventions", default="True", choices=["True", "False"])
+    ap.add_argument("--int_k", type=int, default=10, help="generator queries per class at most")
+    ap.add_argument("--int_imgs", type=int, default=20, help="evidence images the candidate interventions edit")
     a = ap.parse_args()
     t0 = time.time()
     names = json.loads((Path(a.atoms) / "atom_names.json").read_text())
@@ -125,7 +175,11 @@ def main():
     hp_grid = [float(x) for x in a.hp_select.split(",")]
     rep = {"args": vars(a), "n_atoms": len(names), "classes": {}}
     scores = {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")}
-    lines = [f"# CLEVR-Hans3 rules without interventions ({a.tag})", "",
+    scores_i = {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")}
+    scenes = C.load_split(a.root, "train")[0] if a.interventions == "True" else None
+    rng = np.random.default_rng(0)
+    n_queries = 0
+    lines = [f"# CLEVR-Hans3 rules, observation then interventions ({a.tag})", "",
              f"{len(names)} image atoms; train / val / test {len(data['train'][0])} / {len(data['val'][0])} / "
              f"{len(data['test'][0])} images; R on {'train + val pooled' if a.pool == 'True' else 'val'}.", ""]
     for c in classes:
@@ -165,6 +219,52 @@ def main():
                   f"Val P / R {res['val']['precision']:.3f} / {res['val']['recall']:.3f}; test P / R "
                   f"{res['test']['precision']:.3f} / {res['test']['recall']:.3f}.", ""]
         lines += [f"- `{t}` (pooled P {p:.3f})" for t, p in zip(txt, Rprec)] + [""]
+        if a.interventions != "True":
+            continue
+        # steps 2 + 3: per rule of R its observational equivalents, then generator queries among them
+        F_kept = np.stack([rule_fires(r, Xe) for r in kept], 1)
+        R_i, P_i, recs = [], [], []
+        ntr = len(Xtr)
+        for r, p in zip(R, Rprec):
+            E = equivalents(r, kept, F_kept, Xe)
+            img_idx = np.nonzero(rule_fires(r, Xtr) & ytr)[0]
+            surv, qs = intervene_set(E, c, scenes, img_idx, a.int_k, a.int_imgs, rng)
+            n_queries += len(qs)
+            pick = min(surv, key=len) if surv else None        # survivors agree on every intervention: the shortest
+            recs.append({"rule": " & ".join(names[j] for j in r), "equivalents": len(E),
+                         "equivalent_rules": [" & ".join(names[j] for j in e) for e in E[:30]],
+                         "queries": qs, "survivors": len(surv),
+                         "chosen": None if pick is None else " & ".join(names[j] for j in pick)})
+            if pick is not None:
+                R_i.append(pick)
+                P_i.append(p)
+        res_i = {}
+        for s in ("val", "test"):
+            X_, y_ = data[s][0], data[s][1] == c
+            f_ = fire(R_i, X_)
+            res_i[s] = {"precision": float((f_ & y_).sum() / max(f_.sum(), 1)),
+                        "recall": float((f_ & y_).sum() / max(y_.sum(), 1))}
+            for r, p in zip(R_i, P_i):
+                scores_i[s][:, c] = np.maximum(scores_i[s][:, c], np.where(rule_fires(r, X_), p, 0.0))
+        rep["classes"][c]["interventions"] = {"per_rule": recs, "queries": sum(len(x["queries"]) for x in recs),
+                                              "R": [x["chosen"] for x in recs], **res_i}
+        nq = sum(len(x["queries"]) for x in recs)
+        print(f"[clevr] class {c} + interventions: {nq} queries; equivalents per rule "
+              f"{[x['equivalents'] for x in recs]} -> survivors {[x['survivors'] for x in recs]}; test P/R "
+              f"{res_i['test']['precision']:.3f}/{res_i['test']['recall']:.3f}", flush=True)
+        for x in recs:
+            print(f"[clevr]   {x['rule']}  ->  {x['chosen']}", flush=True)
+            for q in x["queries"]:
+                print(f"[clevr]     query: {q['intervention']}: class kept {q['class_kept']} "
+                      f"({q['rules_before']} -> {q['rules_after']} rules)", flush=True)
+        lines += [f"Interventions: {nq} generator queries; test P / R {res_i['test']['precision']:.3f} / "
+                  f"{res_i['test']['recall']:.3f}.", ""]
+        for x in recs:
+            lines += [f"- `{x['rule']}`: {x['equivalents']} observationally equivalent kept rules, "
+                      f"{len(x['queries'])} queries, {x['survivors']} survive -> `{x['chosen']}`"]
+            lines += [f"  - query: {q['intervention']}: class kept {q['class_kept']} ({q['rules_before']} -> "
+                      f"{q['rules_after']})" for q in x["queries"]]
+        lines.append("")
     acc = {}
     for s in ("val", "test"):
         y_ = data[s][1]
@@ -173,6 +273,15 @@ def main():
     rep["rules_accuracy"] = acc
     lines += ["## accuracy", "", "| model | val | test |", "|---|---|---|",
               f"| rules (no interventions) | {acc['val']['accuracy']:.3f} | {acc['test']['accuracy']:.3f} |"]
+    if a.interventions == "True":
+        acc_i = {}
+        for s in ("val", "test"):
+            pred = np.where(scores_i[s].max(1) > 0, scores_i[s].argmax(1), -1)
+            acc_i[s] = float((pred == data[s][1]).mean())
+        rep["rules_int_accuracy"], rep["queries"] = acc_i, n_queries
+        lines.append(f"| rules + {n_queries} interventions | {acc_i['val']:.3f} | {acc_i['test']:.3f} |")
+        print(f"[clevr] rules + {n_queries} interventions: accuracy val {acc_i['val']:.3f}, test {acc_i['test']:.3f}",
+              flush=True)
     if a.gbm == "True":
         from sklearn.ensemble import HistGradientBoostingClassifier
         g = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(data["train"][0].astype(np.uint8),
