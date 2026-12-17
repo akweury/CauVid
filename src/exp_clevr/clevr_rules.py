@@ -168,7 +168,7 @@ def main():
     acc = {}
     for s in ("val", "test"):
         y_ = data[s][1]
-        pred = scores[s].argmax(1)
+        pred = np.where(scores[s].max(1) > 0, scores[s].argmax(1), -1)    # no rule fires: no class (wrong)
         acc[s] = {"accuracy": float((pred == y_).mean()), "no_rule": int((scores[s].max(1) == 0).sum())}
     rep["rules_accuracy"] = acc
     lines += ["## accuracy", "", "| model | val | test |", "|---|---|---|",
