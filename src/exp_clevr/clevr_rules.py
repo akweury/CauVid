@@ -28,7 +28,17 @@ def _record(atoms, objs):
     INT_SAMPLES.append((np.asarray(atoms, bool), g[0] if len(g) == 1 else NONE_CLASS))
 
 
-CONFOUNDERS = {0: ("gray", "large", "cube"), 1: ("metal", "small", "sphere")}   # (attribute, on the object size, shape)
+CONFOUNDERS = C.CONF["h3"]          # (attribute, on the object size, shape); configure_variant() sets the variant's
+
+
+def configure_variant(atoms_dir):
+    """(2026-12-17) H3 / H7: the atoms' meta.json (variant, the calibrated relation / half readings, the root)."""
+    global CONFOUNDERS
+    mp = Path(atoms_dir) / "meta.json"
+    meta = json.loads(mp.read_text()) if mp.exists() else {"variant": "h3"}
+    C.configure(meta)
+    CONFOUNDERS = C.CONF[C.CFG["variant"]]
+    return meta
 
 
 def pr_defaults():
@@ -284,7 +294,7 @@ def true_rule_atoms(c, names):
     """The generator's rule of class c as atoms (any:<object 1> & any:<object 2>), for the diagnosis only."""
     ix = {n: i for i, n in enumerate(names)}
     try:
-        return tuple(sorted(ix["any:" + C.combo_name(tuple(o.items()))] for o in C.H3_RULES[c]))
+        return tuple(sorted(ix[n] for n in C.TRUE_ATOMS[C.CFG["variant"]][c]))
     except KeyError:
         return None
 
@@ -305,7 +315,7 @@ def main():
     ap.add_argument("--pool", default="True", choices=["True", "False"], help="R on train + val (else val)")
     ap.add_argument("--gbm", default="True", choices=["True", "False"])
     ap.add_argument("--tag", default="h3")
-    ap.add_argument("--root", default="/storage-01/ml-jsha/CauVid_Data/clevr_hans/CLEVR-Hans3", help="the scenes")
+    ap.add_argument("--root", default=None, help="the scenes (default: the atoms' meta.json, else CLEVR-Hans3)")
     ap.add_argument("--interventions", default="True", choices=["True", "False"])
     ap.add_argument("--int_k", type=int, default=10, help="generator queries per class at most")
     ap.add_argument("--int_imgs", type=int, default=20, help="evidence images the candidate interventions edit")
@@ -319,11 +329,16 @@ def main():
                     help="step 3b: per literal of the chosen rule an intervention that makes only it false")
     a = ap.parse_args()
     t0 = time.time()
+    global NONE_CLASS
+    meta = configure_variant(a.atoms)
+    if a.root is None:
+        a.root = meta.get("root", "/storage-01/ml-jsha/CauVid_Data/clevr_hans/CLEVR-Hans3")
     names = json.loads((Path(a.atoms) / "atom_names.json").read_text())
     data = {s: load(a.atoms, s) for s in ("train", "val", "test")}
     args = pr_defaults()
     args.pr_max_len = a.max_len
     classes = sorted(int(c) for c in np.unique(data["train"][1]))
+    NONE_CLASS = max(classes) + 1           # an intervened scene of no class (H3: 3, H7: 7)
     hp_grid = [float(x) for x in a.hp_select.split(",")]
     rep = {"args": vars(a), "n_atoms": len(names), "classes": {}}
     scores = {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")}
@@ -337,7 +352,7 @@ def main():
     rand_rules = {sd: {} for sd in seeds}
     scores_o = {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")}
     occam_rules = {}
-    lines = [f"# CLEVR-Hans3 rules, observation then interventions ({a.tag})", "",
+    lines = [f"# CLEVR-{C.CFG['variant'].upper().replace('H', 'Hans')} rules, observation then interventions ({a.tag})", "",
              f"{len(names)} image atoms; train / val / test {len(data['train'][0])} / {len(data['val'][0])} / "
              f"{len(data['test'][0])} images; R on {'train + val pooled' if a.pool == 'True' else 'val'}.", ""]
     for c in classes:
@@ -509,8 +524,8 @@ def main():
                 lines.append(f"| GBM + the {len(Xi)} intervened images (weight {wt:g}) | {ga['val']:.3f} | "
                              f"{ga['test']:.3f} |")
                 print(f"[clevr] GBM + {len(Xi)} intervened images (weight {wt:g}): accuracy val {ga['val']:.3f}, "
-                      f"test {ga['test']:.3f} (their classes {np.bincount(yi, minlength=4).tolist()}; test predictions "
-                      f"per class {cnt}, true {np.bincount(data['test'][1], minlength=4).tolist()})", flush=True)
+                      f"test {ga['test']:.3f} (their classes {np.bincount(yi, minlength=NONE_CLASS + 1).tolist()}; test predictions "
+                      f"per class {cnt}, true {np.bincount(data['test'][1], minlength=NONE_CLASS + 1).tolist()})", flush=True)
         if seeds:
             rep["gbm_rand"] = {}
             for wt in wts:
@@ -524,7 +539,7 @@ def main():
                     accs.append(ga)
                     print(f"[clevr] GBM + {len(Xr)} random intervened images (seed {sd}, weight {wt:g}): accuracy "
                           f"val {ga['val']:.3f}, test {ga['test']:.3f} (their classes "
-                          f"{np.bincount(yr, minlength=4).tolist()}; test predictions per class {cnt})", flush=True)
+                          f"{np.bincount(yr, minlength=NONE_CLASS + 1).tolist()}; test predictions per class {cnt})", flush=True)
                 if accs:
                     mv, mt = (float(np.mean([x[s_] for x in accs])) for s_ in ("val", "test"))
                     rep["gbm_rand"][str(wt)] = {"per_seed": accs, "val_mean": mv, "test_mean": mt}
