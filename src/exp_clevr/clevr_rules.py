@@ -1,0 +1,194 @@
+"""(2026-12-17) Rules on CLEVR-Hans3 without interventions (step 1 of the static-image experiment, paper A): one head
+per class over the image atoms of clevr_hans.py, the rule search of prim_rules (beam search, strict dominance,
+representative slots), a val keep test and the precise R (train + val pooled, <= 20 rules, >= 1 new image: the ROAD++
+default since 2026-12-17). Prediction: the class whose R fires with the highest pooled precision. Baseline: a GBM on
+the same atoms. Test = the unconfounded split: a shortcut rule (the large cube gray, the small sphere metal) shows as
+a test drop. Interventions come in step 3.
+
+  python -m src.exp_clevr.clevr_rules --atoms /storage-01/ml-jsha/CauVid_output/clevr_hans3/atoms
+Writes <sync>/<time>_clevr_rules_h3/{report.md, rules.json}.
+"""
+import argparse
+import json
+import re
+import time
+from pathlib import Path
+
+import numpy as np
+
+from src.exp_roadpp import prim_rules as PR
+
+CONFOUNDERS = {0: ("gray", "large", "cube"), 1: ("metal", "small", "sphere")}   # (attribute, on the object size, shape)
+
+
+def pr_defaults():
+    """prim_rules' argument defaults (its parser is built inside main): the search reads them."""
+    from src.exp_roadpp import utils_pipe
+
+    class _Got(Exception):
+        pass
+
+    orig = utils_pipe.parse_args
+
+    def grab(parser):
+        raise _Got(parser)
+    utils_pipe.parse_args = grab
+    try:
+        PR.main()
+    except _Got as e:
+        parser = e.args[0]
+    finally:
+        utils_pipe.parse_args = orig
+    return argparse.Namespace(**{a.dest: a.default for a in parser._actions if a.dest != "help"})
+
+
+def load(atoms_dir, split):
+    d = np.load(Path(atoms_dir) / f"{split}_atoms.npz")
+    X = np.unpackbits(d["X"], axis=1)[:, :int(d["n_atoms"])].astype(bool)
+    return X, d["y"]
+
+
+def fire(R, X):
+    """(N,) bool: some rule of R (tuples of atom indices) holds."""
+    out = np.zeros(len(X), bool)
+    for r in R:
+        out |= X[:, list(r)].all(1)
+    return out
+
+
+def rule_fires(r, X):
+    return X[:, list(r)].all(1)
+
+
+def precise_r(cands, X, y, hp_grid, beta, hp_max, min_new, min_imgs):
+    """The precise R on one evidence set (rows X, labels y): eligible = precision >= hp and >= min_imgs positives;
+    greedy by new positives while the union stays >= hp; hp from the grid by F-beta. -> (R, hp, report)."""
+    F = np.stack([rule_fires(r, X) for r in cands], 1) if cands else np.zeros((len(X), 0), bool)
+    tp, fp = (F & y[:, None]).sum(0), (F & ~y[:, None]).sum(0)
+    prec = tp / np.maximum(tp + fp, 1)
+    best = None
+    tried = []
+    for hp in sorted(hp_grid, reverse=True):
+        elig = [i for i in range(len(cands)) if prec[i] >= hp and tp[i] >= min_imgs]
+        sel, cur = [], np.zeros(len(X), bool)
+        left = sorted(elig, key=lambda i: (-tp[i], -prec[i]))
+        while len(sel) < hp_max and left:
+            gains = sorted(((int((F[:, i] & y & ~cur).sum()), prec[i], i) for i in left), reverse=True)
+            took = False
+            for g, _p, i in gains[:50]:
+                if g < min_new:
+                    break
+                u = cur | F[:, i]
+                if (u & y).sum() / max(u.sum(), 1) >= hp:
+                    sel.append(i)
+                    cur = u
+                    left.remove(i)
+                    took = True
+                    break
+            if not took:
+                break
+        rc = (cur & y).sum() / max(y.sum(), 1)
+        pc = (cur & y).sum() / max(cur.sum(), 1)
+        b2 = beta ** 2
+        f = (1 + b2) * pc * rc / max(b2 * pc + rc, 1e-9) if sel else -1.0
+        tried.append({"hp": hp, "eligible": len(elig), "R": len(sel), "recall": float(rc), "precision": float(pc),
+                      "f": float(f)})
+        if best is None or f > best[0]:
+            best = (f, hp, sel)
+    _f, hp, sel = best
+    return [cands[i] for i in sel], [float(prec[i]) for i in sel], hp, tried
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--atoms", default="/storage-01/ml-jsha/CauVid_output/clevr_hans3/atoms")
+    ap.add_argument("--sync", default="/storage-01/ml-jsha/CauVid_output/roadpp/full/sync",
+                    help="the results folder sync_results.sh pulls")
+    ap.add_argument("--max_len", type=int, default=3)
+    ap.add_argument("--min_prec", type=float, default=0.7, help="val precision of a kept rule")
+    ap.add_argument("--min_val", type=int, default=2, help="val positives of a kept rule")
+    ap.add_argument("--hp_select", default="0.9,0.85,0.8,0.75")
+    ap.add_argument("--hp_beta", type=float, default=0.5)
+    ap.add_argument("--hp_max", type=int, default=20)
+    ap.add_argument("--min_new", type=int, default=1)
+    ap.add_argument("--min_imgs", type=int, default=3, help="pooled positives of an eligible rule")
+    ap.add_argument("--pool", default="True", choices=["True", "False"], help="R on train + val (else val)")
+    ap.add_argument("--gbm", default="True", choices=["True", "False"])
+    ap.add_argument("--tag", default="h3")
+    a = ap.parse_args()
+    t0 = time.time()
+    names = json.loads((Path(a.atoms) / "atom_names.json").read_text())
+    data = {s: load(a.atoms, s) for s in ("train", "val", "test")}
+    args = pr_defaults()
+    args.pr_max_len = a.max_len
+    classes = sorted(int(c) for c in np.unique(data["train"][1]))
+    hp_grid = [float(x) for x in a.hp_select.split(",")]
+    rep = {"args": vars(a), "n_atoms": len(names), "classes": {}}
+    scores = {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")}
+    lines = [f"# CLEVR-Hans3 rules without interventions ({a.tag})", "",
+             f"{len(names)} image atoms; train / val / test {len(data['train'][0])} / {len(data['val'][0])} / "
+             f"{len(data['test'][0])} images; R on {'train + val pooled' if a.pool == 'True' else 'val'}.", ""]
+    for c in classes:
+        Xtr, ytr = data["train"][0], data["train"][1] == c
+        keys = [("img", i) if ytr[i] else None for i in range(len(Xtr))]
+        bits = PR.Bits(Xtr, keys, 1.0)
+        cands = PR.search(bits, args)
+        Xv, yv = data["val"][0], data["val"][1] == c
+        Fv = np.stack([rule_fires(r, Xv) for r in cands], 1) if cands else np.zeros((len(Xv), 0), bool)
+        vtp, vfp = (Fv & yv[:, None]).sum(0), (Fv & ~yv[:, None]).sum(0)
+        kept = [cands[i] for i in range(len(cands)) if vtp[i] >= a.min_val and vtp[i] / max(vtp[i] + vfp[i], 1) >= a.min_prec]
+        if a.pool == "True":
+            Xe, ye = np.concatenate([Xtr, Xv]), np.concatenate([ytr, yv])
+        else:
+            Xe, ye = Xv, yv
+        R, Rprec, hp, tried = precise_r(kept, Xe, ye, hp_grid, a.hp_beta, a.hp_max, a.min_new, a.min_imgs)
+        txt = [" & ".join(names[j] for j in r) for r in R]
+        res = {}
+        for s in ("val", "test"):
+            X_, y_ = data[s][0], data[s][1] == c
+            f_ = fire(R, X_)
+            res[s] = {"precision": float((f_ & y_).sum() / max(f_.sum(), 1)), "recall": float((f_ & y_).sum() / max(y_.sum(), 1))}
+            for r, p in zip(R, Rprec):        # the class score: the best pooled precision of a firing rule
+                scores[s][:, c] = np.maximum(scores[s][:, c], np.where(rule_fires(r, X_), p, 0.0))
+        conf = CONFOUNDERS.get(c)
+        n_conf = sum(bool(conf) and any(conf[0] in n.split(":", 1)[-1].split("&") and conf[2] in n for n in t.split(" & "))
+                     for t in txt)
+        rep["classes"][c] = {"candidates": len(cands), "kept": len(kept), "hp": hp, "hp_select": tried, "R": txt,
+                             "R_prec_pooled": Rprec, "R_with_confounder": n_conf, **res}
+        print(f"[clevr] class {c}: {len(cands)} candidates, {len(kept)} kept, R {len(R)} (hp {hp}; {n_conf} with the "
+              f"confounder); val P/R {res['val']['precision']:.3f}/{res['val']['recall']:.3f}, test P/R "
+              f"{res['test']['precision']:.3f}/{res['test']['recall']:.3f}; {time.time() - t0:.0f} s", flush=True)
+        for t in txt[:8]:
+            print(f"[clevr]   {t}", flush=True)
+        lines += [f"## class {c + 1}" + (f" (confounder: {conf[1]} {conf[2]} {conf[0]} in train / val)" if conf else ""), "",
+                  f"{len(cands)} candidates, {len(kept)} pass val, R {len(R)} at hp {hp}, {n_conf} with the confounder. "
+                  f"Val P / R {res['val']['precision']:.3f} / {res['val']['recall']:.3f}; test P / R "
+                  f"{res['test']['precision']:.3f} / {res['test']['recall']:.3f}.", ""]
+        lines += [f"- `{t}` (pooled P {p:.3f})" for t, p in zip(txt, Rprec)] + [""]
+    acc = {}
+    for s in ("val", "test"):
+        y_ = data[s][1]
+        pred = scores[s].argmax(1)
+        acc[s] = {"accuracy": float((pred == y_).mean()), "no_rule": int((scores[s].max(1) == 0).sum())}
+    rep["rules_accuracy"] = acc
+    lines += ["## accuracy", "", "| model | val | test |", "|---|---|---|",
+              f"| rules (no interventions) | {acc['val']['accuracy']:.3f} | {acc['test']['accuracy']:.3f} |"]
+    if a.gbm == "True":
+        from sklearn.ensemble import HistGradientBoostingClassifier
+        g = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(data["train"][0].astype(np.uint8),
+                                                                              data["train"][1])
+        gacc = {s: float((g.predict(data[s][0].astype(np.uint8)) == data[s][1]).mean()) for s in ("val", "test")}
+        rep["gbm_accuracy"] = gacc
+        lines.append(f"| GBM (same atoms) | {gacc['val']:.3f} | {gacc['test']:.3f} |")
+        print(f"[clevr] GBM accuracy val {gacc['val']:.3f}, test {gacc['test']:.3f}", flush=True)
+    print(f"[clevr] rules accuracy val {acc['val']['accuracy']:.3f}, test {acc['test']['accuracy']:.3f} (no rule fires: "
+          f"val {acc['val']['no_rule']}, test {acc['test']['no_rule']}); {time.time() - t0:.0f} s", flush=True)
+    out = Path(a.sync) / f"{time.strftime('%Y%m%d-%H%M%S')}_clevr_rules_{a.tag}"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rules.json").write_text(json.dumps(rep, indent=1, default=float))
+    (out / "report.md").write_text("\n".join(lines) + "\n")
+    print(f"[clevr] -> {out}")
+
+
+if __name__ == "__main__":
+    main()
