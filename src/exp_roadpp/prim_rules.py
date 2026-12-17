@@ -2933,6 +2933,48 @@ def frame_ap(S, lead):
     return float(average_precision_score(y, sc)) if y.any() and (~y).any() else None
 
 
+def list_budgets(val_s, test_s, args, budgets=BUDGETS, n_theta=24, n_tau=40):
+    """(2026-12-17, --pr_rule_list) R + timing extended by the ranked rule list: alarms = (R + timing at theta, or R
+    alone, or nothing) OR (a list rule of pooled event precision >= tau fires). Per budget the (theta, tau) with the most
+    val detections at val FA/min <= budget (ties: fewer false alarms, then the strictest tau); tau = inf is R + timing
+    without the list, so the list never loses on val. Inputs per video: (R + timing score, -1 not armed; R's alarms;
+    list score, -1 none; onsets; active)."""
+    def acc_at(S, th, tau):
+        a = [0, 0, 0, 0, 0]
+        for sc, u_, sl, o_, ac_ in S:
+            f = (np.zeros(len(sc), bool) if th == "none" else u_ if th == "R" else sc >= th) | (sl >= tau)
+            a = [x + y for x, y in zip(a, event_counts(f, o_, ac_, args.pr_episode_gap, args.pr_event_lead))]
+        return a
+
+    def ev(a):
+        return {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
+                "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
+    v_ = np.concatenate([sc[sc >= 0] for sc, *_r in val_s]) if val_s else np.zeros(0)
+    ths = ["none", "R"]
+    if len(v_):                 # as timed_budgets: R + timing above its lowest armed score
+        ths += [float(t) for t in np.unique(np.quantile(v_, np.linspace(0.0, 0.995, n_theta))) if t > v_.min()]
+    lv = np.concatenate([sl[sl >= 0] for _s, _u, sl, *_r in val_s]) if val_s else np.zeros(0)
+    taus = np.unique(np.round(lv, 3)) if len(lv) else np.zeros(0)
+    if len(taus) > n_tau:
+        taus = np.unique(np.quantile(taus, np.linspace(0.0, 1.0, n_tau)))
+    taus = [np.inf] + [float(t) for t in sorted(taus, reverse=True)]
+    cv = [(th, tau, acc_at(val_s, th, tau)) for th in ths for tau in taus]
+    out = []
+    for B in budgets:
+        best = None
+        for th, tau, a in cv:
+            fa = a[1] / max(a[4] / FPS / 60, 1e-9)
+            if fa <= B and (best is None or (a[2], -fa, tau) > (best[2][2], -best[3], best[1])):
+                best = (th, tau, a, fa)
+        row = {"budget": B}
+        if best is not None:
+            th, tau = best[0], best[1]
+            row.update(theta=th, tau=None if tau == np.inf else tau, val=ev(best[2]),
+                       timed=dict(ev(acc_at(test_s, th, tau)), system="R+T+list" if tau != np.inf else "R+T"))
+        out.append(row)
+    return out
+
+
 def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=None, val_u=None, test_u=None):
     """R + timing corrector vs the GBM at fixed FA/min budgets (the paper protocol): per budget and system the
     threshold with the most val detections at val FA/min <= budget, then the test events at it; the GBM also with its
@@ -3716,6 +3758,12 @@ def main():
                         help="(2026-12-17) precise R: new (val or pooled) onsets a rule must add to R; 0: "
                              "--pr_min_val_onsets (the keep test's bar stays unchanged)")
     parser.add_argument("--pr_hp_max", type=int, default=12, help="rules of the precision-first R at most")
+    parser.add_argument("--pr_rule_list", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-17) precise R: the other val-kept rules (>= --pr_hp_videos videos, pooled event "
+                             "precision >= --pr_list_min_prec) as a ranked list below R + timing: extra budget rows "
+                             "(timing.budgets_list) and frame AP (frame_ap.rules_list); R + timing's rows unchanged")
+    parser.add_argument("--pr_list_max", type=int, default=100, help="rules of the ranked list at most")
+    parser.add_argument("--pr_list_min_prec", type=float, default=0.2, help="pooled event precision of a list rule")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
                              "<= --pr_select_budget; rp (2026-12-09) = the highest recall x event precision of a prefix "
@@ -6366,9 +6414,19 @@ def main():
                     print(f"[Prim] R selection diagnosis FAILED: {e_!r}", flush=True)
                     inv_rep["r_select_diag"] = {"error": repr(e_)}
 
+            def _list_of(hp):           # (2026-12-17, --pr_rule_list) the ranked list: kept rules not in R
+                if args.pr_rule_list != "True":
+                    return []
+                sel_ = set(_sel_log.get(hp, {}).get("sel", []))
+                ok_ = [ci for ci in range(len(cand_)) if ci not in sel_ and vids_c[ci] >= args.pr_hp_videos
+                       and det_c[ci] and eprec_c[ci] >= args.pr_list_min_prec]
+                ok_.sort(key=lambda ci: (-eprec_c[ci], -len(det_c[ci])))
+                return [(cand_[ci], float(eprec_c[ci])) for ci in ok_[:args.pr_list_max]]
+
             if not args.pr_hp_select:
                 out_ = _build(args.pr_hp_prec)
                 _diag_safe(args.pr_hp_prec)
+                out_[1]["_list"] = _list_of(args.pr_hp_prec)
                 return out_
             # (2026-12-10, A2) hp chosen on val: at eps 0.3 the true rule's val event precision is 0.89 < 0.9, and the
             # fixed hp left only narrow variants (rho 0.9: test recall 0.08). Per hp of the grid the precise R is
@@ -6388,6 +6446,7 @@ def main():
                                      for sc_, h_, _o, r_ in tried_hp]
             best_[3]["hp_chosen"] = best_[1]
             _diag_safe(best_[1])
+            best_[3]["_list"] = _list_of(best_[1])
             print(f"[Prim] precision-first R, hp chosen on val (--pr_hp_select {args.pr_hp_select}): {best_[1]} ("
                   + "; ".join(f"{h_}: F{args.pr_hp_beta:g} {sc_:.3f}" for sc_, h_, _o, _r in tried_hp) + ")", flush=True)
             return best_[2], best_[3]
@@ -6492,8 +6551,15 @@ def main():
                                     window_fix=cands_[ci_]["from"] + " -> " + cands_[ci_]["to"]) for ci_ in added_], rep_
 
         hp_rep = None
+        rule_list = []                  # (2026-12-17, --pr_rule_list) [(rule, pooled event precision)], ranked
         if args.pr_r_mode == "precise" and sets.get("p1"):
             out_R_, hp_rep = _precise_r()
+            rule_list = hp_rep.pop("_list", []) if hp_rep else []
+            if rule_list:
+                inv_rep["rule_list"] = {"n": len(rule_list), "rules": [{"rule": rule_text(r_), "pooled_precision": p_}
+                                                                       for r_, p_ in rule_list]}
+                print(f"[Prim] ranked rule list: {len(rule_list)} kept rules not in R, pooled event precision "
+                      f"{rule_list[0][1]:.2f} .. {rule_list[-1][1]:.2f}", flush=True)
             if out_R_:
                 sets["R"] = out_R_
                 if args.pr_window_fix == "True":
@@ -6881,6 +6947,13 @@ def main():
                 TX, TY = np.concatenate(TX), np.concatenate(TY)
                 tm = _HGB(max_iter=200, random_state=0).fit(TX, TY) if TY.any() and (~TY).any() else None
                 vals, gval = [], []
+                fire_L = cand_firer([r_ for r_, _p in rule_list]) if rule_list else None
+                prec_L = np.array([p_ for _r, p_ in rule_list])
+
+                def _list_score(Xf):    # the best pooled precision of a firing list rule, -1: none fires
+                    F_ = fire_L(Xf)
+                    return np.where(F_.any(1), np.where(F_, prec_L[None, :], -1.0).max(1), -1.0)
+                vL, tL = [], []
                 if tm is not None:
                     for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["val"]):
                         Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
@@ -6889,6 +6962,8 @@ def main():
                         if armed.any():
                             p_[armed] = tm.predict_proba(X_[armed])[:, 1]
                         vals.append((p_, armed, u, onsets, active))
+                        if fire_L is not None:
+                            vL.append(_list_score(Xf))
                         if gbm is not None:         # the GBM's val scores: its budget thresholds on val too
                             gval.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active))
             tmr = {"rows": int(len(TY)), "pos": int(TY.sum()) if len(TY) else 0, "cols": int(len(tm_cols)) + 3}
@@ -6934,6 +7009,8 @@ def main():
                             g = armed & (p_ >= th)
                             ttest.append((np.where(armed, p_, -1.0), onsets, active, vid))
                             ttest_u.append((np.where(u, 1.0, -1.0), onsets, active, vid))
+                            if fire_L is not None:
+                                tL.append(_list_score(Xf))
                             ec_ = event_counts(g, onsets, active, args.pr_episode_gap, args.pr_event_lead)
                             video_ev[vid]["T"] = list(ec_)
                             accT = [x + y for x, y in zip(accT, ec_)]
@@ -7025,6 +7102,20 @@ def main():
                     tmr["frame_ap"] = {"rules": frame_ap(ttest, args.pr_event_lead),
                                        "rules_R": frame_ap(ttest_u, args.pr_event_lead),
                                        "base": frame_ap(gbm_scores, args.pr_event_lead) if gbm_scores else None}
+                    if fire_L is not None and len(vL) == len(vals) and len(tL) == len(ttest):
+                        tmr["budgets_list"] = list_budgets(
+                            [(np.where(a_, p_, -1.0), np.asarray(u_, bool), sl_, o_, ac_)
+                             for (p_, a_, u_, o_, ac_), sl_ in zip(vals, vL)],
+                            [(sc_, su_[0] > 0, sl_, o_, ac_) for (sc_, o_, ac_, _v), su_, sl_ in zip(ttest, ttest_u, tL)],
+                            args)
+                        tmr["frame_ap"]["rules_list"] = frame_ap(
+                            [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
+                            args.pr_event_lead)
+                        print(f"[Prim] R + timing + ranked list ({len(rule_list)} rules): frame AP "
+                              f"{tmr['frame_ap']['rules_list']}; budgets " + "; ".join(
+                                  f"{r_['budget']:g}: {r_['timed']['event_recall']:.2f} / {r_['timed']['fa_per_min']:.2f}"
+                                  f" (theta {r_['theta']}, tau {r_['tau']})" for r_ in tmr["budgets_list"] if r_.get("timed")),
+                              flush=True)
                     print(f"[Prim] frame AP (every test frame): R + timing {tmr['frame_ap']['rules']}, R alone "
                           f"{tmr['frame_ap']['rules_R']}, baseline {tmr['frame_ap']['base']}", flush=True)
             if args.pr_tm_rules == "True":         # the same features as binary atoms, rules instead of the GBM
@@ -8276,7 +8367,7 @@ def main():
         + ("_hd" if HEADING and W3D else "") \
         + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") \
         + ("_wf" if args.pr_window_fix == "True" else "") \
-        + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") + ("_rp" if args.pr_r_pool == "True" else "") \
+        + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") + ("_rp" if args.pr_r_pool == "True" else "") + ("_rl" if args.pr_rule_list == "True" else "") \
         + ("_rf" if REFINE else "") \
         + ("_nl" if args.pr_no_labels == "True" else "")
     out = config.sync_dir(args, "prim_rules" + tag_)
