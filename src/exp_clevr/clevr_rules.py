@@ -165,30 +165,73 @@ def intervene_set(E, c, scenes, img_idx, k, n_imgs, rng):
     return [E[e] for e in alive], queries
 
 
+_NAMES, _IX = [], {}                    # the atom names (set in main): attribute generalisation
+SLOT_OF = {v: sl for sl, vals in C.SLOTS for v in vals}
+
+
+def _parse(name):
+    """atom name -> (kind, combo values, suffix) for combo atoms (any / cnt / left / right), else None."""
+    kind, rest = name.split(":", 1) if ":" in name else (None, None)
+    if kind not in ("any", "cnt", "left", "right"):
+        return None
+    combo, suf = (rest.split(">=", 1)[0], ">=" + rest.split(">=", 1)[1]) if ">=" in rest else (rest, "")
+    return kind, combo.split("&"), suf
+
+
+def generalisations(j):
+    """(2026-12-17, the attribute-level generalisation) [(atom j', the dropped value)]: atom j with one attribute of
+    its object description dropped (any:large&gray&cube -> any:large&cube), if that atom exists."""
+    pr = _parse(_NAMES[j])
+    if pr is None or len(pr[1]) < 2:
+        return []
+    kind, vals, suf = pr
+    out = []
+    for v in vals:
+        nm = f"{kind}:{'&'.join(x for x in vals if x != v)}{suf}"
+        if nm in _IX:
+            out.append((_IX[nm], v))
+    return out
+
+
+def cost(h):
+    """Description length of a rule: its literals, then its attribute values (the Occam order)."""
+    return (len(h), sum(len(_parse(_NAMES[j])[1]) if _parse(_NAMES[j]) else 1 for j in h))
+
+
 def literal_tests(r, c, scenes, img_idx, Xe, ye, hp, k, names):
-    """Step 3b (2026-12-17): is each literal of r a cause? Per literal an intervention on one evidence image that
-    makes only this literal false (one attribute of one object changed, or the object removed; every other literal
-    still true). If the generator keeps the class, the literal is not needed: r minus the literal replaces r when it
-    stays precise on the evidence (>= hp) - the rule generalises beyond what the search happened to keep. Until no
-    literal is dropped or k queries. -> (rule, queries)."""
-    r, queries, needed = tuple(r), [], set()      # needed: a query showed the class changes (not asked again)
+    """Step 3b (2026-12-17): is each literal of r - and each attribute of its object description - a cause? Per
+    literal j and candidate replacement (none = drop j; j' = j with one attribute dropped) an intervention on one
+    evidence image that makes j false, j' (if any) and every other literal still true: for a dropped attribute only
+    that attribute of one object is changed (gray -> red, not the cube removed: that would remove the large cube too).
+    If the generator keeps the class and the replaced rule stays precise on the evidence (>= hp), it replaces r. Until
+    nothing changes or k queries. -> (rule, queries)."""
+    r, queries, asked = tuple(r), [], set()
     changed = True
-    while changed and len(queries) < k and len(r) > 1:
+    while changed and len(queries) < k:
         changed = False
-        for j in r:
-            if j in needed:
+        cands = [(j, None, None) for j in r if len(r) > 1] + [(j, g, v) for j in r for g, v in generalisations(j)]
+        for j, g, v in cands:
+            if (j, g) in asked:
                 continue
+            asked.add((j, g))
             rest = tuple(x for x in r if x != j)
+            new_r = tuple(sorted(rest + ((g,) if g is not None else ())))
+            need = list(new_r)
             found = None
             for i in img_idx:
                 objs = scenes[i]["objects"]
-                edits = [(o_, {"remove": True}) for o_ in range(len(objs))]
-                edits += [(o_, {slot: v}) for o_ in range(len(objs)) for slot, vals in C.SLOTS for v in vals
-                          if v != objs[o_][slot]]
+                if g is None:
+                    edits = [(o_, {"remove": True}) for o_ in range(len(objs))]
+                    edits += [(o_, {slot: w}) for o_ in range(len(objs)) for slot, vals in C.SLOTS for w in vals
+                              if w != objs[o_][slot]]
+                else:                   # only the dropped attribute changes
+                    sl = SLOT_OF[v]
+                    edits = [(o_, {sl: w}) for o_ in range(len(objs)) if objs[o_][sl] == v
+                             for w in dict(C.SLOTS)[sl] if w != v]
                 for o_, kw in edits:
                     new = C.intervene(objs, o_, **kw)
                     A = C.scene_atoms(new)
-                    if not A[j] and A[list(rest)].all():
+                    if not A[j] and A[need].all():
                         found = (i, o_, kw, new)
                         break
                 if found:
@@ -200,22 +243,19 @@ def literal_tests(r, c, scenes, img_idx, Xe, ye, hp, k, names):
             _record(C.scene_atoms(new), new)
             o = scenes[i]["objects"][o_]
             what = "removed" if "remove" in kw else ", ".join(f"{a} -> {b}" for a, b in kw.items())
-            f = rule_fires(rest, Xe)
+            f = rule_fires(new_r, Xe)
             prec = float((f & ye).sum() / max(f.sum(), 1))
+            ok = bool(ans and prec >= hp)
             queries.append({"intervention": f"image {scenes[i]['image']}: object {o_} ({o['size']} {o['color']} "
                                             f"{o['material']} {o['shape']}) {what}",
-                            "literal": names[j], "class_kept": bool(ans), "rest_precision": prec,
-                            "dropped": bool(ans and prec >= hp)})
-            if ans and prec >= hp:
-                r, changed = rest, True
+                            "literal": names[j] + ("" if g is None else f" -> {names[g]}"), "class_kept": bool(ans),
+                            "rest_precision": prec, "dropped": ok})
+            if ok:
+                r, changed = new_r, True
                 break
-            if not ans:
-                needed.add(j)
             if len(queries) >= k:
                 break
     return r, queries
-
-
 def edit_pool(c, scenes, img_idx, n_imgs, rng):
     """All candidate interventions of step 3 (one attribute of one object changed, or the object removed) in up to
     n_imgs evidence images. -> (scenes, atoms, the generator's answer: class c kept)."""
@@ -235,18 +275,19 @@ def random_queries(r, E, c, scenes, img_idx, n, n_imgs, rng, Xe, ye, hp):
     the literal tests can reach); pick the one with the fewest contradicted answers, then the shortest, then the most
     precise. -> (rule, samples [(atoms, class)])."""
     H = {tuple(e) for e in E}
-    for e in list(H):
-        for j in e:
-            sub = tuple(x for x in e if x != j)
+    for e in list(H):                   # one literal dropped, or one attribute of a literal (2026-12-17)
+        alts = [tuple(x for x in e if x != j) for j in e if len(e) > 1]
+        alts += [tuple(sorted([x for x in e if x != j] + [g])) for j in e for g, _v in generalisations(j)]
+        for sub in alts:
             if sub and sub not in H:
                 f = rule_fires(sub, Xe)
                 if (f & ye).sum() / max(f.sum(), 1) >= hp:
                     H.add(sub)
     H = sorted(H)
-    if n == 0 or len(img_idx) == 0:      # (2026-12-17) no query: the Occam control (shortest, then most precise)
-        def key0(h):
+    if n == 0 or len(img_idx) == 0:      # (2026-12-17) no query: the Occam control (shortest description, then
+        def key0(h):                    # the most precise)
             f = rule_fires(h, Xe)
-            return (len(h), -float((f & ye).sum() / max(f.sum(), 1)))
+            return (*cost(h), -float((f & ye).sum() / max(f.sum(), 1)))
         return min(H, key=key0), []
     scs, A = edit_pool(c, scenes, img_idx, n_imgs, rng)
     b = rng.choice(len(scs), min(n, len(scs)), replace=False)
@@ -258,7 +299,7 @@ def random_queries(r, E, c, scenes, img_idx, n, n_imgs, rng, Xe, ye, hp):
 
     def key(h):
         f = rule_fires(h, Xe)
-        return (int((rule_fires(h, A[b]) != ans).sum()), len(h), -float((f & ye).sum() / max(f.sum(), 1)))
+        return (int((rule_fires(h, A[b]) != ans).sum()), *cost(h), -float((f & ye).sum() / max(f.sum(), 1)))
     return min(H, key=key), samples
 
 
@@ -334,6 +375,9 @@ def main():
     if a.root is None:
         a.root = meta.get("root", "/storage-01/ml-jsha/CauVid_Data/clevr_hans/CLEVR-Hans3")
     names = json.loads((Path(a.atoms) / "atom_names.json").read_text())
+    _NAMES[:] = names
+    _IX.clear()
+    _IX.update({n_: i_ for i_, n_ in enumerate(names)})
     data = {s: load(a.atoms, s) for s in ("train", "val", "test")}
     args = pr_defaults()
     args.pr_max_len = a.max_len
@@ -403,7 +447,7 @@ def main():
             img_idx = np.nonzero(rule_fires(r, Xtr) & ytr)[0]
             surv, qs = intervene_set(E, c, scenes, img_idx, a.int_k, a.int_imgs, rng)
             n_queries += len(qs)
-            pick = min(surv, key=len) if surv else None        # survivors agree on every intervention: the shortest
+            pick = min(surv, key=cost) if surv else None        # survivors agree on every intervention: the shortest
             lit_q = []
             if pick is not None and a.int_literals == "True":
                 pick, lit_q = literal_tests(pick, c, scenes, img_idx[:a.int_imgs], Xe, ye, hp, a.int_k, names)
