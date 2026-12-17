@@ -2912,6 +2912,27 @@ def tm_bool(X_, n_cols, n_rules):
                            X_[:, -1:] > 0.5], axis=1)
 
 
+def frame_ap(S, lead):
+    """(2026-12-17, the user: AP as a separate, threshold-free view) Frame AP over every test frame of a system's
+    per-frame scores S = [(score, onsets, active, ...)]: a frame is positive if an alarm there detects an onset (t in
+    [o - lead, o - MIN_LEAD)), negative otherwise; active (masked) frames are left out. R + timing: the corrector's
+    probability on armed frames, -1 elsewhere; the GBM / Transformer: its probability. None: no score / positive."""
+    from sklearn.metrics import average_precision_score
+    ys, ss = [], []
+    for sc, o_, ac_, *_r in S or []:
+        sc = np.asarray(sc, float)
+        keep = ~np.asarray(ac_, bool)
+        y = np.zeros(len(sc), bool)
+        for o in o_:
+            y[max(0, o - lead):max(0, o - MIN_LEAD)] = True
+        ys.append(y[keep])
+        ss.append(sc[keep])
+    if not ys:
+        return None
+    y, sc = np.concatenate(ys), np.concatenate(ss)
+    return float(average_precision_score(y, sc)) if y.any() and (~y).any() else None
+
+
 def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=None, val_u=None, test_u=None):
     """R + timing corrector vs the GBM at fixed FA/min budgets (the paper protocol): per budget and system the
     threshold with the most val detections at val FA/min <= budget, then the test events at it; the GBM also with its
@@ -7001,6 +7022,11 @@ def main():
                         [(np.where(a_, p_, -1.0), o_, ac_) for p_, a_, _u, o_, ac_ in vals], ttest,
                         gval, [(g_[0], g_[1], g_[2], g_[3]) for g_ in gbm_scores], args, cause=cause,
                         val_u=[(np.where(u_, 1.0, -1.0), o_, ac_) for _p, _a, u_, o_, ac_ in vals], test_u=ttest_u)
+                    tmr["frame_ap"] = {"rules": frame_ap(ttest, args.pr_event_lead),
+                                       "rules_R": frame_ap(ttest_u, args.pr_event_lead),
+                                       "base": frame_ap(gbm_scores, args.pr_event_lead) if gbm_scores else None}
+                    print(f"[Prim] frame AP (every test frame): R + timing {tmr['frame_ap']['rules']}, R alone "
+                          f"{tmr['frame_ap']['rules_R']}, baseline {tmr['frame_ap']['base']}", flush=True)
             if args.pr_tm_rules == "True":         # the same features as binary atoms, rules instead of the GBM
                 tmr["rules"] = timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause,
                                             rule_text)
@@ -7029,6 +7055,10 @@ def main():
                 [], [], gval_fb, [(g_[0], g_[1], g_[2], g_[3]) for g_ in gbm_scores], args, cause=cause,
                 val_u=val_u_fb or None,
                 test_u=[(np.where(u_, 1.0, -1.0), o_, a_, v_) for u_, o_, a_, v_ in r_test_u] if val_u_fb else None))
+            r_fb_ = [(np.where(u_, 1.0, -1.0), o_, a_) for u_, o_, a_, _v in r_test_u] if rsR_fb else []
+            tm_fb_["frame_ap"] = {"rules": frame_ap(r_fb_, args.pr_event_lead) if r_fb_ else None,
+                                  "rules_R": frame_ap(r_fb_, args.pr_event_lead) if r_fb_ else None,
+                                  "base": frame_ap(gbm_scores, args.pr_event_lead)}
             inv_rep["timing"] = tm_fb_
             f_fb = lambda d: f"{d['event_recall']:.2f} / {d['fa_per_min']:.2f}" if d else "-"
             print(f"[Prim] fixed budgets without R + timing ({reason_fb}): " + "; ".join(

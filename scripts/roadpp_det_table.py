@@ -1,6 +1,6 @@
 """(2026-12-16) ROAD++ alarm-window and detection tables (docs/paper/tab_roadpp_det.tex), rebuilt from the synced runs
 whenever new ones arrive:
-  Table "window"  (experiment 1, why not forecast): mean over the heads of recall at 0.25 / 1 FA/min and frame AP per
+  Table "window"  (experiment 1, why not forecast): mean over the heads of recall at 0.25 / 1 FA/min per
                   alarm window - forecast [o-4 s, o-2 s) (setting f3), anticipate [o-2 s, o) (3), detect [o, o+2 s) (d3)
                   - for rules (R + timing corrector), GBM and Transformer;
   Table "detect"  (experiment 2, detection of the current state, +3D): per head.
@@ -55,7 +55,7 @@ def read_run(d):
     tb = {r["budget"]: r for r in ((j.get("timing") or {}).get("budgets") or [])}
     out = {"dir": d.name, "test_onsets": int(m.group(3)) if m else None, "ap_rules": j.get("ap_rules"),
            "ap_base": j.get("ap_gbm"), "n_rules": len(((j.get("timing") or {}).get("rules") or {}).get("R_rules") or []),
-           "rules": {}, "base": {}}
+           "rules": {}, "base": {}, "fap": ((j.get("timing") or {}).get("frame_ap") or {})}
     for B in BUDGETS:
         r = tb.get(B) or {}
         t, g = r.get("timed"), r.get("gbm_val")
@@ -93,13 +93,13 @@ def cell(runs, h, s, model, metric):
         if r is None:
             return None
         if metric == "ap":
-            return (r["ap_rules"], None)
+            return (r["fap"].get("rules"), None)
         return r["rules"][metric] or (0.0, 0.0)             # no rule passed val: no alarm
     r = hg if model == "hgb" else fo
     if r is None:
         return None
     if metric == "ap":
-        return (r["ap_base"], None)
+        return (r["fap"].get("base"), None)
     return r["base"][metric] or (0.0, 0.0)
 
 
@@ -114,7 +114,7 @@ def window_table(runs, windows=PWINDOWS, label="tab:roadpp-window", inputs="perc
          r"\begin{tabular}{l ccc}", r"\toprule",
          "model & " + " & ".join(r"\shortstack{" + t + "}" for _, t in windows) + r" \\", r"\midrule"]
     over = {}
-    for metric, title in [(0.25, "recall at 0.25 FA/min"), (1.0, "recall at 1 FA/min"), ("ap", "frame AP")]:
+    for metric, title in [(0.25, "recall at 0.25 FA/min"), (1.0, "recall at 1 FA/min")]:
         L.append(rf"\multicolumn{{4}}{{l}}{{\emph{{{title}}}}} \\")
         for model, mname in MODELS:
             cells = []
@@ -132,7 +132,7 @@ def window_table(runs, windows=PWINDOWS, label="tab:roadpp-window", inputs="perc
                 sup = "" if len(got) == n_all else f"$^{{{len(got)}}}$"
                 cells.append(shade(m) + f"{m:.2f}" + sup)
             L.append(f"{mname} & " + " & ".join(cells) + r" \\")
-        if metric != "ap":
+        if metric != 1.0:
             L.append(r"\midrule")
     L += [r"\bottomrule", r"\end{tabular}"]
     wname = {s: t.split("\\\\")[0] for s, t in windows}
@@ -163,11 +163,10 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
     """Experiment 2: detection of the current state per head, a mean row, and the boxes-only mean. s / s_boxes: the
     settings in order of preference per head (a head on a later one is marked)."""
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{3pt}",
-         r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l rr ccc ccc ccc}", r"\toprule",
-         r" & & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{recall at 1 FA/min} & "
-         r"\multicolumn{3}{c}{frame AP} \\",
-         r"\cmidrule(lr){4-6}\cmidrule(lr){7-9}\cmidrule(lr){10-12}",
-         r"head & onsets & rules & " + " & ".join(["rules & GBM & Transf."] * 3) + r" \\", r"\midrule"]
+         r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l rr ccc ccc}", r"\toprule",
+         r" & & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{recall at 1 FA/min} \\",
+         r"\cmidrule(lr){4-6}\cmidrule(lr){7-9}",
+         r"head & onsets & rules & " + " & ".join(["rules & GBM & Transf."] * 2) + r" \\", r"\midrule"]
     sums = {}
     n_fb = 0
     for h in HEADS:
@@ -179,7 +178,7 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
         mark = "" if sh == s[0] else r"$^\ast$"
         n_fb += bool(mark)
         row = [h + mark, str(r0["test_onsets"] or "?"), str(n_r)]
-        for metric in (0.25, 1.0, "ap"):
+        for metric in (0.25, 1.0):
             vals = [cell(runs, h, sh, m, metric) for m, _ in MODELS]
             ok = [v[0] for v in vals if v is not None and v[0] is not None   # (best within the budget only)
                   and (metric == "ap" or v[1] <= OVER * metric)]
@@ -200,14 +199,14 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
         L.append(" & ".join(row) + r" \\")
     L.append(r"\midrule")
     row = [r"\textbf{mean}", "", ""]
-    for metric in (0.25, 1.0, "ap"):
+    for metric in (0.25, 1.0):
         for m, _ in MODELS:
             v = sums.get((m, metric))
             row.append("pending" if not v else shade(sum(v) / len(v)) + f"{sum(v) / len(v):.2f}"
                        + ("" if len(v) == len(HEADS) else f"$^{{{len(v)}}}$"))
     L.append(" & ".join(row) + r" \\")
     row = [r"mean, 2D boxes only", "", ""]
-    for metric in (0.25, 1.0, "ap"):
+    for metric in (0.25, 1.0):
         for m, _ in MODELS:
             v = [cell(runs, h, pick_setting(runs, h, s_boxes), m, metric) for h in HEADS
                  if pick_setting(runs, h, s_boxes)]
@@ -230,6 +229,49 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
              r"corrector" + (r"; $^\ast$: a fallback setting" if n_fb else "") + r". Bold: best "
              r"per block within the budget; $^\dagger$: test FA above " + f"{OVER:g}" + r"$\times$ the budget; --: "
              r"no rule passes val (counted as 0); superscript: heads run so far. " + note + "}")
+    L += [r"\label{" + label + "}", r"\end{table}"]
+    return L
+
+
+def ap_table(runs, s=("d3hps", "d3hp"), label="tab:roadpp-ap", note=""):
+    """(2026-12-17, the user) Frame AP in a table of its own: a threshold-free ranking view, not the fixed-FA-budget
+    event protocol of the main tables. Every test frame; rules = R + timing corrector (its score), also R alone."""
+    L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{5pt}",
+         r"\begin{tabular}{l r cccc}", r"\toprule",
+         r"head & onsets & R + timing & R alone & GBM & Transf. \\", r"\midrule"]
+    sums = {}
+    for h in HEADS:
+        sh = pick_setting(runs, h, s)
+        if sh is None:
+            continue
+        hg, fo = runs.get((h, sh, "hgb")), runs.get((h, sh, "former"))
+        r0 = hg or fo
+        vals = [r0["fap"].get("rules"), r0["fap"].get("rules_R"), (hg or {}).get("fap", {}).get("base"),
+                (fo or {}).get("fap", {}).get("base")]
+        best = max([v for v in vals if v is not None], default=None)
+        row = [h, str(r0["test_onsets"] or "?")]
+        for k, v in enumerate(vals):
+            if v is None:
+                row.append("pending")
+                continue
+            sums.setdefault(k, []).append(v)
+            row.append(shade(v) + (r"\textbf{" + f"{v:.2f}" + "}" if v == best else f"{v:.2f}"))
+        L.append(" & ".join(row) + r" \\")
+    L.append(r"\midrule")
+    row = [r"\textbf{mean}", ""]
+    for k in range(4):
+        v = sums.get(k)
+        row.append("pending" if not v else shade(sum(v) / len(v)) + f"{sum(v) / len(v):.2f}"
+                   + ("" if len(v) == len(HEADS) else f"$^{{{len(v)}}}$"))
+    L.append(" & ".join(row) + r" \\")
+    L += [r"\bottomrule", r"\end{tabular}"]
+    L.append(r"\caption{\textbf{ROAD++, frame AP: a threshold-free view} (perception-only inputs, detection as in "
+             r"Table~\ref{tab:roadpp-detect}). Unlike the main tables (event recall at a fixed false-alarm budget) it "
+             r"ranks frames: every test frame, positive if an alarm there detects an onset, active frames left out. "
+             r"R + timing: the deployed rules (R and the timing corrector's score on the frames R armed); R alone: its "
+             r"alarms (a binary score); GBM / Transformer: their probabilities. Counts neither episodes nor false "
+             r"alarms per minute; a long event weighs more than a short one. Bold: best per head; superscript: heads "
+             r"run so far. " + note + "}")
     L += [r"\label{" + label + "}", r"\end{table}"]
     return L
 
@@ -268,15 +310,14 @@ def ablation_table(runs, base="d3", new="d3h", what=r"agent orientation (\texttt
     if len(run_heads) > 1 and others:
         groups.append((f"mean, all {len(run_heads)} heads", run_heads))
     L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{3pt}",
-         r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l l ccc ccc ccc}", r"\toprule",
-         r" & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{recall at 1 FA/min} & "
-         r"\multicolumn{3}{c}{frame AP} \\",
-         r"\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}",
-         r"head & " + head_col + " & " + " & ".join(["rules & GBM & Transf."] * 3) + r" \\", r"\midrule"]
+         r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l l ccc ccc}", r"\toprule",
+         r" & & \multicolumn{3}{c}{recall at 0.25 FA/min} & \multicolumn{3}{c}{recall at 1 FA/min} \\",
+         r"\cmidrule(lr){3-5}\cmidrule(lr){6-8}",
+         r"head & " + head_col + " & " + " & ".join(["rules & GBM & Transf."] * 2) + r" \\", r"\midrule"]
     for gi, (name, hs) in enumerate(groups):
         for s, tag in ((base, cols[0]), (new, cols[1])):
             row = [name if s == base else "", tag]
-            for metric in (0.25, 1.0, "ap"):
+            for metric in (0.25, 1.0):
                 for m, _ in MODELS:
                     if len(hs) == 1:
                         v = cell(runs, hs[0], s, m, metric)
@@ -327,6 +368,7 @@ def main():
     out = ["% (generated by scripts/roadpp_det_table.py; do not edit by hand)",
            "% perception-only inputs (the default since 2026-12-16); main tables on the 2:1:1 split, fold 0"] \
         + window_table(runs, note=n_main) + [""] + detect_table(runs, s=("d3hps", "d3hp"), s_boxes=("dbp",), note=n_main) \
+        + [""] + ap_table(runs, note=n_main) \
         + ["", "% ---- ablations on the 556 / 119 / 119 split ----"] \
         + ablation_table(runs0, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
                          label="tab:roadpp-nolabels", desc=NOLABEL_DESC, cols=("with labels", "perception only"),
