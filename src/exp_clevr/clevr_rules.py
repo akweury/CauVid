@@ -145,6 +145,64 @@ def intervene_set(E, c, scenes, img_idx, k, n_imgs, rng):
     return [E[e] for e in alive], queries
 
 
+def literal_tests(r, c, scenes, img_idx, Xe, ye, hp, k, names):
+    """Step 3b (2026-12-17): is each literal of r a cause? Per literal an intervention on one evidence image that
+    makes only this literal false (one attribute of one object changed, or the object removed; every other literal
+    still true). If the generator keeps the class, the literal is not needed: r minus the literal replaces r when it
+    stays precise on the evidence (>= hp) - the rule generalises beyond what the search happened to keep. Until no
+    literal is dropped or k queries. -> (rule, queries)."""
+    r, queries, needed = tuple(r), [], set()      # needed: a query showed the class changes (not asked again)
+    changed = True
+    while changed and len(queries) < k and len(r) > 1:
+        changed = False
+        for j in r:
+            if j in needed:
+                continue
+            rest = tuple(x for x in r if x != j)
+            found = None
+            for i in img_idx:
+                objs = scenes[i]["objects"]
+                edits = [(o_, {"remove": True}) for o_ in range(len(objs))]
+                edits += [(o_, {slot: v}) for o_ in range(len(objs)) for slot, vals in C.SLOTS for v in vals
+                          if v != objs[o_][slot]]
+                for o_, kw in edits:
+                    new = C.intervene(objs, o_, **kw)
+                    A = C.scene_atoms(new)
+                    if not A[j] and A[list(rest)].all():
+                        found = (i, o_, kw, new)
+                        break
+                if found:
+                    break
+            if found is None:
+                continue
+            i, o_, kw, new = found
+            ans = c in C.gt_classes(new)
+            o = scenes[i]["objects"][o_]
+            what = "removed" if "remove" in kw else ", ".join(f"{a} -> {b}" for a, b in kw.items())
+            f = rule_fires(rest, Xe)
+            prec = float((f & ye).sum() / max(f.sum(), 1))
+            queries.append({"intervention": f"image {scenes[i]['image']}: object {o_} ({o['size']} {o['color']} "
+                                            f"{o['material']} {o['shape']}) {what}",
+                            "literal": names[j], "class_kept": bool(ans), "rest_precision": prec})
+            if ans and prec >= hp:
+                r, changed = rest, True
+                break
+            if not ans:
+                needed.add(j)
+            if len(queries) >= k:
+                break
+    return r, queries
+
+
+def true_rule_atoms(c, names):
+    """The generator's rule of class c as atoms (any:<object 1> & any:<object 2>), for the diagnosis only."""
+    ix = {n: i for i, n in enumerate(names)}
+    try:
+        return tuple(sorted(ix["any:" + C.combo_name(tuple(o.items()))] for o in C.H3_RULES[c]))
+    except KeyError:
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--atoms", default="/storage-01/ml-jsha/CauVid_output/clevr_hans3/atoms")
@@ -165,6 +223,8 @@ def main():
     ap.add_argument("--interventions", default="True", choices=["True", "False"])
     ap.add_argument("--int_k", type=int, default=10, help="generator queries per class at most")
     ap.add_argument("--int_imgs", type=int, default=20, help="evidence images the candidate interventions edit")
+    ap.add_argument("--int_literals", default="True", choices=["True", "False"],
+                    help="step 3b: per literal of the chosen rule an intervention that makes only it false")
     a = ap.parse_args()
     t0 = time.time()
     names = json.loads((Path(a.atoms) / "atom_names.json").read_text())
@@ -231,6 +291,11 @@ def main():
             surv, qs = intervene_set(E, c, scenes, img_idx, a.int_k, a.int_imgs, rng)
             n_queries += len(qs)
             pick = min(surv, key=len) if surv else None        # survivors agree on every intervention: the shortest
+            lit_q = []
+            if pick is not None and a.int_literals == "True":
+                pick, lit_q = literal_tests(pick, c, scenes, img_idx[:a.int_imgs], Xe, ye, hp, a.int_k, names)
+                n_queries += len(lit_q)
+                qs = qs + [dict(q, intervention=f"[literal {q['literal']}] {q['intervention']}") for q in lit_q]
             recs.append({"rule": " & ".join(names[j] for j in r), "equivalents": len(E),
                          "equivalent_rules": [" & ".join(names[j] for j in e) for e in E[:30]],
                          "queries": qs, "survivors": len(surv),
@@ -246,6 +311,17 @@ def main():
                         "recall": float((f_ & y_).sum() / max(y_.sum(), 1))}
             for r, p in zip(R_i, P_i):
                 scores_i[s][:, c] = np.maximum(scores_i[s][:, c], np.where(rule_fires(r, X_), p, 0.0))
+        tr_ = true_rule_atoms(c, names)          # diagnosis: is the generator's rule a candidate / kept / an equivalent?
+        diag = {"true_rule": None if tr_ is None else " & ".join(names[j] for j in tr_),
+                "in_candidates": tr_ in set(cands), "in_kept": tr_ in set(kept),
+                "in_equivalents": any(tr_ in equivalents(r, kept, F_kept, Xe) for r in R)}
+        if tr_ is not None:
+            f_ = rule_fires(tr_, Xe)
+            diag.update(pooled_tp=int((f_ & ye).sum()), pooled_fp=int((f_ & ~ye).sum()))
+        print(f"[clevr]   true rule {diag['true_rule']}: candidate {diag['in_candidates']}, kept {diag['in_kept']}, "
+              f"equivalent of R {diag['in_equivalents']}, pooled TP/FP {diag.get('pooled_tp')}/{diag.get('pooled_fp')}",
+              flush=True)
+        rep["classes"][c]["true_rule_diag"] = diag
         rep["classes"][c]["interventions"] = {"per_rule": recs, "queries": sum(len(x["queries"]) for x in recs),
                                               "R": [x["chosen"] for x in recs], **res_i}
         nq = sum(len(x["queries"]) for x in recs)
