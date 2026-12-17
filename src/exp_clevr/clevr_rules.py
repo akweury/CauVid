@@ -183,7 +183,8 @@ def literal_tests(r, c, scenes, img_idx, Xe, ye, hp, k, names):
             prec = float((f & ye).sum() / max(f.sum(), 1))
             queries.append({"intervention": f"image {scenes[i]['image']}: object {o_} ({o['size']} {o['color']} "
                                             f"{o['material']} {o['shape']}) {what}",
-                            "literal": names[j], "class_kept": bool(ans), "rest_precision": prec})
+                            "literal": names[j], "class_kept": bool(ans), "rest_precision": prec,
+                            "dropped": bool(ans and prec >= hp)})
             if ans and prec >= hp:
                 r, changed = rest, True
                 break
@@ -192,6 +193,14 @@ def literal_tests(r, c, scenes, img_idx, Xe, ye, hp, k, names):
             if len(queries) >= k:
                 break
     return r, queries
+
+
+def qinfo(q):
+    """The effect of one query: rules left (step 3) or the literal's verdict (step 3b)."""
+    if "rules_before" in q:
+        return f"({q['rules_before']} -> {q['rules_after']} rules)"
+    return f"(literal {'dropped' if q.get('dropped') else 'kept'}; rest precision " \
+           f"{q['rest_precision']:.3f})"
 
 
 def true_rule_atoms(c, names):
@@ -331,15 +340,13 @@ def main():
         for x in recs:
             print(f"[clevr]   {x['rule']}  ->  {x['chosen']}", flush=True)
             for q in x["queries"]:
-                print(f"[clevr]     query: {q['intervention']}: class kept {q['class_kept']} "
-                      f"({q['rules_before']} -> {q['rules_after']} rules)", flush=True)
+                print(f"[clevr]     query: {q['intervention']}: class kept {q['class_kept']} " + qinfo(q), flush=True)
         lines += [f"Interventions: {nq} generator queries; test P / R {res_i['test']['precision']:.3f} / "
                   f"{res_i['test']['recall']:.3f}.", ""]
         for x in recs:
             lines += [f"- `{x['rule']}`: {x['equivalents']} observationally equivalent kept rules, "
                       f"{len(x['queries'])} queries, {x['survivors']} survive -> `{x['chosen']}`"]
-            lines += [f"  - query: {q['intervention']}: class kept {q['class_kept']} ({q['rules_before']} -> "
-                      f"{q['rules_after']})" for q in x["queries"]]
+            lines += [f"  - query: {q['intervention']}: class kept {q['class_kept']} " + qinfo(q) for q in x["queries"]]
         lines.append("")
     acc = {}
     for s in ("val", "test"):
