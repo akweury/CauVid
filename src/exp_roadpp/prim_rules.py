@@ -3691,6 +3691,9 @@ def main():
                         help="(2026-12-17) precise R (--pr_r_mode precise): the event precision, videos, new onsets "
                              "and the hp choice over train + val pooled instead of val alone (the candidates are still "
                              "the val-kept rules); against the val winner's curse of the greedy selection")
+    parser.add_argument("--pr_hp_min_new", type=int, default=0,
+                        help="(2026-12-17) precise R: new (val or pooled) onsets a rule must add to R; 0: "
+                             "--pr_min_val_onsets (the keep test's bar stays unchanged)")
     parser.add_argument("--pr_hp_max", type=int, default=12, help="rules of the precision-first R at most")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
@@ -6111,6 +6114,8 @@ def main():
         # a cap on the number of rules, but no precision traded for fewer rules)
         def _precise_r():               # (a function of its own: its names do not touch main's)
             t_hp = time.time()
+            # (2026-12-17) new onsets a rule must add to R (--pr_hp_min_new; default: --pr_min_val_onsets)
+            hp_min_new = args.pr_hp_min_new if args.pr_hp_min_new > 0 else args.pr_min_val_onsets
             hp = args.pr_hp_prec
             L_ = args.pr_event_lead
             cand_ = [r for r in sets["p1"] if all(l[0] == "x" for l in [r["core"]] + list(r["ev"]))]   # (their
@@ -6171,9 +6176,9 @@ def main():
                 while len(sel_) < args.pr_hp_max:
                     gains = sorted(((len(det_c[ci] - covered), eprec_c[ci], ci) for ci in elig if ci not in tried_),
                                    reverse=True)
-                    gains = [g for g in gains if g[0] >= args.pr_min_val_onsets]
+                    gains = [g for g in gains if g[0] >= hp_min_new]
                     if not gains:
-                        stop_ = f"no eligible rule adds >= {args.pr_min_val_onsets} new val onsets"
+                        stop_ = f"no eligible rule adds >= {hp_min_new} new val onsets"
                         break
                     took = False
                     for g_, _p, ci in gains[:20]:
@@ -6256,8 +6261,8 @@ def main():
                         return "event precision < hp"
                     if vids_c[ci] < args.pr_hp_videos:
                         return f"videos < {args.pr_hp_videos}"
-                    if len(det_c[ci] - covered) < args.pr_min_val_onsets:
-                        return f"new val onsets < {args.pr_min_val_onsets}"
+                    if len(det_c[ci] - covered) < hp_min_new:
+                        return f"new val onsets < {hp_min_new}"
                     if ci in fails_:
                         return "union precision would drop below hp"
                     return "not tried (greedy stopped)"

@@ -22,6 +22,7 @@
 #      d3hpso d3hps + --pr_order (ever:X / seq:A->B over the last 8 s: heading / side / turn order, no fixed windows; 2026-12-16)
 #      d3hpsp d3hps + --pr_r_pool (R selected on train + val pooled evidence, not val alone; 2026-12-17)
 #      d3hpsop d3hpso + --pr_r_pool
+#      d3hpspx d3hpsp + --pr_hp_max 20 --pr_hp_min_new 1 (pooled R may take more rules: spare precision -> recall; 2026-12-17)
 #    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
 #    construction - replaced by f3 on 2026-12-15; prim_rules now refuses it.)
 #   screen -dmS rpp_heads bash -c "PAR=8 bash scripts/rpp_heads.sh 2>&1 | tee logs/rpp_heads.log; exec bash"
@@ -96,6 +97,7 @@ job() {   # job <setting> <head>
     d3hpso) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_order True" ;;   # + order states (ever / seq)
     d3hpsp) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_r_pool True" ;;   # + pooled R selection
     d3hpsop) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_order True --pr_r_pool True" ;;   # + order + pooled R
+    d3hpspx) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_r_pool True --pr_hp_max 20 --pr_hp_min_new 1" ;;   # + pooled R, more rules
     f3hp)  X="--pr_wod3d $W --pr_event_lead 40 --pr_min_lead 20 --pr_heading True --pr_no_labels True" ;;
     3hp)   X="--pr_wod3d $W --pr_heading True --pr_no_labels True" ;;
     dbp)   X="--pr_label_delay 20 --pr_no_labels True" ;;   # 2D boxes only (no lidar, no heading)
