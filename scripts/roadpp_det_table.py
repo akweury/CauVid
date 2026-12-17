@@ -64,7 +64,40 @@ def read_run(d):
         out["base"][B] = (g.get("event_recall") or 0.0, g.get("fa_per_min") or 0.0) if g else None
         t2 = (tl.get(B) or {}).get("timed")
         out["list"][B] = (t2.get("event_recall") or 0.0, t2.get("fa_per_min") or 0.0) if t2 else None
+        out.setdefault("list_n", {})[B] = (tl.get(B) or {}).get("n_list")
+    # (2026-12-17, the user: compare at the same FA) every val-chosen operating point (all budgets of the run):
+    # [(test FA/min, test recall)] per system, for the budget-matched recall (matched())
+    def pt(x):
+        return (x.get("fa_per_min") or 0.0, x.get("event_recall") or 0.0) if x else None
+    out["pts"] = {"rules": [p for p in (pt(r.get("timed")) for r in tb.values()) if p],
+                  "base": [p for p in (pt(r.get("gbm_val")) for r in tb.values()) if p],
+                  "list": [p for p in (pt(r.get("timed")) for r in tl.values()) if p]}
     return out
+
+
+def matched(pts, B):
+    """(2026-12-17) Budget-matched recall: the best test recall at test FA/min <= B on the upper envelope of a model's
+    operating points and (0, 0). Between two points the line is reachable by alternating their two thresholds, so
+    every model is read at the SAME test false-alarm rate (the val-threshold numbers are read at their own FA).
+    None: no point."""
+    if not pts:
+        return None
+    P = sorted([(0.0, 0.0)] + list(pts))
+    best = 0.0
+    for i, (fa, rc) in enumerate(P):
+        if fa <= B:
+            best = max(best, rc)
+            for fb, rb in P[i + 1:]:
+                if fb > B:          # the segment to a point past B: its value at B
+                    best = max(best, rc + (rb - rc) * (B - fa) / max(fb - fa, 1e-12))
+    return best
+
+
+def matched_auc(pts, B=1.0, n=40):
+    """Mean budget-matched recall over FA/min in (0, B]: one number for the recall-FA trade-off (an FROC area)."""
+    if not pts:
+        return None
+    return sum(matched(pts, B * (k + 1) / n) for k in range(n)) / n
 
 
 def collect(sync, split=""):
@@ -236,6 +269,71 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
     return L
 
 
+def fair_detect_table(runs, s=("d3hps", "d3hp"), s_fill=("d3hpsfq",), label="tab:roadpp-detect", note=""):
+    """(2026-12-17, the user: a fair comparison compares recall at the SAME false-alarm rate) Table 9: per head the
+    budget-matched recall (matched(): every model read at test FA/min <= B on its operating points' envelope) at 0.25
+    and 1 FA/min, and its mean over (0, 1] FA/min (area) - R + timing, R + timing + the uncapped rule list (fill),
+    GBM, Transformer."""
+    sysm = [("R+T", "rules"), ("+list", "list"), ("GBM", "base"), ("Tf.", "former")]
+    L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{3pt}",
+         r"\resizebox{\textwidth}{!}{%", r"\begin{tabular}{l r cccc cccc cccc}", r"\toprule",
+         r" & & \multicolumn{4}{c}{recall at test FA $\le$ 0.25/min} & \multicolumn{4}{c}{recall at test FA $\le$ "
+         r"1/min} & \multicolumn{4}{c}{mean recall over FA $\in$ (0, 1]/min} \\",
+         r"\cmidrule(lr){3-6}\cmidrule(lr){7-10}\cmidrule(lr){11-14}",
+         r"head & onsets & " + " & ".join([" & ".join(n for n, _ in sysm)] * 3) + r" \\", r"\midrule"]
+    sums = {}
+    for h in HEADS:
+        sh = pick_setting(runs, h, s)
+        if sh is None:
+            continue
+        hg, fo = runs.get((h, sh, "hgb")), runs.get((h, sh, "former"))
+        fl = None
+        for sf in s_fill:
+            fl = fl or runs.get((h, sf, "hgb"))
+        r0 = hg or fo
+        P = {"rules": r0["pts"]["rules"], "list": (fl or {}).get("pts", {}).get("list"),
+             "base": (hg or {}).get("pts", {}).get("base"), "former": (fo or {}).get("pts", {}).get("base")}
+        row = [h, str(r0["test_onsets"] or "?")]
+        for k, f in enumerate((lambda q: matched(q, 0.25), lambda q: matched(q, 1.0), matched_auc)):
+            vals = [f(P[key]) if P[key] else None for _, key in sysm]
+            best = max([v for v in vals if v is not None], default=None)
+            for (_, key), v in zip(sysm, vals):
+                if v is None:
+                    row.append("pending")
+                    continue
+                sums.setdefault((k, key), []).append(v)
+                t = f"{v:.2f}"
+                row.append(shade(v) + (r"\textbf{" + t + "}" if best and abs(v - best) < 1e-9 else t))
+        L.append(" & ".join(row) + r" \\")
+    L.append(r"\midrule")
+    row = [r"\textbf{mean}", ""]
+    for k in range(3):
+        ms = {key: sum(v) / len(v) for (kk, key), v in sums.items() if kk == k and v}
+        best = max(ms.values(), default=None)
+        for _, key in sysm:
+            v = sums.get((k, key))
+            if not v:
+                row.append("pending")
+                continue
+            t = f"{ms[key]:.2f}" + ("" if len(v) == len(HEADS) else f"$^{{{len(v)}}}$")
+            row.append(shade(ms[key]) + (r"\textbf{" + t + "}" if abs(ms[key] - best) < 1e-9 else t))
+    L.append(" & ".join(row) + r" \\")
+    L += [r"\bottomrule", r"\end{tabular}}"]
+    L.append(r"\caption{\textbf{ROAD++, detection of the current state from perception only, compared at the same "
+             r"false-alarm rate} (boxes, tracks and classes, lidar 3D quantities and every agent's orientation, the "
+             r"ego's odometry; no annotated label). An onset $o$ is detected by an alarm in $[o, o{+}2)$\,s. Each model "
+             r"has its operating points with thresholds chosen on val (one per budget 0.25, 0.5, 1, 1.5 FA/min); recall "
+             r"at test FA $\le B$: the best test recall on the upper envelope of these points and (0, 0) at test FA/min "
+             r"$\le B$ (between two points by alternating their thresholds), so all models are read at the same false-"
+             r"alarm rate; mean over (0, 1]: the area under that recall-FA curve up to 1 FA/min, divided by 1. R+T: R + "
+             r"timing corrector ($\le$ 20 rules); +list: R + T and the uncapped ranked rule list "
+             r"(Table~\ref{tab:roadpp-fill}; 100s--2000 rules); GBM, Transformer (Tf.): the same atoms. Bold: best per "
+             r"head and block. Val-threshold numbers at their own test FA: Table~\ref{tab:roadpp-detect-val}. " + note
+             + "}")
+    L += [r"\label{" + label + "}", r"\end{table}"]
+    return L
+
+
 def ap_table(runs, s=("d3hps", "d3hp"), label="tab:roadpp-ap", note=""):
     """(2026-12-17, the user) Frame AP in a table of its own: a threshold-free ranking view, not the fixed-FA-budget
     event protocol of the main tables. Every test frame; rules = R + timing corrector (its score), also R alone."""
@@ -336,6 +434,65 @@ def list_table(runs, s="d3hpsl", s_former=("d3hps",), label="tab:roadpp-list", n
     return L
 
 
+def fill_table(runs, ss=("d3hpsl", "d3hpsfq", "d3hpsf5q"), base="d3hpsl", label="tab:roadpp-fill", note=""):
+    """(2026-12-17, the user: spend the FA budget) the ranked list capped (d3hpsl: <= 100 rules, pooled precision
+    >= 0.2, >= 3 videos) vs uncapped (d3hpsf: precision >= 0.05, 1 video; d3hpsf5: + keep test val precision 0.5)
+    and the GBM (of the base runs): recall (test FA/min) per budget, list rules at 1 FA/min."""
+    cols = ["capped", "fill", "fill 0.5", "GBM"]
+    L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{2.5pt}",
+         r"\begin{tabular}{l " + " ".join(["cccc"] * len(BUDGETS)) + r" rrr}", r"\toprule",
+         " & " + " & ".join(r"\multicolumn{4}{c}{recall (FA/min) @ " + f"{B:g}" + r" FA/min}" for B in BUDGETS)
+         + r" & \multicolumn{3}{c}{list rules @ 1} \\",
+         "head & " + " & ".join(" & ".join(cols) for _ in BUDGETS) + r" & capped & fill & fill 0.5 \\", r"\midrule"]
+    sums = {}
+    for h in HEADS:
+        rs = [runs.get((h, s_, "hgb")) for s_ in ss]
+        b = runs.get((h, base, "hgb"))
+        if b is None or all(r is None for r in rs):
+            continue
+        row, k = [h], 0
+        for B in BUDGETS:
+            vals = [(r or {}).get("list", {}).get(B) for r in rs] + [b["base"][B]]
+            best = max([v[0] for v in vals if v is not None], default=None)
+            for v in vals:
+                if v is None:
+                    row.append("pending")
+                else:
+                    t = f"{v[0]:.2f}" + ("$^\\dagger$" if v[1] > OVER * B else "") + f" ({v[1]:.2f})"
+                    row.append(shade(v[0]) + (r"\textbf{" + t + "}" if abs(v[0] - best) < 1e-9 else t))
+                    sums.setdefault(k, []).append(v)
+                k += 1
+        for r in rs:
+            n = (r or {}).get("list_n", {}).get(1.0)
+            row.append("--" if n is None else str(n))
+            if n is not None:
+                sums.setdefault(k, []).append((n, 0.0))
+            k += 1
+        L.append(" & ".join(row) + r" \\")
+    L.append(r"\midrule")
+    row = [r"\textbf{mean}"]
+    for k in range(4 * len(BUDGETS) + 3):
+        v = sums.get(k)
+        if not v:
+            row.append("pending")
+        elif k < 4 * len(BUDGETS):
+            m, f = sum(x[0] for x in v) / len(v), sum(x[1] for x in v) / len(v)
+            row.append(shade(m) + f"{m:.2f} ({f:.2f})$^{{{len(v)}}}$")
+        else:
+            row.append(f"{sum(x[0] for x in v) / len(v):.0f}")
+    L.append(" & ".join(row) + r" \\")
+    L += [r"\bottomrule", r"\end{tabular}"]
+    L.append(r"\caption{\textbf{ROAD++, spending the false-alarm budget: the ranked rule list capped vs uncapped} "
+             r"(perception-only inputs, detection as in Table~\ref{tab:roadpp-detect}; R + timing + list as in "
+             r"Table~\ref{tab:roadpp-list}). Capped: $\le$ 100 list rules of pooled event precision $\ge$ 0.2 on "
+             r"$\ge$ 3 videos; fill: no cap, precision $\ge$ 0.05, 1 video; fill 0.5: + kept rules need val precision "
+             r"$\ge$ 0.5 instead of 0.7 (more candidates). GBM: the capped runs' GBM (same atoms and split). Recall "
+             r"with the test FA/min in brackets; thresholds on val. List rules: the rules above the chosen precision "
+             r"cut at 1 FA/min. $\dagger$: test FA/min above " + f"{OVER:g}" + r" $\times$ the budget. " + note + "}")
+    L += [r"\label{" + label + "}", r"\end{table}"]
+    return L
+
+
 HEADING_DESC = (r"Every agent's yaw rate in the world frame (\texttt{yaw\_l>c} / \texttt{yaw\_r>c}: turning left / "
                 r"right faster than $c$ = 0.05--0.4 rad/s) and its heading relative to the ego (same / oncoming / left / "
                 r"right), from its lidar box")
@@ -427,8 +584,9 @@ def main():
     pfocus = ("Car:MovAway", "Car:MovTow", "Ped:Xing", "Ped:Wait2X")
     out = ["% (generated by scripts/roadpp_det_table.py; do not edit by hand)",
            "% perception-only inputs (the default since 2026-12-16); main tables on the 2:1:1 split, fold 0"] \
-        + window_table(runs, note=n_main) + [""] + detect_table(runs, s=("d3hps", "d3hp"), s_boxes=("dbp",), note=n_main) \
-        + [""] + ap_table(runs, note=n_main) + [""] + list_table(runs, note=n_main) \
+        + window_table(runs, note=n_main) + [""] + fair_detect_table(runs, note=n_main) + [""] \
+        + detect_table(runs, s=("d3hps", "d3hp"), s_boxes=("dbp",), label="tab:roadpp-detect-val", note=n_main) \
+        + [""] + ap_table(runs, note=n_main) + [""] + list_table(runs, note=n_main) + [""] + fill_table(runs, note=n_main) \
         + ["", "% ---- ablations on the 556 / 119 / 119 split ----"] \
         + ablation_table(runs0, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
                          label="tab:roadpp-nolabels", desc=NOLABEL_DESC, cols=("with labels", "perception only"),

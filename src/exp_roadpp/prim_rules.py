@@ -3696,6 +3696,13 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_env_map", type=str, default="",
+                        help="(2026-12-17) environments inside the exp: json {video: {key: group}} (scripts/city_split.py "
+                             "--env_out), the group of --pr_env_key per video; the invariance keep test of --pr_envs "
+                             "then runs over these groups (unmapped videos: 'unknown')")
+    parser.add_argument("--pr_env_key", type=str, default="city", help="the group key of --pr_env_map (city / tod)")
+    parser.add_argument("--pr_env_on", type=str, default="val", choices=["val", "pool"],
+                        help="the rows of the invariance test per environment: val, or train + val pooled")
     parser.add_argument("--pr_comp_prec_drop", type=float, default=0.0,
                         help="> 0: in the compression an invented rule does not replace a carried (kept) rule whose "
                              "train precision is higher by more than this, unless it covers --pr_comp_cov_gain more "
@@ -4361,6 +4368,25 @@ def main():
             data[s] = {"X": X, "keys": keys, "rows": rowinfo, "onsets_all": n_on, "env": np.array(env_of, np.int64)}
             print(f"[Prim] {s}: {sum(len(ps) for _e, ps in srcs)} videos, {len(X)} rows "
                   f"({sum(k is not None for k in keys)} positive), {n_on} onsets; {time.time() - t0:.0f} s")
+    inv_envs = list(envs)
+    if args.pr_env_map:         # (2026-12-17, the user: find shortcuts on ROAD++) environments inside the exp: a
+        # video -> group map (e.g. the Waymo city sf / phx / other); a rule precise only in some groups rests on a
+        # group-specific cue (a shortcut candidate) and fails the invariance keep test below
+        if len(envs) > 1:
+            raise SystemExit("[Prim] --pr_env_map and --pr_envs exclude each other")
+        em_ = json.loads(Path(args.pr_env_map).read_text())
+        em_ = em_.get("videos", em_)
+        g_of = {}
+        for v_, r_ in em_.items():
+            g_ = r_.get(args.pr_env_key) if isinstance(r_, dict) else r_
+            g_of[str(v_).removesuffix("_gt")] = str(g_) if g_ is not None else "unknown"
+        inv_envs = sorted(set(g_of.values()) | {"unknown"})
+        for s_, d_ in data.items():
+            ix_ = {e: i for i, e in enumerate(inv_envs)}
+            d_["env"] = np.array([ix_[g_of.get(str(v_).removesuffix("_gt"), "unknown")] for v_, _f in d_["rows"]],
+                                 np.int64)
+            print(f"[Prim] {s_} rows per environment ({args.pr_env_key}): "
+                  + ", ".join(f"{e} {int((d_['env'] == i).sum())}" for i, e in enumerate(inv_envs)), flush=True)
     w = NEG_STRIDE / args.pr_neg_keep
     for s_, d_ in data.items():     # (2026-12-10) a split without positive rows: say why instead of an IndexError
         if not any(k is not None for k in d_["keys"]):
@@ -4587,14 +4613,23 @@ def main():
         print(f"[Prim] keep test {args.pr_keep_test}: base rate {P0:.3f}; {int(sig_ok.sum())} significant, "
               f"{int(ok.sum())} pass precision / onsets too", flush=True)
         env_rep = None
-        if len(envs) > 1:           # rule-level invariance: the precision must hold in every environment where it fires
-            ev_ = data["val"]["env"]
-            env_rep = {"envs": envs, "prec": [], "on": [], "rows": [], "n_on": []}
+        if len(inv_envs) > 1:       # rule-level invariance: the precision must hold in every environment where it fires
+            # (2026-12-17) --pr_env_on pool: per environment its train + val rows (R is selected on the pooled data)
+            src_ = ["val"] if args.pr_env_on == "val" else ["train", "val"]
+            ev_ = np.concatenate([data[s_]["env"] for s_ in src_])
+            Xe_ = np.concatenate([data[s_]["X"] for s_ in src_])
+            ke_ = [k for s_ in src_ for k in data[s_]["keys"]]
+            env_rep = {"envs": inv_envs, "prec": [], "on": [], "rows": [], "n_on": [], "on_split": src_}
             env_bad = np.zeros(len(rules), bool)
             env_sup = np.zeros(len(rules), np.int64)
-            for ei in range(len(envs)):
+            for ei in range(len(inv_envs)):
                 m_ = ev_ == ei
-                be = Bits(data["val"]["X"][m_], [k for k, f in zip(data["val"]["keys"], m_) if f], w)
+                if not m_.any():
+                    for k_ in ("prec", "on", "rows"):
+                        env_rep[k_].append(np.zeros(len(rules)))
+                    env_rep["n_on"].append(0)
+                    continue
+                be = Bits(Xe_[m_], [k for k, f in zip(ke_, m_) if f], w)
                 epc, enc, ecov = be.stats(R)
                 erows = epc + w * enc
                 eprec = epc / np.maximum(erows, 1e-9)
@@ -4608,7 +4643,7 @@ def main():
             n_before = int(ok.sum())
             ok &= ~env_bad
             env_rep.update(sup=env_sup, bad=env_bad, rejected=n_before - int(ok.sum()))
-            print(f"[Prim] invariance over {envs}: {n_before - int(ok.sum())} of {n_before} passing candidates fail in "
+            print(f"[Prim] invariance over {inv_envs} ({'+'.join(src_)}): {n_before - int(ok.sum())} of {n_before} passing candidates fail in "
                   f"an environment; {int(ok.sum())} pass", flush=True)
         vev = None
         if args.pr_keep_event == "True":      # val events of the candidates with some frame evidence
@@ -5755,9 +5790,9 @@ def main():
                 ons = {data[s_]["keys"][i] for i in np.nonzero(m & yk)[0]}
                 res[s_] = {"precision": pc_ / max(pc_ + w * nc_, 1e-9), "onsets": len(ons),
                            "of": len(bits[s_].onsets)}
-                if s_ == "val" and len(envs) > 1:
+                if s_ == "val" and len(inv_envs) > 1:
                     res["val_env"] = {}
-                    for ei, e in enumerate(envs):
+                    for ei, e in enumerate(inv_envs):
                         me = data[s_]["env"] == ei
                         pe, ne = int((m & yk & me).sum()), int((m & ~yk & me).sum())
                         oe = {data[s_]["keys"][i] for i in np.nonzero(m & yk & me)[0]}
@@ -8198,8 +8233,8 @@ def main():
         cz_ = [c for c, (n, _k) in sorted(by_cause.items(), key=lambda x: -x[1][0])][:7]
         md += ["## Hypothesis rules (diagnosis only: hand-written, may use SUMO truth wq:; not part of the model)", "",
                "| hypothesis | rule | train P (onsets) | val P (onsets) | test P (onsets) | test event P / R / FA/min | "
-               + ("val P per environment | " if len(envs) > 1 else "")
-               + " | ".join(cz_) + " |", "|---|---|---|---|---|---|" + "---|" * (len(cz_) + (len(envs) > 1))]
+               + ("val P per environment | " if len(inv_envs) > 1 else "")
+               + " | ".join(cz_) + " |", "|---|---|---|---|---|---|" + "---|" * (len(cz_) + (len(inv_envs) > 1))]
         for h in hyp_rep:
             if "missing" in h:
                 md.append(f"| {h['name']} | {h['rule']} | missing {h['missing']} |" + " |" * (4 + len(cz_)))

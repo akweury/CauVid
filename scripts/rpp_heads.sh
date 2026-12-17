@@ -24,6 +24,7 @@
 #      d3hpsop d3hpso + --pr_r_pool
 #      d3hpspx d3hpsp + --pr_hp_max 20 --pr_hp_min_new 1 (pooled R may take more rules: spare precision -> recall; 2026-12-17)
 #      d3hpsl  d3hps + --pr_rule_list (the other kept rules as a ranked list below R + timing: recall past R's cap; 2026-12-17)
+#      d3hpsc  d3hps + city invariance keep test (val); d3hpscp: on train + val (2026-12-17)
 #      d3hpsf  d3hps + the list uncapped (precision >= 0.05, 1 video): fill the FA budget; d3hpsf5 + keep test 0.5 (2026-12-17)
 #    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
 #    construction - replaced by f3 on 2026-12-15; prim_rules now refuses it.)
@@ -63,6 +64,7 @@ echo "[heads] split: ${SPLIT:-556 / 119 / 119 (main)} (tag ${SPLIT_TAG:-none})"
 if [ "$MODEL" = former ]; then for g in $GPUS; do rm -rf logs/.rph_gpu$g; done; fi   # (stale locks of OUR GPUs:
 # two former queues on disjoint GPUS can run side by side)
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
+ENVMAP=${ENVMAP:-/storage-01/ml-jsha/CauVid_Data/roadpp/city_splits/video_env.json}
 mkdir -p logs
 
 if [ -z "${HEADS:-}" ]; then
@@ -110,6 +112,10 @@ job() {   # job <setting> <head>
     d3hpsl) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_rule_list True" ;;   # + ranked rule list below R + timing (2026-12-17)
     # (2026-12-17, the user: use the whole FA budget) the list uncapped, down to precision 0.05 and 1 video; f5: also a
     # looser keep test (val precision >= 0.5 instead of 0.7: more candidate rules)
+    # (2026-12-17, the user: shortcuts on ROAD++) rule-level invariance over the Waymo cities (sf / phx / other):
+    # a kept rule must reach val precision 0.7 (Wilson upper bound) in every city it fires in; c: on val, cp: train + val
+    d3hpsc)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_env_map $ENVMAP --pr_env_key city --pr_env_on val" ;;
+    d3hpscp) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_env_map $ENVMAP --pr_env_key city --pr_env_on pool" ;;
     d3hpsf)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1" ;;
     d3hpsf5) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1 --pr_min_prec 0.5" ;;
     f3hp)  X="--pr_wod3d $W --pr_event_lead 40 --pr_min_lead 20 --pr_heading True --pr_no_labels True" ;;
@@ -139,7 +145,7 @@ job() {   # job <setting> <head>
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W MODEL GPUS SPLIT SPLIT_TAG VIZ VIZ_TP QUICK WORKERS
+export -f job; export W ENVMAP MODEL GPUS SPLIT SPLIT_TAG VIZ VIZ_TP QUICK WORKERS
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head

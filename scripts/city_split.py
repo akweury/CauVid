@@ -26,6 +26,8 @@ def main():
     ap.add_argument("--stats", default="/storage-01/ml-jsha/CauVid_Data/waymo_v2/training/stats")
     ap.add_argument("--out", default="/storage-01/ml-jsha/CauVid_Data/roadpp/city_splits")
     ap.add_argument("--min_rate", type=float, default=0.5)
+    ap.add_argument("--env_out", default="/storage-01/ml-jsha/CauVid_Data/roadpp/city_splits/video_env.json",
+                    help="(2026-12-17) {videos: {video: {city, tod}}} for prim_rules --pr_env_map (invariance test)")
     a = ap.parse_args()
 
     match = json.loads(Path(a.match).read_text())
@@ -43,6 +45,10 @@ def main():
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if a.env_out:
+        ve = {v: {"city": c, "tod": tod[match[v]["segment"]]} for v, c in sorted(city.items())}
+        Path(a.env_out).write_text(json.dumps({"videos": ve, "source": "waymo v2 stats"}, indent=1))
+        print(f"[city] {a.env_out}: {len(ve)} videos")
     for src, dst in (("sf", "phx"), ("phx", "sf")):
         vs = sorted(v for v, c in city.items() if c == src)
         part = {"train": [], "val": [], "test": []}
