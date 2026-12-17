@@ -45,6 +45,7 @@
 #   --pr_viz_spec auto, src/exp_roadpp/rule_viz.py) -> <output>/sync/<time>_rule_viz_<tag>/, logs/rph_..._viz.log, e.g.
 #   screen -dmS rph_viz bash -c "VIZ=12 PAR=2 SETS='d3hps' HEADS='Car:MovAway Car:MovTow' bash scripts/rpp_heads.sh \
 #     2>&1 | tee logs/rph_viz.log; exec bash"
+# VIZ_TP=<n> (2026-12-17): detected onsets (success examples), one per rule of R first; VIZ=0 VIZ_TP=8: successes only
 set -u
 cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"d3hp f3hp 3hp dbp"}; PAR=${PAR:-8}
@@ -116,7 +117,7 @@ job() {   # job <setting> <head>
   # stay in the full runs); tag <setting>q so the tables keep the full runs
   [ -n "$QUICK" ] && { X="$X --pr_baseline False --pr_sel_diag False"; s=${s}q; }
   local V=""
-  [ -n "$VIZ" ] && { X="$X --pr_viz_spec auto --pr_viz_num $VIZ"; V=_viz; }
+  [ -n "$VIZ" ] && { X="$X --pr_viz_spec auto --pr_viz_num $VIZ --pr_viz_tp ${VIZ_TP:-4}"; V=_viz; }
   local G=none M=""
   if [ "$MODEL" = former ]; then    # the first free GPU (mkdir: an atomic lock), one job per card
     M=_former; X="$X --pr_baseline_model former"
@@ -133,7 +134,7 @@ job() {   # job <setting> <head>
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W MODEL GPUS SPLIT SPLIT_TAG VIZ QUICK WORKERS
+export -f job; export W MODEL GPUS SPLIT SPLIT_TAG VIZ VIZ_TP QUICK WORKERS
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head

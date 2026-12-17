@@ -3550,6 +3550,16 @@ def viz_main(args, spec, spec_path, test_paths, names, initargs):
     pick = []
     for kind, k in (("FN", args.pr_viz_num), ("FP", args.pr_viz_num), ("TP", args.pr_viz_tp)):
         pool = [c for c in cases if c["kind"] == kind]
+        if kind == "TP" and args.pr_viz_tp_diverse == "True":   # (2026-12-17) success examples: one per rule first
+            rng.shuffle(pool)
+            seen, first = set(), []
+            for c in pool:
+                if len(first) < k and set(c["detected_by"]) - seen:
+                    first.append(c)
+                    seen |= set(c["detected_by"])
+            rest = [c for c in pool if c not in first]
+            pick += first + rest[:max(0, k - len(first))]
+            continue
         pick += rng.sample(pool, min(k, len(pool)))
     texts = [rule_text(rl) for rl in spec["rules"]]
     dataset = Path(args.dataset_path)
@@ -4021,6 +4031,9 @@ def main():
                              "active states and how long each has held (right), a timeline (bottom)")
     parser.add_argument("--pr_viz_num", type=int, default=12, help="--pr_viz_spec: clips per kind FN / FP (random)")
     parser.add_argument("--pr_viz_tp", type=int, default=4, help="--pr_viz_spec: clips of detected onsets (TP)")
+    parser.add_argument("--pr_viz_tp_diverse", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-17) --pr_viz_spec: the TP clips cover as many rules of R as possible (each clip "
+                             "detected by a rule no earlier clip shows), then random")
     parser.add_argument("--pr_viz_fps", type=int, default=4, help="--pr_viz_spec: playback frames per second (data: 10)")
     parser.add_argument("--pr_viz_seed", type=int, default=0)
     parser.add_argument("--pr_refine", type=str, default="False", choices=["True", "False"],
