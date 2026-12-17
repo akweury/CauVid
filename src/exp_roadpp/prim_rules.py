@@ -7108,6 +7108,8 @@ def main():
                              for (p_, a_, u_, o_, ac_), sl_ in zip(vals, vL)],
                             [(sc_, su_[0] > 0, sl_, o_, ac_) for (sc_, o_, ac_, _v), su_, sl_ in zip(ttest, ttest_u, tL)],
                             args)
+                        for r_ in tmr["budgets_list"]:      # the list rules the row's cut admits
+                            r_["n_list"] = int((prec_L >= r_["tau"]).sum()) if r_.get("tau") is not None else 0
                         tmr["frame_ap"]["rules_list"] = frame_ap(
                             [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
                             args.pr_event_lead)
@@ -8391,6 +8393,7 @@ def main():
                    "audit": audit_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
+                   "rule_list": inv_rep.get("rule_list"),
                    "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
                    "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()
                                                            if k in ("event_precision", "event_recall", "fa_per_min")},
