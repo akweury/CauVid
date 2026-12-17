@@ -206,6 +206,61 @@ def literal_tests(r, c, scenes, img_idx, Xe, ye, hp, k, names):
     return r, queries
 
 
+def edit_pool(c, scenes, img_idx, n_imgs, rng):
+    """All candidate interventions of step 3 (one attribute of one object changed, or the object removed) in up to
+    n_imgs evidence images. -> (scenes, atoms, the generator's answer: class c kept)."""
+    imgs = rng.choice(img_idx, min(n_imgs, len(img_idx)), replace=False)
+    scs = []
+    for i in imgs:
+        objs = scenes[i]["objects"]
+        for j, o in enumerate(objs):
+            scs += [C.intervene(objs, j, **{slot: v}) for slot, vals in C.SLOTS for v in vals if v != o[slot]]
+            scs.append(C.intervene(objs, j, remove=True))
+    return scs, np.stack([C.scene_atoms(x) for x in scs])
+
+
+def random_queries(r, E, c, scenes, img_idx, n, n_imgs, rng, Xe, ye, hp):
+    """Ablation (2026-12-17): n random queries instead of the chosen ones, from the same edit pool and in the same
+    number. Hypotheses = the equivalents E plus every one-literal-shorter rule of them still >= hp on the evidence (what
+    the literal tests can reach); pick the one with the fewest contradicted answers, then the shortest, then the most
+    precise. -> (rule, samples [(atoms, class)])."""
+    H = {tuple(e) for e in E}
+    for e in list(H):
+        for j in e:
+            sub = tuple(x for x in e if x != j)
+            if sub and sub not in H:
+                f = rule_fires(sub, Xe)
+                if (f & ye).sum() / max(f.sum(), 1) >= hp:
+                    H.add(sub)
+    H = sorted(H)
+    if n == 0 or len(img_idx) == 0:
+        return tuple(r), []
+    scs, A = edit_pool(c, scenes, img_idx, n_imgs, rng)
+    b = rng.choice(len(scs), min(n, len(scs)), replace=False)
+    ans = np.array([c in C.gt_classes(scs[i]) for i in b])
+    samples = []
+    for i in b:
+        g = C.gt_classes(scs[i])
+        samples.append((A[i].astype(bool), g[0] if len(g) == 1 else NONE_CLASS))
+
+    def key(h):
+        f = rule_fires(h, Xe)
+        return (int((rule_fires(h, A[b]) != ans).sum()), len(h), -float((f & ye).sum() / max(f.sum(), 1)))
+    return min(H, key=key), samples
+
+
+def gbm_fit_eval(data, Xi, yi, wt):
+    """GBM on train + the intervened images (weight wt). -> (accuracy per split, test prediction counts per class)."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    Xg = np.concatenate([data["train"][0].astype(np.uint8), Xi])
+    yg = np.concatenate([data["train"][1], yi])
+    sw = np.r_[np.ones(len(data["train"][0])), np.full(len(Xi), wt)]
+    gi = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(Xg, yg, sample_weight=sw)
+    pred = {s: gi.predict(data[s][0].astype(np.uint8)) for s in ("val", "test")}
+    return ({s: float((pred[s] == data[s][1]).mean()) for s in pred},
+            np.bincount(pred["test"].astype(int), minlength=NONE_CLASS + 1).tolist())
+
+
 def qinfo(q):
     """The effect of one query: rules left (step 3) or the literal's verdict (step 3b)."""
     if "rules_before" in q:
@@ -245,6 +300,8 @@ def main():
     ap.add_argument("--int_imgs", type=int, default=20, help="evidence images the candidate interventions edit")
     ap.add_argument("--gbm_int_weights", default="1,10,100,1000",
                     help="sample weights of the intervened images in the fair GBM")
+    ap.add_argument("--rand_seeds", default="0,1,2,3,4",
+                    help="ablation: per seed the same number of random queries from the same edit pool ('' = off)")
     ap.add_argument("--int_literals", default="True", choices=["True", "False"],
                     help="step 3b: per literal of the chosen rule an intervention that makes only it false")
     a = ap.parse_args()
@@ -261,6 +318,10 @@ def main():
     scenes = C.load_split(a.root, "train")[0] if a.interventions == "True" else None
     rng = np.random.default_rng(0)
     n_queries = 0
+    seeds = [int(x) for x in a.rand_seeds.split(",") if x.strip()] if a.interventions == "True" else []
+    scores_r = {sd: {s: np.zeros((len(data[s][0]), len(classes))) for s in ("val", "test")} for sd in seeds}
+    rand_samples = {sd: [] for sd in seeds}
+    rand_rules = {sd: {} for sd in seeds}
     lines = [f"# CLEVR-Hans3 rules, observation then interventions ({a.tag})", "",
              f"{len(names)} image atoms; train / val / test {len(data['train'][0])} / {len(data['val'][0])} / "
              f"{len(data['test'][0])} images; R on {'train + val pooled' if a.pool == 'True' else 'val'}.", ""]
@@ -325,6 +386,14 @@ def main():
             if pick is not None:
                 R_i.append(pick)
                 P_i.append(p)
+            for sd in seeds:          # ablation: as many random queries from the same pool
+                rr = np.random.default_rng(1000 + sd + 97 * c + 7919 * len(recs))
+                pr_, smp = random_queries(r, E, c, scenes, img_idx, len(qs), a.int_imgs, rr, Xe, ye, hp)
+                rand_samples[sd] += smp
+                rand_rules[sd].setdefault(c, []).append(" & ".join(names[j] for j in pr_))
+                for s in ("val", "test"):
+                    scores_r[sd][s][:, c] = np.maximum(scores_r[sd][s][:, c],
+                                                       np.where(rule_fires(pr_, data[s][0]), p, 0.0))
         res_i = {}
         for s in ("val", "test"):
             X_, y_ = data[s][0], data[s][1] == c
@@ -378,6 +447,21 @@ def main():
         lines.append(f"| rules + {n_queries} interventions | {acc_i['val']:.3f} | {acc_i['test']:.3f} |")
         print(f"[clevr] rules + {n_queries} interventions: accuracy val {acc_i['val']:.3f}, test {acc_i['test']:.3f}",
               flush=True)
+        if seeds:
+            acc_r = {}
+            for sd in seeds:
+                acc_r[sd] = {}
+                for s in ("val", "test"):
+                    pred = np.where(scores_r[sd][s].max(1) > 0, scores_r[sd][s].argmax(1), -1)
+                    acc_r[sd][s] = float((pred == data[s][1]).mean())
+                print(f"[clevr] rules + {n_queries} random queries (seed {sd}): accuracy val {acc_r[sd]['val']:.3f}, "
+                      f"test {acc_r[sd]['test']:.3f}; rules {rand_rules[sd]}", flush=True)
+            mt = float(np.mean([acc_r[sd]["test"] for sd in seeds]))
+            rep["rules_rand"] = {"per_seed": acc_r, "rules": rand_rules, "test_mean": mt}
+            lines.append(f"| rules + {n_queries} random queries (mean of {len(seeds)} seeds) | "
+                         f"{np.mean([acc_r[sd]['val'] for sd in seeds]):.3f} | {mt:.3f} |")
+            print(f"[clevr] rules + random queries: test mean {mt:.3f} "
+                  f"(min {min(acc_r[sd]['test'] for sd in seeds):.3f})", flush=True)
     if a.gbm == "True":
         from sklearn.ensemble import HistGradientBoostingClassifier
         g = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(data["train"][0].astype(np.uint8),
@@ -388,21 +472,39 @@ def main():
         print(f"[clevr] GBM accuracy val {gacc['val']:.3f}, test {gacc['test']:.3f}", flush=True)
         # the fair baseline: the GBM given the same queried interventions as labelled training images (class 3 = the
         # intervened scene is no class; predicting it counts as wrong), per sample weight
+        wts = [float(x) for x in a.gbm_int_weights.split(",")]
         if INT_SAMPLES:
             Xi = np.stack([x for x, _y in INT_SAMPLES]).astype(np.uint8)
             yi = np.array([y for _x, y in INT_SAMPLES])
             rep["gbm_int"] = {}
-            for wt in [float(x) for x in a.gbm_int_weights.split(",")]:
-                Xg = np.concatenate([data["train"][0].astype(np.uint8), Xi])
-                yg = np.concatenate([data["train"][1], yi])
-                sw = np.r_[np.ones(len(data["train"][0])), np.full(len(Xi), wt)]
-                gi = HistGradientBoostingClassifier(max_iter=300, random_state=0).fit(Xg, yg, sample_weight=sw)
-                ga = {s: float((gi.predict(data[s][0].astype(np.uint8)) == data[s][1]).mean()) for s in ("val", "test")}
-                rep["gbm_int"][str(wt)] = ga
+            for wt in wts:
+                ga, cnt = gbm_fit_eval(data, Xi, yi, wt)
+                rep["gbm_int"][str(wt)] = dict(ga, test_pred_counts=cnt)
                 lines.append(f"| GBM + the {len(Xi)} intervened images (weight {wt:g}) | {ga['val']:.3f} | "
                              f"{ga['test']:.3f} |")
                 print(f"[clevr] GBM + {len(Xi)} intervened images (weight {wt:g}): accuracy val {ga['val']:.3f}, "
-                      f"test {ga['test']:.3f} (their classes {np.bincount(yi, minlength=4).tolist()})", flush=True)
+                      f"test {ga['test']:.3f} (their classes {np.bincount(yi, minlength=4).tolist()}; test predictions "
+                      f"per class {cnt}, true {np.bincount(data['test'][1], minlength=4).tolist()})", flush=True)
+        if seeds:
+            rep["gbm_rand"] = {}
+            for wt in wts:
+                accs = []
+                for sd in seeds:
+                    if not rand_samples[sd]:
+                        continue
+                    Xr = np.stack([x for x, _y in rand_samples[sd]]).astype(np.uint8)
+                    yr = np.array([y for _x, y in rand_samples[sd]])
+                    ga, cnt = gbm_fit_eval(data, Xr, yr, wt)
+                    accs.append(ga)
+                    print(f"[clevr] GBM + {len(Xr)} random intervened images (seed {sd}, weight {wt:g}): accuracy "
+                          f"val {ga['val']:.3f}, test {ga['test']:.3f} (their classes "
+                          f"{np.bincount(yr, minlength=4).tolist()}; test predictions per class {cnt})", flush=True)
+                if accs:
+                    mv, mt = (float(np.mean([x[s_] for x in accs])) for s_ in ("val", "test"))
+                    rep["gbm_rand"][str(wt)] = {"per_seed": accs, "val_mean": mv, "test_mean": mt}
+                    lines.append(f"| GBM + random intervened images (weight {wt:g}, mean of {len(accs)} seeds) | "
+                                 f"{mv:.3f} | {mt:.3f} |")
+                    print(f"[clevr] GBM + random intervened images (weight {wt:g}): test mean {mt:.3f}", flush=True)
     print(f"[clevr] rules accuracy val {acc['val']['accuracy']:.3f}, test {acc['test']['accuracy']:.3f} (no rule fires: "
           f"val {acc['val']['no_rule']}, test {acc['test']['no_rule']}); {time.time() - t0:.0f} s", flush=True)
     out = Path(a.sync) / f"{time.strftime('%Y%m%d-%H%M%S')}_clevr_rules_{a.tag}"
