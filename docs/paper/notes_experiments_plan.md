@@ -707,3 +707,20 @@ I stop"? And with hundreds or thousands of shortcuts, is that where the method f
    In those cases the method should output the tied set with its certificate, not a single rule (13a).
 5. Experiment idea (scalability, the user's paper B): K distractor groups (K = 1, 2, 5, 10, 20) tied with the cause;
    interventions needed (adaptive / group testing) vs K, and accuracy at a fixed budget.
+
+
+## 14. Planned experiments from the meeting of 2026-12-17
+
+1. **Sim-to-real (SUMO -> ROAD++).** The user expects a direct transfer to be very hard: real scenes are far more
+   varied than SUMO. So we transfer the primitives, the rule language and the search, not the learned rules.
+   Measurements:
+   - (a) the fraction of SUMO-learned rules that pass the ROAD++ val keep test;
+   - (b) ROAD++ learning curves with 10 / 25 / 50 / 100% of the train videos, with and without the SUMO rules as a
+     prior (seed candidates).
+   Even if absolute transfer is weak, (b) can show a data-efficiency gain.
+2. **LLM feedback.** The user's view: this is less "feedback" than shortcut removal. Design: the LLM replaces the
+   generator as the query oracle of the intervention loop, answering "is literal X a cause of head Y?".
+   - First on SUMO / CLEVR, where the true rules are known: measure the LLM's agreement with the oracle and the
+     number of queries it needs.
+   - Then on ROAD++.
+   This turns point 2 into the same story as direction 1 (shortcut removal with few interventions).
