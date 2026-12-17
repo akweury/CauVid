@@ -73,7 +73,7 @@ TRUE_ATOMS = {     # the class rules in atoms (diagnosis only)
            6: ["any:large&blue&sphere", "any:small&yellow&sphere"]}}
 REL_K = (1, 2)
 CFG = {"variant": "h3", "front": "j_front_of_i", "left": "pixel"}   # set by configure() (meta.json of the atoms)
-LEFT_DEFS = ("pixel", "x3<0", "x3>0", "y3<0", "y3>0")
+LEFT_DEFS = ("dir", "pixel", "x3<0", "x3>0", "y3<0", "y3>0")   # dir: 3d coords . the scene's directions["left"] > 0
 
 
 def configure(meta):
@@ -122,7 +122,10 @@ def load_split(root, split):
             c3 = o.get("3d_coords") or [np.nan, np.nan, np.nan]
             objs.append({"size": _norm(o["size"]), "color": _norm(o["color"]), "shape": _norm(o["shape"]),
                          "material": _norm(o["material"]), "x": float(pc[0]), "z": float(c3[1]),
-                         "x3": float(c3[0]), "y3": float(c3[1]), "id": len(objs)})
+                         "x3": float(c3[0]), "y3": float(c3[1]), "id": len(objs), "_c3": [float(v) for v in c3]})
+        dl = (sc.get("directions") or {}).get("left")
+        for o in objs:                      # (2026-12-17) CLEVR's own left: the 3d position along the camera's left
+            o["ldot"] = float(np.dot(o.pop("_c3"), dl)) if dl else np.nan
         rel = sc.get("relationships") or {}
         fr = rel.get("front") or []
         for i, o in enumerate(objs):        # (2026-12-17) both readings of relationships["front"]; ids survive removal
@@ -182,6 +185,8 @@ def left_mask(objs, left=None):
         return np.zeros(0, bool)
     if left == "pixel":
         return np.array([o["x"] < IMG_W / 2 for o in objs], bool)
+    if left == "dir":
+        return np.array([o.get("ldot", np.nan) > 0 for o in objs], bool)
     k, sgn = left[:2], left[2]
     return np.array([(o[k] < 0) if sgn == "<" else (o[k] > 0) for o in objs], bool)
 
@@ -315,6 +320,9 @@ def cmd_atoms(a):
         per_cls = {int(c): round(sum(g == [c] for g, c_ in zip(gt, y) if c_ == c) / max(int((y == c).sum()), 1), 3)
                    for c in np.unique(y)}
         print(f"[clevr] {split}: oracle agreement per class {per_cls}", flush=True)
+        from collections import Counter
+        bad = Counter((int(c), tuple(g)) for g, c in zip(gt, y) if g != [c])
+        print(f"[clevr] {split}: disagreements (label, classes whose rule holds): {bad.most_common(12)}", flush=True)
         multi = sum(len(g) > 1 for g in gt)
         none = sum(len(g) == 0 for g in gt)
         conf = {}                    # the confounders: how often the class-1 large cube is gray, the class-2 sphere metal
