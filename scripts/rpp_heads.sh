@@ -24,6 +24,7 @@
 #      d3hpsop d3hpso + --pr_r_pool
 #      d3hpspx d3hpsp + --pr_hp_max 20 --pr_hp_min_new 1 (pooled R may take more rules: spare precision -> recall; 2026-12-17)
 #      d3hpsl  d3hps + --pr_rule_list (the other kept rules as a ranked list below R + timing: recall past R's cap; 2026-12-17)
+#      d3hpslt d3hps + literal test of R (natural contrasts, report); d3hpslta: redundant literals dropped (2026-12-17)
 #      d3hpsc  d3hps + city invariance keep test (val); d3hpscp: on train + val (2026-12-17)
 #      d3hpsf  d3hps + the list uncapped (precision >= 0.05, 1 video): fill the FA budget; d3hpsf5 + keep test 0.5 (2026-12-17)
 #    (3l, --pr_min_lead 20 with the default event lead 20, had an EMPTY window [o - 2 s, o - 2 s): recall 0 by
@@ -116,6 +117,10 @@ job() {   # job <setting> <head>
     # a kept rule must reach val precision 0.7 (Wilson upper bound) in every city it fires in; c: on val, cp: train + val
     d3hpsc)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_env_map $ENVMAP --pr_env_key city --pr_env_on val" ;;
     d3hpscp) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_env_map $ENVMAP --pr_env_key city --pr_env_on pool" ;;
+    # (2026-12-17, the user: shortcuts by natural contrasts) per rule of R and literal: the rule without it on train +
+    # val (its alarms where the literal is false); lt: report only, lta: redundant literals dropped (R stays >= hp)
+    d3hpslt)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test diag" ;;
+    d3hpslta) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test apply" ;;
     d3hpsf)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1" ;;
     d3hpsf5) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1 --pr_min_prec 0.5" ;;
     f3hp)  X="--pr_wod3d $W --pr_event_lead 40 --pr_min_lead 20 --pr_heading True --pr_no_labels True" ;;

@@ -3696,6 +3696,12 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_lit_test", type=str, default="False", choices=["False", "diag", "apply"],
+                        help="(2026-12-17) shortcut test of R by natural contrasts: per rule and literal the rule without "
+                             "it on the selection's videos; diag: report only; apply: drop redundant literals (the rule "
+                             "without it keeps event precision >= hp; R's union too)")
+    parser.add_argument("--pr_lt_support", type=int, default=3,
+                        help="onsets / episodes the contrast (rest & not L) needs for a verdict")
     parser.add_argument("--pr_env_map", type=str, default="",
                         help="(2026-12-17) environments inside the exp: json {video: {key: group}} (scripts/city_split.py "
                              "--env_out), the group of --pr_env_key per video; the invariance keep test of --pr_envs "
@@ -6512,6 +6518,135 @@ def main():
         # the literal's window widened). The supplements pass R's own test on val (event precision >= hp, >=
         # --pr_hp_videos videos, >= --pr_min_val_onsets new val onsets, R's union stays >= hp) and are added greedily
         # (<= --pr_wfix_max). Train mines them, val accepts them; test is not used.
+        def _lit_test(R_, hp):
+            """(2026-12-17, the user: shortcuts on ROAD++ by natural contrasts) per rule of R and literal L, the rule
+            without L (rest) on the selection's videos (val, + train with --pr_r_pool): its alarms where L is false
+            (rest & not L: the core without the context) - no real intervention on recorded videos, so the data's own
+            contrast. Verdicts: redundant (the rest keeps event precision >= hp: L only narrows the rule -> dropped with
+            --pr_lit_test apply), necessary (the new alarms' Wilson upper bound < hp: L matters - a cause or a proxy the
+            data cannot tell apart), undecided (< --pr_lt_support onsets / episodes in the contrast). Also L alone where
+            the rest is false (the context without the core). Rounds until no literal drops; R's union must stay >= hp
+            (else the drop is undone)."""
+            t_lt = time.time()
+            L_ = args.pr_event_lead
+            sel_ = paths["val"] + (paths["train"] if args.pr_r_pool == "True" else [])
+            cur_ = [dict(r) for r in R_]
+            rep_ = {"hp": hp, "mode": args.pr_lit_test, "rounds": [], "on": "val+train" if len(sel_) > len(paths["val"]) else "val"}
+
+            def lits_of(r):
+                return [r["core"]] + list(r["ev"])
+
+            def plain(r):
+                return r.get("form") == "A" and all(l[0] == "x" for l in lits_of(r)) and len(lits_of(r)) >= 2
+            for rnd in range(3):
+                jobs_ = []              # (rule index, literal index or -1 = the rule, rule dict)
+                for i, r in enumerate(cur_):
+                    jobs_.append((i, -1, -1, r))
+                    if plain(r):
+                        ls_ = lits_of(r)
+                        for j in range(len(ls_)):
+                            jobs_.append((i, j, 0, conj([l for k, l in enumerate(ls_) if k != j])))   # rest
+                            jobs_.append((i, j, 1, conj([ls_[j]])))                                    # L alone
+                if not any(j >= 0 for _i, j, _k, _r in jobs_):
+                    break
+                vfr_ = []
+                with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                    for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, sel_):
+                        Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                        a_ = np.asarray(a_, bool)
+                        F_ = np.stack([fires(r, "val", Xf, Bf) for _i, _j, _k, r in jobs_], 1) & ~a_[:, None]
+                        vfr_.append((F_, list(o_), a_))
+                col = {(i, j, k): c for c, (i, j, k, _r) in enumerate(jobs_)}
+
+                def ev_(get_f):
+                    acc, det, vids = [0, 0, 0, 0, 0], 0, 0
+                    for k_, (F_, o_, a_) in enumerate(vfr_):
+                        f_ = get_f(F_)
+                        acc = [x + y for x, y in zip(acc, event_counts(f_, o_, a_, args.pr_episode_gap, L_))]
+                        h_ = sum(bool(f_[max(0, o - L_):max(0, o - MIN_LEAD)].any()) for o in o_)
+                        det += h_
+                        vids += bool(h_)
+                    return acc, det, vids
+                rows_, drops_ = [], []
+                for i, r in enumerate(cur_):
+                    if not plain(r):
+                        continue
+                    ls_ = lits_of(r)
+                    full_c = col[(i, -1, -1)]
+                    a_full, d_full, _v = ev_(lambda F_: F_[:, full_c])
+                    p_full = a_full[0] / max(a_full[0] + a_full[1], 1)
+                    best_ = None
+                    for j in range(len(ls_)):
+                        rc, lc = col[(i, j, 0)], col[(i, j, 1)]
+                        a_r, d_r, v_r = ev_(lambda F_: F_[:, rc])
+                        a_n, d_n, _vn = ev_(lambda F_: F_[:, rc] & ~F_[:, full_c])        # rest & not L
+                        a_c, d_c, _vc = ev_(lambda F_: F_[:, lc] & ~F_[:, rc])            # L & not rest
+                        p_r = a_r[0] / max(a_r[0] + a_r[1], 1)
+                        n_n = a_n[0] + a_n[1]
+                        p_n = a_n[0] / max(n_n, 1)
+                        ub_n = float(1.0 - wilson(a_n[1], n_n)) if n_n else 1.0
+                        p_c = a_c[0] / max(a_c[0] + a_c[1], 1)
+                        if n_n == 0:
+                            verdict = "no effect"          # L excludes no alarm: rest = the rule
+                        elif d_n < args.pr_lt_support and n_n < args.pr_lt_support:
+                            verdict = "undecided"
+                        elif p_r >= hp and v_r >= args.pr_hp_videos:
+                            verdict = "redundant"
+                        elif ub_n < hp:
+                            verdict = "necessary"
+                        else:
+                            verdict = "undecided"
+                        row = {"rule": rule_text(r), "literal": names[ls_[j][1]], "verdict": verdict,
+                               "rule_precision": round(p_full, 3), "rule_onsets": d_full,
+                               "rest_precision": round(p_r, 3), "rest_onsets": d_r,
+                               "new_episodes": int(n_n), "new_precision": round(p_n, 3), "new_ub": round(ub_n, 3),
+                               "new_onsets": d_n, "context_only_precision": round(p_c, 3),
+                               "context_only_episodes": int(a_c[0] + a_c[1])}
+                        rows_.append(row)
+                        if verdict == "redundant" and (best_ is None or (d_r, p_r) > best_[0]):
+                            best_ = ((d_r, p_r), j)
+                    if best_ is not None:
+                        drops_.append((i, best_[1], best_[0][0]))
+                applied_, dropped_ = [], []
+                if args.pr_lit_test == "apply":     # the most onsets first; R's union must stay >= hp
+                    for i, j, _d in sorted(drops_, key=lambda x: -x[2]):
+                        def u_(F_, i=i, j=j):
+                            d_ = dict(applied_ + [(i, j)])
+                            u = np.zeros(len(F_), bool)
+                            for k in range(len(cur_)):
+                                u |= F_[:, col[(k, d_[k], 0)]] if k in d_ else F_[:, col[(k, -1, -1)]]
+                            return u
+                        a_u, _d2, _v2 = ev_(u_)
+                        if a_u[0] / max(a_u[0] + a_u[1], 1) >= hp:
+                            applied_.append((i, j))
+                    for i, j in applied_:
+                        ls_ = lits_of(cur_[i])
+                        dropped_.append({"rule": rule_text(cur_[i]), "literal": names[ls_[j][1]]})
+                        cur_[i] = dict(conj([l for k, l in enumerate(ls_) if k != j]), lit_dropped=names[ls_[j][1]])
+                rep_["rounds"].append({"round": rnd, "tests": rows_, "redundant_rules": len(drops_), "dropped": dropped_})
+                cnt_ = Counter(rw["verdict"] for rw in rows_)
+                print(f"[Prim] literal test round {rnd} (hp {hp}, {rep_['on']}): {len(rows_)} literals of "
+                      f"{len({rw['rule'] for rw in rows_})} rules: " + ", ".join(f"{k} {v}" for k, v in sorted(cnt_.items()))
+                      + f"; {len(applied_)} dropped", flush=True)
+                for rw in rows_:
+                    print(f"[Prim]   {rw['verdict']:9s} {rw['literal']:40s} in {rw['rule']}: rule P {rw['rule_precision']:.2f} "
+                          f"({rw['rule_onsets']}), without it P {rw['rest_precision']:.2f} ({rw['rest_onsets']}); "
+                          f"rest where L is false P {rw['new_precision']:.2f} on {rw['new_episodes']} ep. (ub "
+                          f"{rw['new_ub']:.2f}, {rw['new_onsets']} new onsets); L where the rest is false P "
+                          f"{rw['context_only_precision']:.2f} on {rw['context_only_episodes']} ep.", flush=True)
+                if not applied_:
+                    break
+            seen_, out_ = set(), []
+            for r in cur_:                  # duplicates after the drops
+                k_ = tuple(sorted(l[1] for l in lits_of(r)))
+                if k_ not in seen_:
+                    seen_.add(k_)
+                    out_.append(r)
+            rep_.update(R_before=len(R_), R_after=len(out_), R_rules=[rule_text(r) for r in out_],
+                        time_s=round(time.time() - t_lt, 1))
+            print(f"[Prim] literal test: R {len(R_)} -> {len(out_)} rules; {rep_['time_s']} s", flush=True)
+            return (out_ if args.pr_lit_test == "apply" else list(R_)), rep_
+
         def _window_fix(R_, hp):
             t_wf = time.time()
             L_ = args.pr_event_lead
@@ -6617,6 +6752,8 @@ def main():
                 sets["R"] = out_R_
                 if args.pr_window_fix == "True":
                     sets["R"], inv_rep["window_fix"] = _window_fix(sets["R"], float(hp_rep["prec"]))
+                if args.pr_lit_test in ("diag", "apply"):     # (2026-12-17) natural-contrast literal test
+                    sets["R"], inv_rep["lit_test"] = _lit_test(sets["R"], float(hp_rep["prec"]))
             inv_rep["precise"] = hp_rep
         # 2d. coverage completion (2026-12-08, the user: the kept rules that hold before a missed onset but are not in R):
         # kept rules added to R greedily by the val onsets R misses that they detect, while the increment is precise
