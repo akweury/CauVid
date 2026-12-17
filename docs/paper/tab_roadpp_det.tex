@@ -83,6 +83,23 @@ AV-Mov & 100 & \cellcolor{blue!27}0.44 & \cellcolor{blue!18}0.30 & \cellcolor{bl
 \label{tab:roadpp-ap}
 \end{table}
 
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{l r cccc cccc ccc}
+\toprule
+ & & \multicolumn{4}{c}{recall @ 0.25 FA/min} & \multicolumn{4}{c}{recall @ 1 FA/min} & \multicolumn{3}{c}{frame AP} \\
+head & onsets & R+T & +list & GBM & Tf. & R+T & +list & GBM & Tf. & R+T & +list & GBM \\
+\midrule
+\midrule
+\textbf{mean} &  & pending & pending & pending & pending & pending & pending & pending & pending & pending & pending & pending \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{ROAD++, R + timing extended by a ranked rule list} (perception-only inputs, detection as in Table~\ref{tab:roadpp-detect}). +list: the val-kept rules not in R, ranked by their pooled (train + val) event precision, alarm below R + timing; per budget the R + timing threshold and the list's precision cut with the most val detections at val FA/min $\le$ budget. R + timing alone is one of its choices. Superscript in the mean: heads counted; $\dagger$: test FA/min above 1.5 $\times$ the budget. Split 2:1:1, fold 0: 397 / 198 / 199 train / val / test videos.}
+\label{tab:roadpp-list}
+\end{table}
+
 % ---- ablations on the 556 / 119 / 119 split ----
 \begin{table}[t]
 \centering
