@@ -980,9 +980,13 @@ def add_state_labels(vid, T, agents):
         excl = set(x for x in os.environ.get("PR_STATES_EXCL", "").split(",") if x)
         _G["st_models"] = {k: m for k, m in d_["models"].items() if m["name"] not in excl}
         _G["st_fold"] = d_["fold_of"]
+        _G["st_feat"] = sp.get("features", "s1")
         from threadpoolctl import threadpool_limits
         _G["st_limit"] = threadpool_limits(1)
     feats, _qs, _sc = concept_lag.video_features(agents, T)
+    if _G.get("st_feat") == "s2":       # + 3D, ego, neighbours, context (needs add_headway first)
+        from src.exp_roadpp.state_detect import state_features
+        feats = state_features(T, agents, _G.get("w3_ego"), feats)
     k_ = _G["st_fold"].get(vid)
     for g in {m["group"] for m in _G["st_models"].values()}:
         us = [u for u, (gg, _F) in feats.items() if gg == g]
@@ -1855,8 +1859,8 @@ def _video_rows(path):
                         a_["action_ids"] = [g_ if i_ in red_ else i_ for i_ in a_.get("action_ids") or []]
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
-    add_state_labels(vid, T, agents)
     add_headway(vid, T, agents)
+    add_state_labels(vid, T, agents)     # (after add_headway: the s2 features read r["dq"] and the ego's kinematics)
     add_cascade(vid, T, agents, ego)
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
     ah = _G.get("ahead")

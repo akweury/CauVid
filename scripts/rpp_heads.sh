@@ -66,7 +66,7 @@ echo "[heads] split: ${SPLIT:-556 / 119 / 119 (main)} (tag ${SPLIT_TAG:-none})"
 if [ "$MODEL" = former ]; then for g in $GPUS; do rm -rf logs/.rph_gpu$g; done; fi   # (stale locks of OUR GPUs:
 # two former queues on disjoint GPUS can run side by side)
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
-STATES=${STATES:-/storage-01/ml-jsha/CauVid_Data/roadpp/state_detect/split_211_f0_s1/spec.json}
+STATES=${STATES:-/storage-01/ml-jsha/CauVid_Data/roadpp/state_detect/split_211_f0_s2/spec.json}
 ENVMAP=${ENVMAP:-/storage-01/ml-jsha/CauVid_Data/roadpp/city_splits/video_env.json}
 mkdir -p logs
 

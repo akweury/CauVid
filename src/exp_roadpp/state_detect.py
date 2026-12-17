@@ -32,7 +32,87 @@ from pathlib import Path
 
 import numpy as np
 
-VERSION = "s1"
+VERSION = "s2"     # s2: + the agent's 3D motion / orientation, the ego's motion, the neighbours, causal 1 s / 3 s context
+OWN3D = ("Z", "X", "closing", "lat_v", "v_obj", "acc3", "yaw")     # r["dq"] (prim_rules add_headway / add_wod3d)
+CTX_WINS = (10, 30)                                                # frames: the causal context windows
+
+
+def _roll_mean(x, w):
+    """Causal nan-aware mean of the last w frames (T,) -> (T,). Pure."""
+    v = np.where(np.isfinite(x), x, 0.0)
+    c = np.isfinite(x).astype(float)
+    cv, cc = np.concatenate([[0.0], np.cumsum(v)]), np.concatenate([[0.0], np.cumsum(c)])
+    t = np.arange(1, len(x) + 1)
+    lo = np.maximum(t - w, 0)
+    n = cc[t] - cc[lo]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n > 0, (cv[t] - cv[lo]) / np.maximum(n, 1), np.nan)
+
+
+def _lag(x, w):
+    out = np.full(len(x), np.nan)
+    if len(x) > w:
+        out[w:] = x[:-w]
+    return out
+
+
+def state_features(T, agents, ego3, base):
+    """(s2) {uid: (group, (T, F))}: base = concept_lag's box-track features {uid: (group, F)} (column 3 = box height,
+    nan: absent), then per agent its 3D quantities (r["dq"]: forward Z, lateral X, closing, lateral speed, own speed,
+    acceleration, yaw rate; sin / cos of the heading relative to the ego), the ego's speed / acceleration / yaw rate
+    (ego3: Waymo odometry, nan without), the neighbours (other road users present: count within 10 / 20 m, moving
+    share, the nearest one's relative position, speed and heading difference, the share stopped; the nearest vehicle
+    ahead of it in its lateral band: gap and speed difference), and for the main signals the causal means over the
+    last 1 s / 3 s and their change against 1 s / 3 s ago. Pure given its inputs."""
+    us = [u for u in base if base[u][0] in ("veh", "ped", "cyc")]
+    nan = np.full(T, np.nan)
+    if ego3 is not None and len(ego3) == T:
+        E = [np.asarray(ego3[:, k], float) for k in range(min(3, ego3.shape[1]))]
+        E += [nan] * (3 - len(E))
+    else:
+        E = [nan, nan, nan]
+    dq = {u: agents[u].get("dq", {}) for u in us}
+    Z = np.array([dq[u].get("Z", nan) for u in us]) if us else np.zeros((0, T))
+    X = np.array([dq[u].get("X", nan) for u in us]) if us else np.zeros((0, T))
+    V = np.array([dq[u].get("v_obj", nan) for u in us]) if us else np.zeros((0, T))
+    H = np.array([dq[u].get("rel_hd", nan) for u in us]) if us else np.zeros((0, T))
+    G = np.array([base[u][0] == "veh" for u in us])
+    out = {}
+    for i, u in enumerate(us):
+        g, F0 = base[u]
+        q = dq[u]
+        own = [np.asarray(q.get(k, nan), float) for k in OWN3D]
+        hd = np.asarray(q.get("rel_hd", nan), float)
+        own += [np.sin(hd), np.cos(hd)]
+        with np.errstate(invalid="ignore"):
+            dZ, dX = Z - Z[i], X - X[i]
+            d = np.sqrt(dZ ** 2 + dX ** 2)
+            d[i] = np.nan
+            ok = np.isfinite(d)
+            nb = [np.sum(ok & (d < 10), 0).astype(float), np.sum(ok & (d < 20), 0).astype(float),
+                  np.where(ok.any(0), np.sum(ok & (V > 1.0), 0) / np.maximum(ok.sum(0), 1), np.nan),
+                  np.where(ok.any(0), np.sum(ok & (V < 0.5), 0) / np.maximum(ok.sum(0), 1), np.nan)]
+            dd = np.where(ok, d, np.inf)
+            j = np.argmin(dd, 0) if len(us) > 1 else np.zeros(T, int)
+            has = np.isfinite(dd[j, np.arange(T)]) if len(us) > 1 else np.zeros(T, bool)
+            pick = lambda M: np.where(has, M[j, np.arange(T)], np.nan) if len(us) > 1 else nan
+            nb += [pick(dZ), pick(dX), pick(V) - V[i], np.cos(pick(H) - H[i])]
+            band = ok & G[:, None] & (np.abs(dX) < 1.8) & (dZ > 0)            # a vehicle ahead of it in its band
+            gz = np.where(band, dZ, np.inf)
+            k = np.argmin(gz, 0) if len(us) > 1 else np.zeros(T, int)
+            hb = np.isfinite(gz[k, np.arange(T)]) if len(us) > 1 else np.zeros(T, bool)
+            nb += [np.where(hb, gz[k, np.arange(T)], np.nan),
+                   np.where(hb, V[k, np.arange(T)] - V[i], np.nan) if len(us) > 1 else nan]
+        main = own[:7] + E + [F0[:, 3]]                       # the signals with a temporal context
+        ctx = []
+        for x in main:
+            for w in CTX_WINS:
+                m = _roll_mean(x, w)
+                ctx += [m, x - _lag(x, w)]
+        F = np.column_stack([F0] + own + E + nb + ctx).astype(np.float32)
+        F[np.isnan(F0[:, 3])] = np.nan
+        out[u] = (g, F)
+    return out
 
 
 def smooth(p, on, off, min_len):
@@ -70,8 +150,10 @@ def video_rows(args_):
     from src.exp_roadpp import concept_lag as cl, prim_rules as pr
     data = json.loads(Path(path).read_text())["data"]
     T, agents, _ego = pr.parse_video(data, labels)
-    feats, _q, _s = cl.video_features(agents, T)
     vid = Path(path).name[:-len("_gt.json")]
+    pr._G.pop("w3_ego", None)
+    pr.add_headway(vid, T, agents)                 # r["dq"] (+ Waymo 3D with PR_WOD3D) and the ego's kinematics
+    feats = state_features(T, agents, pr._G.get("w3_ego"), cl.video_features(agents, T)[0])
     return vid, T, {u: (g, F.astype(np.float32), {k: v for k, v in agents[u]["lab"].items()})
                     for u, (g, F) in feats.items()}
 
@@ -175,8 +257,13 @@ def main():
     ap.add_argument("--off", type=float, default=0.6, help="hysteresis: leave the state below off x the on threshold")
     ap.add_argument("--min_len", type=int, default=5, help="frames: shorter state runs are dropped")
     ap.add_argument("--workers", type=int, default=24)
+    ap.add_argument("--labels", default="", help="comma list: train only these labels (e.g. TurLft,TurRht; a check)")
+    ap.add_argument("--wod3d", default="/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c",
+                    help="the Waymo 3D quantities (= the runs' --pr_wod3d); '' = box estimates only")
     ap.add_argument("--videos", type=int, default=0, help="debug: at most this many videos per split")
     a = ap.parse_args()
+    os.environ["PR_WOD3D"] = a.wod3d               # (before prim_rules is imported by the workers)
+    os.environ["PR_HEADING"] = "True"
     t0 = time.time()
     ds = Path(a.dataset)
     labels = json.loads((ds / "gt" / "label.json").read_text())
@@ -199,6 +286,8 @@ def main():
         Xv, Yv, _Vv, nv = va
         fv = np.array([fold_of[v] for v in Vt])
         for lab in sorted(Yt, key=lambda k: -int(Yt[k].sum())):
+            if a.labels and lab not in a.labels.split(","):
+                continue
             npos = int(Yt[lab].sum())
             if npos < a.min_pos or lab not in Yv or Yv[lab].sum() < 20:
                 continue
@@ -235,11 +324,11 @@ def main():
                   f"{ts['segments_per_label_segment']:.2f}; {row['time_s']} s", flush=True)
     with open(out / "models.pkl", "wb") as fh:
         pickle.dump({"version": VERSION, "models": models, "fold_of": fold_of}, fh)
-    spec = {"version": VERSION, "models": str(out / "models.pkl"), "states": states, "split": a.split,
+    spec = {"version": VERSION, "features": VERSION, "wod3d": a.wod3d, "models": str(out / "models.pkl"), "states": states, "split": a.split,
             "off": a.off, "min_len": a.min_len, "folds": a.folds}
     (out / "spec.json").write_text(json.dumps(spec, indent=1))
     md = [f"# State detectors ({VERSION}, split {Path(a.split).stem})", "",
-          f"Box-track features (concept_lag), HGB per (group, label); train out-of-fold ({a.folds} folds by video), "
+          f"Features {VERSION}: box track + 3D motion / orientation + ego motion + neighbours + causal context; HGB per (group, label); train out-of-fold ({a.folds} folds by video), "
           f"hysteresis off = {a.off} x on, runs < {a.min_len} frames dropped. Kept: AUC >= {a.min_auc}.", "",
           "| state | train pos rows | val AUC | val AP (base) | test P / R / F1 (smoothed) | segments per label seg. "
           "| train OOF F1 |", "|---|---|---|---|---|---|---|"]
