@@ -34,10 +34,20 @@ Transformer & pending & pending & pending \\
 \cmidrule(lr){4-6}\cmidrule(lr){7-9}
 head & onsets & rules & rules & GBM & Transf. & rules & GBM & Transf. \\
 \midrule
-Car:MovAway & 134 & 11 & \cellcolor{blue!20}0.34 & \cellcolor{blue!40}\textbf{0.66} & pending & \cellcolor{blue!20}0.34 & \cellcolor{blue!51}\textbf{0.85} & pending \\
-Car:MovTow & 46 & 4 & \cellcolor{blue!21}\textbf{0.35} & \cellcolor{blue!13}0.22 & pending & \cellcolor{blue!21}0.35 & \cellcolor{blue!39}\textbf{0.65} & pending \\
+Car:Stop & 81 & 20 & \cellcolor{blue!13}\textbf{0.22} & \cellcolor{blue!6}0.10 & \cellcolor{blue!0}0.00 & \cellcolor{blue!13}0.22 & \cellcolor{blue!35}\textbf{0.58} & \cellcolor{blue!33}0.56 \\
+Car:Brake & 143 & 20 & \cellcolor{blue!18}\textbf{0.29} & \cellcolor{blue!3}0.04 & \cellcolor{blue!3}0.05 & \cellcolor{blue!18}0.29 & \cellcolor{blue!33}\textbf{0.55} & \cellcolor{blue!32}0.54 \\
+Car:MovAway & 134 & 20 & \cellcolor{blue!24}0.40 & \cellcolor{blue!40}\textbf{0.66} & \cellcolor{blue!25}0.42 & \cellcolor{blue!24}0.40 & \cellcolor{blue!51}\textbf{0.85} & \cellcolor{blue!48}0.81 \\
+Car:MovTow & 46 & 9 & \cellcolor{blue!18}\textbf{0.30} & \cellcolor{blue!13}0.22 & \cellcolor{blue!14}0.24 & \cellcolor{blue!18}0.30 & \cellcolor{blue!39}\textbf{0.65} & \cellcolor{blue!39}\textbf{0.65} \\
+Car:TurRht & 41 & 3 & \cellcolor{blue!18}0.29 & \cellcolor{blue!29}\textbf{0.49} & \cellcolor{blue!20}0.34 & \cellcolor{blue!18}0.29 & \cellcolor{blue!48}\textbf{0.80} & \cellcolor{blue!20}0.34 \\
+Car:TurLft & 30 & 7 & \cellcolor{blue!18}0.30 & \cellcolor{blue!24}\textbf{0.40} & \cellcolor{blue!24}\textbf{0.40} & \cellcolor{blue!18}0.30 & \cellcolor{blue!48}\textbf{0.80} & \cellcolor{blue!46}0.77 \\
+Ped:Xing & 34 & 9 & \cellcolor{blue!12}\textbf{0.21} & \cellcolor{blue!7}0.12 & \cellcolor{blue!7}0.12 & \cellcolor{blue!14}\textbf{0.24} & \cellcolor{blue!7}0.12 & \cellcolor{blue!7}0.12 \\
+Ped:Mov & 39 & 2 & \cellcolor{blue!3}\textbf{0.05} & \cellcolor{blue!2}0.03 & \cellcolor{blue!3}\textbf{0.05} & \cellcolor{blue!3}0.05 & \cellcolor{blue!28}\textbf{0.46} & \cellcolor{blue!3}0.05 \\
+Ped:MovTow & 14 & 1 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!4}\textbf{0.07} & \cellcolor{blue!0}0.00 \\
+Ped:Wait2X & 19 & 2 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!13}\textbf{0.21} & \cellcolor{blue!0}0.00 \\
+AV-Stop & 54 & 10 & \cellcolor{blue!41}\textbf{0.69} & \cellcolor{blue!48}0.80$^\dagger$ & \cellcolor{blue!34}0.57$^\dagger$ & \cellcolor{blue!41}0.69 & \cellcolor{blue!58}\textbf{0.96} & \cellcolor{blue!57}0.94 \\
+AV-Mov & 100 & 20 & \cellcolor{blue!32}0.53$^\dagger$ & \cellcolor{blue!29}0.49$^\dagger$ & \cellcolor{blue!16}0.26$^\dagger$ & \cellcolor{blue!32}0.53$^\dagger$ & \cellcolor{blue!48}0.80$^\dagger$ & \cellcolor{blue!40}0.66$^\dagger$ \\
 \midrule
-\textbf{mean} &  &  & \cellcolor{blue!21}0.34$^{2}$ & \cellcolor{blue!26}0.44$^{2}$ & pending & \cellcolor{blue!21}0.34$^{2}$ & \cellcolor{blue!45}0.75$^{2}$ & pending \\
+\textbf{mean} &  &  & \cellcolor{blue!16}0.27 & \cellcolor{blue!17}0.28 & \cellcolor{blue!12}0.20 & \cellcolor{blue!17}0.28 & \cellcolor{blue!34}0.57 & \cellcolor{blue!27}0.45 \\
 mean, 2D boxes only &  &  & pending & pending & pending & pending & pending & pending \\
 \bottomrule
 \end{tabular}}
@@ -53,10 +63,20 @@ mean, 2D boxes only &  &  & pending & pending & pending & pending & pending & pe
 \toprule
 head & onsets & R + timing & R alone & GBM & Transf. \\
 \midrule
-Car:MovAway & 134 & pending & pending & pending & pending \\
-Car:MovTow & 46 & pending & pending & pending & pending \\
+Car:Stop & 81 & \cellcolor{blue!5}0.08 & \cellcolor{blue!3}0.04 & \cellcolor{blue!16}\textbf{0.27} & \cellcolor{blue!12}0.21 \\
+Car:Brake & 143 & \cellcolor{blue!6}0.10 & \cellcolor{blue!4}0.06 & \cellcolor{blue!14}\textbf{0.24} & \cellcolor{blue!10}0.17 \\
+Car:MovAway & 134 & \cellcolor{blue!13}0.21 & \cellcolor{blue!7}0.11 & \cellcolor{blue!32}\textbf{0.53} & \cellcolor{blue!27}0.46 \\
+Car:MovTow & 46 & \cellcolor{blue!8}0.14 & \cellcolor{blue!5}0.09 & \cellcolor{blue!13}0.22 & \cellcolor{blue!14}\textbf{0.23} \\
+Car:TurRht & 41 & \cellcolor{blue!4}0.07 & \cellcolor{blue!3}0.05 & \cellcolor{blue!14}0.23 & \cellcolor{blue!19}\textbf{0.31} \\
+Car:TurLft & 30 & \cellcolor{blue!5}0.09 & \cellcolor{blue!3}0.05 & \cellcolor{blue!12}0.21 & \cellcolor{blue!20}\textbf{0.33} \\
+Ped:Xing & 34 & \cellcolor{blue!2}0.03 & \cellcolor{blue!0}0.01 & \cellcolor{blue!1}0.02 & \cellcolor{blue!5}\textbf{0.09} \\
+Ped:Mov & 39 & \cellcolor{blue!1}0.01 & \cellcolor{blue!0}0.01 & \cellcolor{blue!5}\textbf{0.08} & \cellcolor{blue!3}0.05 \\
+Ped:MovTow & 14 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}\textbf{0.01} & \cellcolor{blue!0}0.00 \\
+Ped:Wait2X & 19 & \cellcolor{blue!0}0.00 & \cellcolor{blue!0}0.00 & \cellcolor{blue!1}\textbf{0.01} & \cellcolor{blue!0}0.00 \\
+AV-Stop & 54 & \cellcolor{blue!21}0.35 & \cellcolor{blue!18}0.30 & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!30}0.50 \\
+AV-Mov & 100 & \cellcolor{blue!27}0.44 & \cellcolor{blue!18}0.30 & \cellcolor{blue!42}\textbf{0.70} & \cellcolor{blue!35}0.59 \\
 \midrule
-\textbf{mean} &  & pending & pending & pending & pending \\
+\textbf{mean} &  & \cellcolor{blue!8}0.13 & \cellcolor{blue!5}0.09 & \cellcolor{blue!16}0.27 & \cellcolor{blue!15}0.24 \\
 \bottomrule
 \end{tabular}
 \caption{\textbf{ROAD++, frame AP: a threshold-free view} (perception-only inputs, detection as in Table~\ref{tab:roadpp-detect}). Unlike the main tables (event recall at a fixed false-alarm budget) it ranks frames: every test frame, positive if an alarm there detects an onset, active frames left out. R + timing: the deployed rules (R and the timing corrector's score on the frames R armed); R alone: its alarms (a binary score); GBM / Transformer: their probabilities. Counts neither episodes nor false alarms per minute; a long event weighs more than a short one. Bold: best per head; superscript: heads run so far. Split 2:1:1, fold 0: 397 / 198 / 199 train / val / test videos.}
