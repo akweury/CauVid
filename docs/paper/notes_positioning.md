@@ -197,3 +197,44 @@ Connections to use:
    GRM clearly. To confirm with the user: does GRM's group-level reasoning still enumerate over groups?
 3. **Continuity for the narrative.** Language (NeSy-π) -> scale (GRM) -> time and causality (this work): the
    same NeSy rule-learning programme, extended step by step from static images to video.
+
+## 10. ROAD++ in the shortcut story (discussion 2026-12-17, proposal, not decided)
+
+The thread: Clever Hans / CLEVR-Hans fix shortcuts with human feedback on explanations; in video we replace it by
+interventions, asked only where observation cannot decide. SUMO and ROAD++ play different roles:
+
+| | SUMO (controlled) | ROAD++ (real) |
+|---|---|---|
+| true rule / shortcut known | yes (injected) | no |
+| intervention | re-simulation (do-pairs) | no re-simulation: perception-level (delete an entity's boxes, re-read) + few human queries / natural matched pairs |
+| claim | the method finds and removes the shortcut with ~2 pairs; black boxes cannot | (i) rules are competitive at FA budgets (current 12-head runs); (ii) the same audit flags shortcut candidates in real R; (iii) on context-shift test subsets the cleaned rules hold, black boxes drop |
+
+Observation on the current ROAD++ R (fold 0): several rules carry other-agent context literals next to the target's
+own motion, e.g. MovAway `ped.any:from_centre>0.02 & self:hd_same@[40-80) & self:opening>0.16@[10-20)`,
+`veh.any:tau<6@[40-80) & self:z<31 & self:opening>0.16@[20-40)`; MovTow `ped.any:z<31@[40-80) & self:hd_opp &
+self:acc>0.5@[20-40)`, `ego:v<5 & ...`. For labels defined by the target's own motion (MovAway, MovTow, TurLft ...)
+such context is a shortcut candidate by the label's definition; for Stop / Brake / Wait2X other agents can be
+causes, so these need the intervention / query.
+
+Proposed ROAD++ steps (timeline steps 5-7): audit (disagreement analysis, no interventions) on the 12-head R; entity
+deletion = the deterministic "which atoms describe the entity" half of the entity intervention, unchanged; the
+"is it a cause" half by the label definition (self-defined heads) or <= 2 human queries per agent class; shift split
+(test onsets with vs without the flagged context) for rules / GBM / Transformer.
+
+## 11. A static-image experiment: direct comparison with CLEVR-Hans / XIL (discussion 2026-12-17, proposal)
+
+The user: the paper needs an image dataset too, to show the method applies to static images and to compare directly
+with the Clever-Hans line. This is F2 of sec. 7, now proposed for paper A.
+
+- **CLEVR-Hans3 (and 7)**: train / val confounded, test not (e.g. class 1 "large cube and large cylinder", its large
+  cube gray in train only). The class is a rule over objects, so the generator's class rule answers an
+  intervention ("recolour this cube: same class?") the way re-simulation does in SUMO; a re-render is optional.
+- **Our method on images**: an image = a one-frame video; no windows; one head per class; same-object binding atoms
+  (large & gray & cube) are needed; accuracy instead of event recall.
+- **Comparison**: CNN, NeSy concept learner, NeSy + XIL (human feedback on explanations; numbers from Stammer et al.
+  2021), αILP / NEUMANN (background knowledge); ours without interventions, ours with k do-pairs per class; GBM on
+  the same atoms. Cost axis: number of human explanation corrections (XIL) vs number of interventions (ours).
+- **Perception**: first the given scene graphs (symbolic, = an upper bound like their oracle setting), then a
+  learned object detector / slot attention, or the scene graphs with attribute noise.
+- **Gestalt Vision (the user's dataset)**: better suited to paper B (many objects, group-level rules); for paper A
+  only with an injected confound, which is our own construction and weaker as a direct comparison.
