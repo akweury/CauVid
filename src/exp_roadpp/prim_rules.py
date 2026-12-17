@@ -2625,6 +2625,35 @@ def episodes(f, gap):
     return list(zip(starts.tolist(), ends.tolist()))
 
 
+def cand_firer(cands):
+    """(2026-12-17) X -> (T, len(cands)) bool: every candidate rule of "x" literals at once, = per rule
+    core & (sum of its evidence literals (form "A") / their weighted sum >= theta) (no evidence: the core)."""
+    C = len(cands)
+    if not C:
+        return lambda X: np.zeros((len(X), 0), bool)
+    L = max(len(r["ev"]) for r in cands)
+    core = np.array([r["core"][1] for r in cands], np.int64)
+    ev = np.full((C, max(L, 1)), -1, np.int64)
+    W = np.zeros((C, max(L, 1)), np.float64)
+    th = np.full(C, -np.inf)
+    for c, r in enumerate(cands):
+        for j, l in enumerate(r["ev"]):
+            ev[c, j] = l[1]
+            W[c, j] = 1.0 if r["form"] == "A" else float(np.asarray(r["w"])[j])
+        if r["ev"]:
+            th[c] = r["theta"]
+
+    def fire(X):
+        F = X[:, core]
+        if L:
+            Xp = np.concatenate([X, np.zeros((len(X), 1), bool)], axis=1)
+            evp = np.where(ev < 0, X.shape[1], ev)
+            sc = np.einsum("tcl,cl->tc", Xp[:, evp].astype(np.float64), W)
+            F = F & (sc >= th[None, :])
+        return F
+    return fire
+
+
 def event_counts(f, onsets, active, gap, lead):
     """(true episodes, false episodes, detected onsets, onsets, at-risk frames) of one video: an episode of alarms
     (head not active) is true if an onset lies in [start, end + lead]; an onset is detected if an alarm lies in
@@ -3051,21 +3080,33 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
     Fv = [fire(Xb, armed, Rall) for _vid, armed, Xb, *_r in va]
     U = [v[6] for v in va]
 
+    def ec(f, k):                    # one unit's event counts
+        return np.asarray(event_counts(f, va[k][4], va[k][5], args.pr_episode_gap, Lw), np.int64)
+
     def total(alarms):
-        acc = [0, 0, 0, 0, 0]
-        for k, (_vid, _a, _X, _y, onsets, active, _u) in enumerate(va):
-            acc = [x + y for x, y in zip(acc, event_counts(alarms[k], onsets, active, args.pr_episode_gap, Lw))]
-        return acc
+        return [int(x) for x in sum(ec(alarms[k], k) for k in range(len(va)))]
     fa_of = lambda acc: acc[1] / max(acc[4] / FPS / 60, 1e-9)
-    accR = total(U)
+    # (2026-12-17, faster runs) a candidate changes the alarms only of the units it fires in: totals are updated
+    # there (exact: an unaffected unit keeps its counts)
+    units_of = [[] for _ in cands]
+    for k, F in enumerate(Fv):
+        for i in np.nonzero(F.any(0))[0]:
+            units_of[i].append(k)
+    cur_R = [ec(U[k], k) for k in range(len(va))]
+    accR_ = np.sum(cur_R, axis=0) if cur_R else np.zeros(5, np.int64)
+    accR = [int(x) for x in accR_]
     faR = fa_of(accR)
     nW = len(c_when)
+    zero_ = accR_.copy()
+    zero_[:3] = 0                    # no alarm: (0, 0, 0, onsets, at-risk frames)
     single = []
     for i in range(len(cands)):
         if i < nW:
-            single.append(total([F[:, i] for F in Fv]))
+            a_ = zero_ + sum((ec(Fv[k][:, i], k) for k in units_of[i]), np.zeros(5, np.int64))
+            a_[3:] = zero_[3:]
         else:
-            single.append(total([u & ~F[:, i] for u, F in zip(U, Fv)]))
+            a_ = accR_ + sum((ec(U[k] & ~Fv[k][:, i], k) - cur_R[k] for k in units_of[i]), np.zeros(5, np.int64))
+        single.append([int(x) for x in a_])
     pw = [i for i in range(nW) if single[i][2] >= args.pr_min_val_onsets and single[i][0] / max(single[i][0] + single[i][1], 1) >= 0.3]
     pv = [i for i in range(nW, len(cands)) if single[i][1] < accR[1]]
     pv = sorted(pv, key=lambda i: -((accR[1] - single[i][1]) - 3 * (accR[2] - single[i][2])))[:args.pr_tm_cands // 2]
@@ -3077,14 +3118,17 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
         TU = [np.zeros(len(u), bool) for u in U]
         chosen, acc0, left = [], accR, list(pool)
         best_state = (accR, [])
+        cur = list(cur_R)
+        acc0_ = accR_.copy()
+
+        def alarm(i, k):
+            u, v, t, F = U[k], VU[k], TU[k], Fv[k]
+            return (u & ~v) | (t | F[:, i]) if i < nW else (u & ~(v | F[:, i])) | t
         while len(chosen) < args.pr_tm_max and left:
             best = None
             for i in left:
-                if i < nW:
-                    al = [(u & ~v) | (t | F[:, i]) for u, v, t, F in zip(U, VU, TU, Fv)]
-                else:
-                    al = [(u & ~(v | F[:, i])) | t for u, v, t, F in zip(U, VU, TU, Fv)]
-                acc = total(al)
+                acc = [int(x) for x in acc0_ + sum((ec(alarm(i, k), k) - cur[k] for k in units_of[i]),
+                                                   np.zeros(5, np.int64))]
                 if fa_of(acc) > faR:
                     continue
                 sc = (acc[2] - acc0[2]) - lam * (acc[1] - acc0[1])
@@ -3093,6 +3137,9 @@ def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, 
             if best is None:
                 break
             i = best[0]
+            for k in units_of[i]:
+                cur[k] = ec(alarm(i, k), k)
+            acc0_ = np.sum(cur, axis=0)
             chosen.append(i)
             left.remove(i)
             acc0 = best[1]
@@ -6073,11 +6120,12 @@ def main():
             # val-kept rules; every "val" count below is then over train + val.
             sel_paths = paths["val"] + (paths["train"] if args.pr_r_pool == "True" else [])
             vfr = []
+            fire_all = cand_firer(cand_)      # (2026-12-17) all candidates at once (= fires per rule)
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
                 for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, sel_paths):
                     Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                     a_ = np.asarray(a_, bool)
-                    F_ = np.stack([fires(r, "val", Xf, Bf) for r in cand_], 1) if cand_ else np.zeros((len(Xf), 0), bool)
+                    F_ = fire_all(Xf)
                     vfr.append((F_ & ~a_[:, None], list(o_), a_))
             n_on_v = sum(len(o_) for _F, o_, _a in vfr)
 
@@ -6087,15 +6135,26 @@ def main():
                     acc = [x + y for x, y in zip(acc, event_counts(get_f(k_), o_, a_, args.pr_episode_gap, L_))]
                 return acc
             det_c, vids_c, evc = [], np.zeros(len(cand_), np.int64), np.zeros((len(cand_), 5), np.int64)
+            # (2026-12-17, faster runs) only the units a candidate fires in: no alarm -> (0, 0, 0, onsets, at-risk)
+            zero_ev = np.zeros(5, np.int64)
+            units_c = [[] for _ in cand_]
+            for k_, (F_, o_, a_) in enumerate(vfr):
+                zero_ev[3] += len(o_)
+                zero_ev[4] += int((~a_).sum())
+                for ci in np.nonzero(F_.any(0))[0]:
+                    units_c[ci].append(k_)
             for ci in range(len(cand_)):
                 ds_ = set()
-                for k_, (F_, o_, a_) in enumerate(vfr):
+                acc_ = zero_ev.copy()
+                for k_ in units_c[ci]:
+                    F_, o_, a_ = vfr[k_]
                     f_ = F_[:, ci]
                     hit_ = [j for j, o in enumerate(o_) if f_[max(0, o - L_):max(0, o - MIN_LEAD)].any()]
                     ds_.update((k_, j) for j in hit_)
                     vids_c[ci] += bool(hit_)
+                    acc_[:3] += np.asarray(event_counts(f_, o_, a_, args.pr_episode_gap, L_)[:3], np.int64)
                 det_c.append(ds_)
-                evc[ci] = ev_of(lambda k_: vfr[k_][0][:, ci])
+                evc[ci] = acc_
             eprec_c = evc[:, 0] / np.maximum(evc[:, 0] + evc[:, 1], 1)
             _sel_log = {}               # (2026-12-16) per hp: the greedy's choice, its failed tries and why it stopped
             def _build(hp):              # (2026-12-10) one hp: greedy cover + merge
