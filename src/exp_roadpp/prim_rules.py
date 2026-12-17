@@ -166,6 +166,9 @@ if PAST_POSE:
 # before a frame where B held, both in the last ORDER_H frames, for the pairs of ORDER_STATES (heading, side, turn at
 # 0.1 rad/s - the lowest yaw cut is noise). E.g. "self:seq:right_of_me->yaw_r>0.1 & self:opening>0.43".
 ORDER = os.environ.get("PR_ORDER", "False") == "True"
+# (2026-12-17, the user: rules over semantic states, not noisy signals) --pr_states: detected agent states as labels
+# "st_<label>" (state_detect.py); --pr_st_order: "ever:st_X" / "seq:st_A->st_B" over the last ORDER_H frames
+ST_ORDER = os.environ.get("PR_ST_ORDER", "False") == "True"
 ORDER_H = 80                        # frames: 8 s
 ORDER_FAMS = ("hd_", "left_of_me", "right_of_me", "in_lane", "out_lane", "yaw_")
 ORDER_STATES = ("hd_same", "hd_opp", "hd_left", "hd_right", "left_of_me", "right_of_me", "yaw_l>0.1", "yaw_r>0.1")
@@ -283,8 +286,8 @@ def label_atom_rx(vocab, ego_labels):
     lidar quantities and the ego's odometry; no annotated label (actions, locations - also the small-letter ones xing,
     parking, rightParking -, traffic-light colours, the ego's own labels). The regex of the label atoms: a label of the
     vocabulary (or its family "Xing*") right after the subject or inside a bound atom, as a whole token."""
-    labs = sorted({str(x) for v in (vocab or {}).values() for x in v} | {str(x) for x in (ego_labels or ())},
-                  key=len, reverse=True)
+    labs = sorted({str(x) for v in (vocab or {}).values() for x in v if not str(x).startswith("st_")}
+                  | {str(x) for x in (ego_labels or ())}, key=len, reverse=True)   # (st_*: detected, kept)
     if not labs:
         return ""
     return r"(?:[:{]|& )(?:" + "|".join(re.escape(x) for x in labs) + r")\*?(?=$|@| |\})"
@@ -399,37 +402,46 @@ def temporal_names(vocab_g):
     if TEMPORAL:
         src = past_sources(group_states(vocab_g) + dv_names(), set(vocab_g))
         out = dv_names() + [f"was[{a}-{b}):{n}" for a, b in PAST_WINS for n in src]
-    return out + order_names()
+    return out + order_names(vocab_g)
 
 
-def order_sources():
-    """(ever sources, seq states): GEO only (no labels)."""
-    ever = [n for n in GEO if n.startswith(ORDER_FAMS)]
-    seq = [n for n in ORDER_STATES if n in GEO]
-    return ever, seq
+def order_sources(vocab_g=()):
+    """[(ever sources, seq states)]: --pr_order the GEO pose / turn states; --pr_st_order the detected states st_*."""
+    out = []
+    if ORDER:
+        out.append(([n for n in GEO if n.startswith(ORDER_FAMS)], [n for n in ORDER_STATES if n in GEO]))
+    if ST_ORDER:
+        st = [n for n in vocab_g if str(n).startswith("st_")]
+        out.append((st, st))
+    return out
 
 
-def order_names():
-    """--pr_order: "ever:X" per pose / turn state, then "seq:A->B" per ordered pair of ORDER_STATES ([] when off)."""
-    if not ORDER:
-        return []
-    ever, seq = order_sources()
-    return [f"ever:{n}" for n in ever] + [f"seq:{a}->{b}" for a in seq for b in seq if a != b]
+def order_names(vocab_g=()):
+    """--pr_order / --pr_st_order: "ever:X" per source state, then "seq:A->B" per ordered pair ([] when off)."""
+    return [x for ever, seq in order_sources(vocab_g)
+            for x in [f"ever:{n}" for n in ever] + [f"seq:{a}->{b}" for a in seq for b in seq if a != b]]
 
 
-def order_states(S):
-    """(T, len(order_names())) of one agent from its GEO states S (columns in GEO order)."""
+def order_states(S, vocab_g=()):
+    """(T, len(order_names(vocab_g))) of one agent from its states S (columns in group_states(vocab_g) order)."""
+    st_ = group_states(vocab_g)
+    parts = [_order_part(S, [st_.index(n) for n in ever], [st_.index(n) for n in seq])
+             for ever, seq in order_sources(vocab_g)]
+    return np.concatenate(parts, axis=1) if parts else np.zeros((S.shape[0], 0), bool)
+
+
+def _order_part(S, ever_ix, seq_ix):
     T = S.shape[0]
-    ever, seq = order_sources()
+    ever, seq = ever_ix, seq_ix
     t = np.arange(T)
     lo = np.clip(t - ORDER_H + 1, 0, T)
     if ever:
-        E = S[:, [GEO.index(n) for n in ever]].astype(bool)
+        E = S[:, ever].astype(bool)
         cs = np.vstack([np.zeros((1, E.shape[1]), np.int64), np.cumsum(E, axis=0, dtype=np.int64)])
         out = [(cs[t + 1] - cs[lo]) > 0]
     else:
         out = [np.zeros((T, 0), bool)]
-    Q = S[:, [GEO.index(n) for n in seq]].astype(bool)
+    Q = S[:, seq].astype(bool)
     nxt, prv = [], []
     for k in range(Q.shape[1]):     # first frame >= s where A holds; last frame <= t where B holds
         nxt.append(np.minimum.accumulate(np.where(Q[:, k], t, T)[::-1])[::-1])
@@ -492,8 +504,8 @@ def temporal_states(S, q, vocab_g):
         ix = [base.index(n) for n in src]
         B = np.concatenate([S, D], axis=1)[:, ix]
         out = [D, past_held(B)]
-    if ORDER:
-        out.append(order_states(S[:, :len(GEO)]))
+    if ORDER or ST_ORDER:
+        out.append(order_states(S, vocab_g))
     return np.concatenate(out, axis=1)
 
 
@@ -949,6 +961,40 @@ def add_agent_concepts(T, agents):
                 pz[ok] = m["model"].predict_proba(F[ok])[:, 1] >= m["thr"]
             for i, u in enumerate(us):
                 agents[u]["lab"][label] = pz[i * T:(i + 1) * T]
+
+
+def add_state_labels(vid, T, agents):
+    """(2026-12-17, --pr_states) the detected semantic states (state_detect.py) as agent labels "st_<label>": the
+    detector's probability on the agent's box-track features, smoothed (hysteresis, short runs dropped); a train video
+    of the detectors gets its out-of-fold model. The head's own label is excluded (PR_STATES_EXCL)."""
+    path = os.environ.get("PR_STATES", "")
+    if not path:
+        return
+    from src.exp_roadpp import concept_lag
+    from src.exp_roadpp.state_detect import smooth, proba
+    if "st_models" not in _G:
+        import pickle
+        sp = json.loads(Path(path).read_text())
+        with open(sp["models"], "rb") as fh:
+            d_ = pickle.load(fh)
+        excl = set(x for x in os.environ.get("PR_STATES_EXCL", "").split(",") if x)
+        _G["st_models"] = {k: m for k, m in d_["models"].items() if m["name"] not in excl}
+        _G["st_fold"] = d_["fold_of"]
+        from threadpoolctl import threadpool_limits
+        _G["st_limit"] = threadpool_limits(1)
+    feats, _qs, _sc = concept_lag.video_features(agents, T)
+    k_ = _G["st_fold"].get(vid)
+    for g in {m["group"] for m in _G["st_models"].values()}:
+        us = [u for u, (gg, _F) in feats.items() if gg == g]
+        if not us:
+            continue
+        F = np.concatenate([feats[u][1] for u in us])          # one prediction per model and group (batched)
+        for m in _G["st_models"].values():
+            if m["group"] != g:
+                continue
+            P = proba(m["full"] if k_ is None else m["folds"][k_], F)
+            for i, u in enumerate(us):
+                agents[u]["lab"][m["name"]] = smooth(P[i * T:(i + 1) * T], m["on"], m["off"], m["min_len"])
 
 
 def inv_cols(X, names_pos, preds):
@@ -1515,7 +1561,7 @@ def unit_atoms(vid, T, agents, X, u, Qa=None, ego=None):
     q_ = agent_quantities(r["box"])
     s = agent_state(r, q_, voc, families(voc), T)
     cols = [X, s, in_ranges(run_ages(s)).reshape(T, -1)]
-    if TEMPORAL or ORDER:
+    if TEMPORAL or ORDER or ST_ORDER:
         cols.append(temporal_states(s, {**q_, **r.get("dq", {})}, voc))
     if (_G.get("truth") or {}).get("abk_cuts") is not None:
         cols.append(abk_cols((Qa or {}).get(u["uid"][len(vid) + 1:]), T))
@@ -1809,6 +1855,7 @@ def _video_rows(path):
                         a_["action_ids"] = [g_ if i_ in red_ else i_ for i_ in a_.get("action_ids") or []]
     T, agents, ego = parse_video(data, _G["labels"])
     add_agent_concepts(T, agents)
+    add_state_labels(vid, T, agents)
     add_headway(vid, T, agents)
     add_cascade(vid, T, agents, ego)
     rng = np.random.default_rng(zlib.crc32(vid.encode()))
@@ -3696,6 +3743,11 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_states", type=str, default="",
+                        help="(2026-12-17) state_detect.py spec.json: detected agent states as labels st_<label> (the "
+                             "head's own label excluded; kept under --pr_no_labels: perception-only detectors)")
+    parser.add_argument("--pr_st_order", type=str, default="True",
+                        help="with --pr_states: ever:st_X / seq:st_A->st_B atoms over the last 8 s")
     parser.add_argument("--pr_lit_test", type=str, default="False", choices=["False", "diag", "apply"],
                         help="(2026-12-17) shortcut test of R by natural contrasts: per rule and literal the rule without "
                              "it on the selection's videos; diag: report only; apply: drop redundant literals (the rule "
@@ -4071,7 +4123,7 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE, ORDER
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE, ORDER, ST_ORDER
     TWO_SIDED = args.pr_two_sided == "True"
     os.environ["PR_TWO_SIDED"] = args.pr_two_sided           # the workers (GEO at import)
     TRACK_AGE = args.pr_track_age == "True"
@@ -4094,6 +4146,8 @@ def main():
     global FULL_CACHE_GB
     FULL_CACHE_GB = args.pr_full_cache_gb
     ORDER = args.pr_order == "True"
+    ST_ORDER = args.pr_st_order == "True" and bool(args.pr_states)
+    os.environ["PR_ST_ORDER"] = str(ST_ORDER)
     os.environ["PR_ORDER"] = args.pr_order                   # the workers
     SCENE_OTHERS = args.pr_scene_others == "True"
     os.environ["PR_SCENE_OTHERS"] = args.pr_scene_others     # the workers
@@ -4208,6 +4262,23 @@ def main():
             vocab.setdefault(it["group"], [])
             if it["label"] not in vocab[it["group"]]:
                 vocab[it["group"]] = vocab[it["group"]] + [it["label"]]
+    if args.pr_states:          # (2026-12-17) the detected states join their group's label vocabulary
+        sp_ = json.loads(Path(args.pr_states).read_text())
+        own_ = args.pr_head.split(":", 1)[1] if ":" in args.pr_head else ""
+        excl_ = [f"st_{own_}"] if own_ else []
+        n_st = 0
+        for it in sp_["states"]:
+            if it["name"] in excl_:
+                continue
+            vocab.setdefault(it["group"], [])
+            if it["name"] not in vocab[it["group"]]:
+                vocab[it["group"]] = vocab[it["group"]] + [it["name"]]
+                n_st += 1
+        os.environ["PR_STATES"] = args.pr_states
+        os.environ["PR_STATES_EXCL"] = ",".join(excl_)
+        print(f"[Prim] states (--pr_states {args.pr_states}): {n_st} detected agent states as labels st_*"
+              + (f" (own label excluded: {excl_[0]})" if excl_ else "") + "; order atoms over them: "
+              + args.pr_st_order, flush=True)
     cascade = json.loads(Path(args.pr_cascade).read_text()) if args.pr_cascade else None
     if cascade is not None and not cascade.get("rules"):
         print(f"[Prim] cascade: the agent run kept no rules ({cascade['head']}): no p: label", flush=True)
@@ -8559,7 +8630,7 @@ def main():
         + ("_hd" if HEADING and W3D else "") \
         + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") \
         + ("_wf" if args.pr_window_fix == "True" else "") \
-        + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") + ("_rp" if args.pr_r_pool == "True" else "") + ("_rl" if args.pr_rule_list == "True" else "") \
+        + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") + ("_st" if args.pr_states else "") + ("_rp" if args.pr_r_pool == "True" else "") + ("_rl" if args.pr_rule_list == "True" else "") \
         + ("_rf" if REFINE else "") \
         + ("_nl" if args.pr_no_labels == "True" else "")
     out = config.sync_dir(args, "prim_rules" + tag_)

@@ -24,6 +24,7 @@
 #      d3hpsop d3hpso + --pr_r_pool
 #      d3hpspx d3hpsp + --pr_hp_max 20 --pr_hp_min_new 1 (pooled R may take more rules: spare precision -> recall; 2026-12-17)
 #      d3hpsl  d3hps + --pr_rule_list (the other kept rules as a ranked list below R + timing: recall past R's cap; 2026-12-17)
+#      d3hpss  d3hps + detected agent states st_* (state_detect.py); d3hpsso + their order (2026-12-17)
 #      d3hpslt d3hps + literal test of R (natural contrasts, report); d3hpslta: redundant literals dropped (2026-12-17)
 #      d3hpsc  d3hps + city invariance keep test (val); d3hpscp: on train + val (2026-12-17)
 #      d3hpsf  d3hps + the list uncapped (precision >= 0.05, 1 video): fill the FA budget; d3hpsf5 + keep test 0.5 (2026-12-17)
@@ -65,6 +66,7 @@ echo "[heads] split: ${SPLIT:-556 / 119 / 119 (main)} (tag ${SPLIT_TAG:-none})"
 if [ "$MODEL" = former ]; then for g in $GPUS; do rm -rf logs/.rph_gpu$g; done; fi   # (stale locks of OUR GPUs:
 # two former queues on disjoint GPUS can run side by side)
 W=/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c
+STATES=${STATES:-/storage-01/ml-jsha/CauVid_Data/roadpp/state_detect/split_211_f0_s1/spec.json}
 ENVMAP=${ENVMAP:-/storage-01/ml-jsha/CauVid_Data/roadpp/city_splits/video_env.json}
 mkdir -p logs
 
@@ -119,6 +121,10 @@ job() {   # job <setting> <head>
     d3hpscp) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_env_map $ENVMAP --pr_env_key city --pr_env_on pool" ;;
     # (2026-12-17, the user: shortcuts by natural contrasts) per rule of R and literal: the rule without it on train +
     # val (its alarms where the literal is false); lt: report only, lta: redundant literals dropped (R stays >= hp)
+    # (2026-12-17, the user: rules over semantic states) detected agent states (state_detect.py) as labels st_*;
+    # ss: the states, sso: + their order (ever / seq over 8 s); the GBM gets the same atoms
+    d3hpss)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order False" ;;
+    d3hpsso) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True" ;;
     d3hpslt)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test diag" ;;
     d3hpslta) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test apply" ;;
     d3hpsf)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1" ;;
@@ -150,7 +156,7 @@ job() {   # job <setting> <head>
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W ENVMAP MODEL GPUS SPLIT SPLIT_TAG VIZ VIZ_TP QUICK WORKERS
+export -f job; export W STATES ENVMAP MODEL GPUS SPLIT SPLIT_TAG VIZ VIZ_TP QUICK WORKERS
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head
