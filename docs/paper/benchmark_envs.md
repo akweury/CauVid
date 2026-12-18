@@ -70,6 +70,14 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **rph_st12: s2 states on 12 heads (d3hpsso vs d3hps, s211f0, FA-matched, mean of 12).** Rules (R+T):
+  @0.25 .236 -> .292, @1 .258 -> .321, area .233 -> .293, AP .127 -> .154 (clear self-gain; up on Car:Stop .21->.34,
+  MovTow .30->.46, TurRht .29->.48, AV-Mov .16->.36, Wait2X 0->.10; down Ped:Xing .21->.05, where precise R is empty in
+  both runs, so its score is fallback noise). +list (capped): d3hpsl .367 -> st .342 area (vehicle heads up, Ped:Xing /
+  Wait2X / TurLft down). Black boxes barely change: GBM area .418 -> .426, Transformer .359 -> .348. vs GBM with
+  states: R+T st @0.25 .29 vs .32, +list st .35 vs .32, but @1 .39 vs .60 (rules do not use the FA budget). Readable
+  state rules appear (e.g. TurLft: ped.any:seq:st_Jun->st_MovTow & self:acc>1 & !ped.any:st_XingFmRht). Next: spiral
+  round 2 (veh), then rules with states + uncapped list (d3hpssof) to use the budget.
 - 2026-12-18 **Spiral state training (state_detect --rounds 2), code only.** Round 1 as s2. Context = kept round-1
   states with val smoothed F1 >= 0.7 that are not agent-head labels (Stop/Brake/MovAway/MovTow/TurLft/TurRht/Xing/
   Mov/Wait2X excluded: no indirect leakage of a head's label), i.e. mostly lane/parking/crossing-direction states.
