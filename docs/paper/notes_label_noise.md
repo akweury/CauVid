@@ -82,3 +82,15 @@ Consequence for the paper: drop the "the black box fits the annotators" claim fo
 in the appendix with the label-noise evidence (sections 1 and 4). The controlled claim, if any, comes from SUMO
 (section 6). An annotator habit that depends on scene context rather than on the target's size cannot be tested
 without true labels.
+
+## 8. SUMO label_gate result (2026-12-18)
+
+- **Bias inflates the benchmark and hides the behaviour, for every learner.** With g1 (deterministic gate), the
+  gated-test area rises 3-5x over clean labels; on true test labels the same models drop to ~0. The GBM keeps .21
+  on Wait2X.
+- **Auditability (supports the rule claim).** The g1 rules state the annotator rule as a conjunction of the true
+  state and nearness: "self:bottom>0.7 & self:Xing", "self:z<21 & self:Wait2X". A reader sees "labelled only when
+  crossing AND close". The GBM's atom list contains the same features, but not the conjunction.
+- **Abstention under a random annotator (g2): weak evidence.** R is empty on Mov and Xing, but there are only 9 / 4
+  gated test onsets. On Wait2X the rules do not abstain. To make this a claim: a larger dataset or pooled test
+  splits, and a milder drop.

@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import roadpp_det_table as t  # noqa: E402
 
-CUE = re.compile(r"self:(?:z[<>]|h[<>]|grows|loom|closing)")
+CUE = re.compile(r"self:(?:z[<>]|h[<>]|bottom[<>]|hw[<>]|grows|loom|closing)")   # distance / size cues
 
 
 def main():

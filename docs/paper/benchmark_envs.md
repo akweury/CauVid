@@ -70,6 +70,16 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **label_gate on sumo_ped_l2 (15 runs; docs/paper/label_gate.md).** Area (FA <= 1), R+T / +list / GBM.
+  g0 clean: Mov .02/.12/.17, Wait2X .10/.42/.19, Xing .15/.19/.13. g1 det:15, gated test: Mov .15/.53/.37,
+  Wait2X .60/.67/.80, Xing .62/.73/.59 (benchmark score up 3-5x); same models on TRUE test labels: Mov
+  0/.01/.01, Wait2X 0/0/.21, Xing 0/.04/.04. So both learners fit the annotator; scores on biased labels say nothing
+  about behaviour. The rules write the gate out: Xing g1 "self:bottom>0.7 & self:Xing" (crossing AND low in the image
+  = close), Wait2X "self:z<21 & self:Wait2X", i.e. true state AND close (SUMO inputs include the true label states; the
+  head is forecast, so the input label is not a leak). g2 soft: R empty on Mov / Xing (abstain), GBM gated .21 / .15,
+  true .03 / 0, but only 9 / 4 gated test onsets (not conclusive); Wait2X g2: 33 rules, .56 vs GBM .52.
+  Distance cues appear in g0 rules too (far = small box), so the gate shows as the conjunction "own true state &
+  near", not as a cue alone.
 - 2026-12-18 **rph_gate (d3hpsg): the annotation-gating hypothesis is NOT supported.** GBM with only the target's box
   height / distance / track age vs the full GBM (st), area: Ped:Xing .09 -> .02, Mov .20 -> .04, MovTow .18 -> .07,
   Wait2X .21 -> .03; contrast Car:MovAway .64 -> .30, Car:Brake .39 -> .07. Pedestrians lose as much as vehicles, so
