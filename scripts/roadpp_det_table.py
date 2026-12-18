@@ -272,7 +272,7 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
     return L
 
 
-def fair_detect_table(runs, s=("d3hpsso", "d3hps", "d3hp"), s_fill=("d3hpsfq",), label="tab:roadpp-detect", note=""):
+def fair_detect_table(runs, s=("d3hpsso", "d3hps", "d3hp"), s_fill=("d3hpssofq", "d3hpssof", "d3hpsfq"), label="tab:roadpp-detect", note=""):
     """(2026-12-17, the user: a fair comparison compares recall at the SAME false-alarm rate) Table 9: per head the
     budget-matched recall (matched(): every model read at test FA/min <= B on its operating points' envelope) at 0.25
     and 1 FA/min, and its mean over (0, 1] FA/min (area) - R + timing, R + timing + the uncapped rule list (fill),

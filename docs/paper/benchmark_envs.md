@@ -70,6 +70,14 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **d3hpssof added (code, pending run):** states + order + uncapped list (--pr_list_max 0 --pr_list_min_prec
+  0.05 --pr_list_videos 1), QUICK on the 8 main heads (the GBM equals d3hpsso's). Main table fill column now prefers
+  d3hpssofq. Target: the 1 FA/min gap (+list st .563 / fill no-states .694 vs GBM st .754).
+- 2026-12-18 **Spiral state training (st_spiral, veh, round 2 on 7 context states): no clear gain, not adopted.**
+  Context = rightParking, LftParking, OutgoLane, IncomLane, VehLane, XingFmLft, XingFmRht (own + neighbours). Test F1
+  r1 -> r2: Jun .57 -> .58, Brake .65 -> .67, TurLft .53 -> .53, TurRht .57 -> .52 (not replaced), parking .30 ->
+  .29, IncatRht .19 -> .19, HazLit .09 -> .12; val AUC changes <= .015. The weak states are not limited by missing
+  context: turns have AUC .93-.94 but F1 ~.5 (boundaries / label timing). s2 stays the state spec.
 - 2026-12-18 **Simulated annotator bias (code, pending run).** prim_rules --pr_label_gate gates an agent head's label
   like the ROAD++ pedestrian annotators: g1 det:15 (labelled from the first frame closer than 15 m), g2
   soft:15:3:0.3 (random attention distance 7.5-22.5 m, random start delay 0-3 s, 30 % of tracks never labelled);
