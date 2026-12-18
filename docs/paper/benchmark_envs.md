@@ -70,6 +70,14 @@ Columns:
 
 ## Log
 
+- 2026-12-18 (rph_cov, list coverage diagnosis, d3hpssofcnd, 8 heads, 629 test onsets): R or a list rule reaches 516
+  (82%; GBM at its budget-1 threshold detects 436 of them); the other 113 are reached only by mined rules dropped on
+  val - trivial prefixes (veh.any:h>0.01) or scattered one-off rules, no common family - and the GBM detects only 23 of
+  them (20%). No onset lacks frames; kept-but-unlisted rules reach none. So coverage is not the gap: the GBM's extra
+  @1 recall is on reachable onsets. Where the list stops short: the cut tau is chosen on the half-val calibration split
+  with few onsets - TurLft: 18 of 207 rules at budget 1 (calib FA .29: looser cuts add no calib detection; test reach
+  .83 vs .73 at the cut); Stop: calib FA .98 vs test .54 (conservative). MovTow / TurRht: the full list is used (true
+  saturation, test = reach). Conclusion: the @1 gap (.720 vs .737) is within calibration noise -> report over folds.
 - 2026-12-18 (pending, rph_cov): list coverage diagnosis (--pr_cov_diag, rpp_heads COV=1, tag d3hpssofcnd): per test
   onset the first stage that reaches it (R / list, no frame, val-kept not listed, mined but dropped on val, no mined
   rule) and whether the GBM detects it at its budget-1 val threshold; reader scripts/cov_diag_table.py. Note: the
