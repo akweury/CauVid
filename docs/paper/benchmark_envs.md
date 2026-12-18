@@ -70,6 +70,11 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **List FA calibration (code, pending run): --pr_calib_frac.** A deterministic share of val (hash of the
+  video name) is held out as a calibration split; every rule choice (keep test, R, list) uses the rest of val, the
+  FA/min budget thresholds of R + timing, the list and the GBM are chosen on the calibration videos. Reason: the
+  list rules are kept and ranked on val, so val FA under-estimates test FA (AV-Mov uncapped list @.25: val .19, test
+  1.46/min). Setting d3hpssofc (= d3hpssof + --pr_calib_frac 0.5, GBM too) on the 8 main heads.
 - 2026-12-18 **rph_ek (d3hpssoek, --pr_ego_kin) on the 8 main heads: no clear gain on average, not adopted.** Area
   R+T .411 -> .387, +list .488 -> .480, GBM .554 -> .558. AV-Stop clearly up (R+T / list .70 -> .77; R now
   "ego:v<0.5@[20-40) & !veh.any:st_parking", 5 of 7 rules use ego kinematics); AV-Mov down (R+T .36 -> .32, list .29
