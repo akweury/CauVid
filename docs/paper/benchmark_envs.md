@@ -70,6 +70,13 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **rph_sof (d3hpssofq) + rph_noped (d3hpssonp), 8 main heads, FA-matched @.25 / @.5 / @1 / area.**
+  States + uncapped list (fill st): .416/.607/.696/.524 vs fill without states .454/.605/.694/.538, capped list with
+  states .497/.528/.563/.488, GBM st .428/.620/.754/.554. States add nothing to the uncapped list; the uncapped list is
+  worse than the capped one at 0.25 (val under-estimates test FA). fill st beats GBM on Car:Brake (.50 vs .39) and
+  TurRht (.64 vs .49), loses on AV-Mov (.22 vs .39), AV-Stop (.67 vs .79), MovAway (.54 vs .64), Car:Stop (.41 vs
+  .49). No pedestrian states: R+T area .411 -> .387 (MovTow .46 -> .34, TurLft .30 -> .20), list .488 -> .494, GBM
+  .554 -> .557: no clear effect either way, d3hpsso (with pedestrian states) stays the default.
 - 2026-12-18 **label_gate on sumo_ped_l2 (15 runs; docs/paper/label_gate.md).** Area (FA <= 1), R+T / +list / GBM.
   g0 clean: Mov .02/.12/.17, Wait2X .10/.42/.19, Xing .15/.19/.13. g1 det:15, gated test: Mov .15/.53/.37,
   Wait2X .60/.67/.80, Xing .62/.73/.59 (benchmark score up 3-5x); same models on TRUE test labels: Mov
