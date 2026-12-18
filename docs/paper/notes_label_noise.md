@@ -1,0 +1,54 @@
+# Paper notes: noisy labels on ROAD++ pedestrians - the GBM learns something, the rules do not (2026-12-18)
+
+## 1. Observation
+
+- ROAD++ pedestrian action labels are noisy (human look at ped_viz clips; the user: every clip seen was wrong).
+  Pedestrians move the whole clip, but Mov is labelled only on a slot. Labelling often starts only once the
+  pedestrian is close. Many moving pedestrians per frame are not labelled.
+- ped_diag numbers agree with this:
+  - A Mov onset comes a median 6.8 s after the track starts.
+  - Among tracked onsets with 3D, a speed or heading change is visible for .15-.34 of pedestrian onsets, against
+    .58-.70 for vehicle onsets.
+- The GBM still scores on the pedestrian heads (area .1-.2). Its top atoms are distance / size / scene cues
+  (self:z<22, self:h>0.04, ped.any:off, veh.any:bottom), each with precision .01-.2. The rules find no precise rule:
+  R is empty on Ped:Xing.
+
+## 2. Reading (hypothesis, to be tested)
+
+Write the label as y = behaviour AND annotator-attends. The attention part is a regularity of the labelling
+process: annotators label a pedestrian once it is close or large. It is not a regularity of the world, but it is
+still a regularity, so a discriminative learner fits P(y | x) including it.
+
+The GBM can sum many weak cues of "about to be labelled". A precise-rule search needs a conjunction with precision
+>= 0.9 and abstains, because the attention part is soft and inconsistent.
+
+## 3. Good or bad?
+
+- **On the benchmark score: bad.** It is a lower number, and annotation habits are part of what the benchmark
+  rewards.
+- **For the paper's claim: good, if shown.** Fitting annotator habits is a shortcut of the labelling process.
+  - It would not transfer to other annotators or datasets.
+  - It says nothing about pedestrians.
+  - The rule learner's empty R is a diagnostic: the labels have no consistent explanation in the inputs. This fits
+    "find or prove indistinguishable".
+- **Caveat:** the rules also cannot express sums of weak cues in general. Abstention is only a virtue where the
+  missing signal is noise. On a head with real but weak cues, it is a weakness.
+
+## 4. Evidence needed (cheap first)
+
+1. Gate control (d3hpsg, running 2026-12-18). The GBM sees only the target's box height, distance and track age.
+   - Gate GBM ~ full GBM on pedestrians, but << on vehicles: the pedestrian score is annotation gating.
+2. Statistical noise. Test onsets are 14-39 per pedestrian head. Report bootstrap intervals over videos before
+   claiming GBM > rules there.
+3. Do not extend this to the main heads without the same control. The GBM's lead at 1 FA/min on the 8 main heads
+   (.754 vs list .563) is mostly the rules not spending the budget: the uncapped list (fill) reaches .694. If
+   wanted, run d3hpsg on the main heads too. A gate GBM far below the full GBM there means the lead is real signal.
+
+## 5. Paper framing (if 4.1 holds)
+
+A short section, "Label noise: rules abstain where the black box fits the annotators". Three pieces of evidence:
+- visibility statistics (ped_diag);
+- clips (ped_viz);
+- the gate control.
+
+Pedestrian heads stay in the appendix. The main comparison is on the 8 heads whose labels follow visible motion.
