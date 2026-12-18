@@ -98,7 +98,7 @@ def video_cases(args_):
                 hb, ha = hb[np.isfinite(hb)], ha[np.isfinite(ha)]
                 dhd = (abs(np.degrees(np.angle(np.mean(np.exp(1j * ha)) / np.mean(np.exp(1j * hb)))))
                        if len(hb) and len(ha) else np.nan)
-                out.append((g, l, {"vid": vid, "t": t, "since": t - first, "h": float(h[t]) if np.isfinite(h[t]) else np.nan,
+                out.append((g, l, {"vid": vid, "uid": u, "t": t, "since": t - first, "h": float(h[t]) if np.isfinite(h[t]) else np.nan,
                                    "z3d": float(np.isfinite(Z[a:b]).mean()) if b > a else 0.0,
                                    "dv": abs(va - vb) if np.isfinite(va) and np.isfinite(vb) else np.nan,
                                    "dhd": dhd, "dur": run_len(y, t) / FPS, "per_track": len(os_)}))

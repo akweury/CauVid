@@ -70,6 +70,13 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **ped_diag result (794 videos, raw label onsets).** Share of onsets with a visible change (speed > 0.3 m/s
+  or heading > 15 deg in [o-1s, o+1s]) among those tracked >= 0.5 s before with 3D: ped Mov .31, MovTow .15, Stop .19,
+  Wait2X .34, Xing .34 vs veh Brake .58, MovAway .67, MovTow .70. Median |dv| ped .11-.22 m/s vs veh .46-1.61. Raw
+  onsets mostly at track start (ped .59-.85) with small boxes (.53-.80). Reading: pedestrian onsets are mostly not
+  kinematic events in our inputs (labels semantic: where the pedestrian is - kerb, crossing, lane), so every model
+  fails; kinematic primitives cannot fix it. Candidate generic primitive: scene layout per agent (on road / sidewalk
+  / crosswalk, from a pixel segmentation model, input tag B). Caveat: 3D speed of pedestrians may itself be noisy.
 - 2026-12-18 **Decision: semantic states (d3hpsso, s2 states + state order) are the default ROAD++ setting**
   (rpp_heads.sh SETS default; main tables prefer d3hpsso, fallback d3hps). Pedestrian heads next: everyone is weak
   (GBM area Xing .09 / Mov .20 / MovTow .18 / Wait2X .21; test onsets 34 / 39 / 14 / 19). scripts/ped_diag.py

@@ -24,8 +24,9 @@ from pathlib import Path
 import numpy as np
 
 VH, PW, TH = 720, 880, 140          # video height, panel width, timeline height
-KIND_COL = {"FN": (60, 60, 230), "FP": (0, 140, 255), "TP": (60, 200, 60)}       # BGR
-KIND_TXT = {"FN": "missed onset (FN)", "FP": "false alarm (FP)", "TP": "detected onset (TP)"}
+KIND_COL = {"FN": (60, 60, 230), "FP": (0, 140, 255), "TP": (60, 200, 60), "ON": (230, 160, 40)}       # BGR
+KIND_TXT = {"FN": "missed onset (FN)", "FP": "false alarm (FP)", "TP": "detected onset (TP)",
+            "ON": "annotated onset"}
 WHITE, GREY, YELLOW, GREEN, RED, BLUE = (235, 235, 235), (150, 150, 150), (0, 215, 255), (80, 220, 80), \
     (60, 60, 235), (230, 160, 40)
 FONT = 0                            # cv2.FONT_HERSHEY_SIMPLEX
@@ -118,7 +119,7 @@ def draw_panel(cv2, fr, case, head, texts, fams, fps):
     y += 6
     cv2.line(p, (15, y), (PW - 15, y), GREY, 1)
     y += 32
-    _txt(cv2, p, "target's active states (held for)", 20, y, WHITE, 0.72, 2)
+    _txt(cv2, p, case.get("states_title", "target's active states (held for)"), 20, y, WHITE, 0.72, 2)
     y += 38
     fire_f = set().union(*[fams[i] for i in fr["fired"]]) if fr["fired"] else set()
     used = set().union(*fams) if fams else set()
@@ -131,7 +132,7 @@ def draw_panel(cv2, fr, case, head, texts, fams, fps):
         cx, cy = cols_x[i // rows], y + (i % rows) * 33
         f_ = family(n)
         col = GREEN if f_ in fire_f else YELLOW if f_ in used else WHITE
-        _txt(cv2, p, f"{n}  {_held(a, fps)}", cx, cy, col, 0.75, 2)
+        _txt(cv2, p, f"{n}  {_held(a, fps)}" if a is not None else n, cx, cy, col, 0.75, 2)
     if len(st) > cap:
         _txt(cv2, p, f"+{len(st) - cap + 1} more", cols_x[1], y + (rows - 1) * 33, GREY, 0.7, 2)
     return p
