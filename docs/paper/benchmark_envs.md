@@ -70,6 +70,11 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **Decision: semantic states (d3hpsso, s2 states + state order) are the default ROAD++ setting**
+  (rpp_heads.sh SETS default; main tables prefer d3hpsso, fallback d3hps). Pedestrian heads next: everyone is weak
+  (GBM area Xing .09 / Mov .20 / MovTow .18 / Wait2X .21; test onsets 34 / 39 / 14 / 19). scripts/ped_diag.py
+  measures per head whether onsets are visible in the inputs (track start, small box, no 3D, speed / heading change,
+  label run length, flicker) to decide perception limit vs missing primitives. Pending run.
 - 2026-12-18 **rph_st12: s2 states on 12 heads (d3hpsso vs d3hps, s211f0, FA-matched, mean of 12).** Rules (R+T):
   @0.25 .236 -> .292, @1 .258 -> .321, area .233 -> .293, AP .127 -> .154 (clear self-gain; up on Car:Stop .21->.34,
   MovTow .30->.46, TurRht .29->.48, AV-Mov .16->.36, Wait2X 0->.10; down Ped:Xing .21->.05, where precise R is empty in
