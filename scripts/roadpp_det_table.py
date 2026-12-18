@@ -68,6 +68,9 @@ def read_run(d):
         t2 = (tl.get(B) or {}).get("timed")
         out["list"][B] = (t2.get("event_recall") or 0.0, t2.get("fa_per_min") or 0.0) if t2 else None
         out.setdefault("list_n", {})[B] = (tl.get(B) or {}).get("n_list")
+        v2 = (tl.get(B) or {}).get("val")
+        out.setdefault("val_list", {})[B] = (v2.get("event_recall") or 0.0, v2.get("fa_per_min") or 0.0) if v2 else None
+        out.setdefault("test_list", {})[B] = out["list"][B]
     # (2026-12-17, the user: compare at the same FA) every val-chosen operating point (all budgets of the run):
     # [(test FA/min, test recall)] per system, for the budget-matched recall (matched())
     def pt(x):
@@ -76,6 +79,23 @@ def read_run(d):
                   "base": [p for p in (pt(r.get("gbm_val")) for r in tb.values()) if p],
                   "list": [p for p in (pt(r.get("timed")) for r in tl.values()) if p]}
     return out
+
+
+def chosen_list_pts(ra, rb):
+    """(2026-12-18, the user) the rule list with its size chosen on val per budget: at every budget the run (capped
+    list ra or uncapped rb) with the higher val recall (val FA <= budget by construction; ties: the capped one); its
+    test operating point. [(test FA, test recall)] and the choices."""
+    pts, pick = [], {}
+    for B in BUDGETS:
+        va, vb = (ra or {}).get("val_list", {}).get(B), (rb or {}).get("val_list", {}).get(B)
+        if va is None and vb is None:
+            continue
+        use_b = vb is not None and (va is None or vb[0] > va[0])
+        te = (rb if use_b else ra)["test_list"].get(B)
+        pick[B] = "uncapped" if use_b else "capped"
+        if te:
+            pts.append((te[1], te[0]))
+    return pts, pick
 
 
 def matched(pts, B):

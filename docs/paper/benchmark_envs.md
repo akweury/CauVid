@@ -70,6 +70,15 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **(a) list size chosen on val per budget: no gain.** Val picks the uncapped list on 7 of 8 heads at both
+  budgets (its val recall is always higher, val FA <= budget by construction), so the result equals the uncapped list
+  (area .518 vs .524; @.25 .413 vs capped .497). Cause: val under-estimates test FA for the uncapped list (AV-Mov at
+  budget .25: val FA .19, test 1.46/min); the list is selected on val itself. A test-picked envelope would give .568
+  (> GBM .554) but is not valid. Fix needed: calibrate the list cut on videos not used to select the list.
+  **(b) AV-Mov diagnosis:** the GBM's top split by far is ego:v<0.5 (gain .34; next .06); none of R's 20 rules uses
+  the ego's speed, and R's test FA is 1.27/min at a .25 val target. The ego's Waymo kinematics are one-sided
+  (v<c, dec>c), without negation or held-for windows, unlike agents' self: ladders. New generic primitive
+  --pr_ego_kin (v>=c, acc>c, @[a-b) windows; GBM gets them too); setting d3hpssoek on the 8 main heads, pending.
 - 2026-12-18 **rph_sof (d3hpssofq) + rph_noped (d3hpssonp), 8 main heads, FA-matched @.25 / @.5 / @1 / area.**
   States + uncapped list (fill st): .416/.607/.696/.524 vs fill without states .454/.605/.694/.538, capped list with
   states .497/.528/.563/.488, GBM st .428/.620/.754/.554. States add nothing to the uncapped list; the uncapped list is

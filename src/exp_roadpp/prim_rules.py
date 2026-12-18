@@ -174,6 +174,18 @@ ORDER_FAMS = ("hd_", "left_of_me", "right_of_me", "in_lane", "out_lane", "yaw_")
 ORDER_STATES = ("hd_same", "hd_opp", "hd_left", "hd_right", "left_of_me", "right_of_me", "yaw_l>0.1", "yaw_r>0.1")
 DEC_CUTS = (0.5, 1.0, 2.0, 3.0)      # m/s^2: decelerating harder than
 EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
+# (2026-12-18, AV-Mov diagnosis: the GBM's top split is ego:v<0.5, no rule uses the ego's speed) --pr_ego_kin: the
+# ego's measured kinematics as first-class states like an agent's self: ladders - both sides (v<c and v>=c, dec>c and
+# acc>c) and how long each has held (@[a-b) windows: "just started moving" = ego:v>=0.5@[0-5))
+EGO_KIN = os.environ.get("PR_EGO_KIN", "False") == "True"
+
+
+def ego_kin_states():
+    """The ego's measured (Waymo) kinematic states, in column order."""
+    out = [f"v<{c:g}" for c in EGO_V_CUTS] + [f"dec>{c:g}" for c in DEC_CUTS]
+    if EGO_KIN:
+        out += [f"v>={c:g}" for c in EGO_V_CUTS] + [f"acc>{c:g}" for c in DEC_CUTS]
+    return out
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
 RANGES = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (3, 3), (4, 4)]    # [0-5) [5-10) [10-20) [5-20) [0-20) [20-40) [40-80)
 MIN_OFF = 10                        # = duration.MIN_OFF_FRAMES
@@ -334,7 +346,7 @@ def refine_ladders():
 def ladder_states():
     """The state names of every ladder (GEO + the ego's speed / deceleration ladders), for the fine-only set."""
     return (list(GEO) + [f"speed>{c}" for c in EGO_LOOM_CUTS] + [f"speed<{c}" for c in EGO_LOOM_CUTS]
-            + [f"v<{c:g}" for c in EGO_V_CUTS] + [f"dec>{c:g}" for c in DEC_CUTS])
+            + ego_kin_states())
 
 
 def atom_state(name):
@@ -532,7 +544,9 @@ def atom_names(vocab, ego_labels, neg_states=False):
     names += [f"ego:{a}" for a in ego_labels] + [f"ego:{a}@{range_name(i, j)}" for a in ego_labels for i, j in RANGES]
     names += [f"ego:speed>{c}" for c in EGO_LOOM_CUTS] + [f"ego:speed<{c}" for c in EGO_LOOM_CUTS]
     if W3D:
-        names += [f"ego:v<{c:g}" for c in EGO_V_CUTS] + [f"ego:dec>{c:g}" for c in DEC_CUTS]
+        names += [f"ego:{n}" for n in ego_kin_states()]
+        if EGO_KIN:
+            names += [f"ego:{n}@{range_name(i, j)}" for n in ego_kin_states() for i, j in RANGES]
     names += ego_temporal_names(ego_labels)
     neg_of += [f"ego:{a}" for a in ego_labels]
     return names + ["!" + n for n in neg_of], neg_of
@@ -1757,7 +1771,12 @@ def video_atoms(T, agents, ego, vocab, ego_labels):
         if W3D:                      # the ego's measured speed / deceleration (nan: video without Waymo data)
             e3 = _G.get("w3_ego")
             e3 = e3 if e3 is not None and len(e3) == T else np.full((T, 3), np.nan)
-            cols.append(np.stack([e3[:, 0] < c for c in EGO_V_CUTS] + [e3[:, 1] < -c for c in DEC_CUTS], axis=1))
+            Ek = np.stack([e3[:, 0] < c for c in EGO_V_CUTS] + [e3[:, 1] < -c for c in DEC_CUTS]
+                          + ([e3[:, 0] >= c for c in EGO_V_CUTS] + [e3[:, 1] > c for c in DEC_CUTS] if EGO_KIN else []),
+                          axis=1)
+            cols.append(Ek)
+            if EGO_KIN:              # (--pr_ego_kin) how long each state has held
+                cols.append(in_ranges(run_ages(Ek)).reshape(T, -1))
     if TEMPORAL:                     # the ego's speed changes and the past of its labels / speed changes
         esp = _G.get("ego_sp")
         esp = np.asarray(esp, float) if esp is not None and len(esp) == T else np.full(T, np.nan)
@@ -4128,6 +4147,9 @@ def main():
                              "(the quantities exist, the atoms were missing): opening>c (the distance to the ego grows, "
                              "m/s), dist_steady (|closing| < 0.5 m/s), v_obj>=c (the agent itself moves), acc>c (it "
                              "speeds up; with --pr_wod3d)")
+    parser.add_argument("--pr_ego_kin", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-18) the ego's measured speed / acceleration (Waymo, needs --pr_wod3d) as "
+                             "two-sided states with held-for windows, like an agent's self: ladders")
     parser.add_argument("--pr_track_age", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-16) how long every agent has been visible as states: age<c / age>=c (c = 1, 2, "
                              "4, 8 s; frames since its current visible run began, gaps <= 1 s joined) - just entered "
@@ -4179,11 +4201,13 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE, ORDER, ST_ORDER
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE, ORDER, ST_ORDER, EGO_KIN
     TWO_SIDED = args.pr_two_sided == "True"
     os.environ["PR_TWO_SIDED"] = args.pr_two_sided           # the workers (GEO at import)
     TRACK_AGE = args.pr_track_age == "True"
     os.environ["PR_TRACK_AGE"] = args.pr_track_age           # the workers (GEO at import)
+    EGO_KIN = args.pr_ego_kin == "True"
+    os.environ["PR_EGO_KIN"] = args.pr_ego_kin               # the workers (names / columns)
     GEO = build_geo()
     HEADING = args.pr_heading == "True"
     os.environ["PR_HEADING"] = args.pr_heading               # the workers (GEO at import)
@@ -8696,7 +8720,7 @@ def main():
         + (f"_ml{MIN_LEAD}" if MIN_LEAD else "") \
         + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
         + ("_hd" if HEADING and W3D else "") \
-        + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") \
+        + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") + ("_ek" if EGO_KIN else "") \
         + ("_wf" if args.pr_window_fix == "True" else "") \
         + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") + ("_st" if args.pr_states else "") + ("_rp" if args.pr_r_pool == "True" else "") + ("_rl" if args.pr_rule_list == "True" else "") \
         + ("_rf" if REFINE else "") \
