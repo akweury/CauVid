@@ -981,13 +981,18 @@ def add_state_labels(vid, T, agents):
         _G["st_models"] = {k: m for k, m in d_["models"].items() if m["name"] not in excl}
         _G["st_fold"] = d_["fold_of"]
         _G["st_feat"] = sp.get("features", "s1")
+        _G["st_M"] = d_
+        _G["st_excl"] = excl
         from threadpoolctl import threadpool_limits
         _G["st_limit"] = threadpool_limits(1)
     feats, _qs, _sc = concept_lag.video_features(agents, T)
-    if _G.get("st_feat") == "s2":       # + 3D, ego, neighbours, context (needs add_headway first)
-        from src.exp_roadpp.state_detect import state_features
-        feats = state_features(T, agents, _G.get("w3_ego"), feats)
     k_ = _G["st_fold"].get(vid)
+    if _G.get("st_feat") != "s1":       # s2: + 3D, ego, neighbours, context (after add_headway); spiral rounds
+        from src.exp_roadpp.state_detect import predict_states
+        res = predict_states(T, agents, _G.get("w3_ego"), feats, _G["st_M"], k_, set(_G.get("st_excl") or ()))
+        for u, d_ in res.items():
+            agents[u]["lab"].update(d_)
+        return
     for g in {m["group"] for m in _G["st_models"].values()}:
         us = [u for u, (gg, _F) in feats.items() if gg == g]
         if not us:

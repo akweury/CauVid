@@ -154,8 +154,11 @@ def video_rows(args_):
     pr._G.pop("w3_ego", None)
     pr.add_headway(vid, T, agents)                 # r["dq"] (+ Waymo 3D with PR_WOD3D) and the ego's kinematics
     feats = state_features(T, agents, pr._G.get("w3_ego"), cl.video_features(agents, T)[0])
+    nan = np.full(T, np.nan)
+    pos = {u: (np.asarray(agents[u].get("dq", {}).get("Z", nan), float),
+               np.asarray(agents[u].get("dq", {}).get("X", nan), float)) for u in feats}
     return vid, T, {u: (g, F.astype(np.float32), {k: v for k, v in agents[u]["lab"].items()})
-                    for u, (g, F) in feats.items()}
+                    for u, (g, F) in feats.items()}, pos
 
 
 def collect(paths, labels, workers, stride):
@@ -163,8 +166,8 @@ def collect(paths, labels, workers, stride):
     and the raw per-video records."""
     recs = {}
     with ProcessPoolExecutor(workers) as ex:
-        for vid, T, ag in ex.map(video_rows, [(p, labels) for p in paths], chunksize=4):
-            recs[vid] = (T, ag)
+        for vid, T, ag, pos in ex.map(video_rows, [(p, labels) for p in paths], chunksize=4):
+            recs[vid] = (T, ag, pos)
     return recs
 
 
@@ -172,7 +175,7 @@ def rows_of(recs, vids, group, stride):
     X, Y, V = [], [], []
     labs = set()
     for vid in vids:
-        T, ag = recs[vid]
+        T, ag = recs[vid][:2]
         for u, (g, F, lab) in ag.items():
             if g != group:
                 continue
@@ -225,7 +228,7 @@ def seg_eval(recs, vids, group, label, model_of, on, off, min_len):
     tp = fp = fn = 0
     n_seg = n_lab = 0
     for vid in vids:
-        T, ag = recs[vid]
+        T, ag = recs[vid][:2]
         m = model_of(vid)
         for u, (g, F, lab) in ag.items():
             if g != group:
@@ -241,6 +244,143 @@ def seg_eval(recs, vids, group, label, model_of, on, off, min_len):
                 n_lab += int(np.sum(np.diff(np.r_[0, y.astype(int)]) == 1))
     return {"precision": tp / max(tp + fp, 1), "recall": tp / max(tp + fn, 1),
             "f1": 2 * tp / max(2 * tp + fp + fn, 1), "segments_per_label_segment": n_seg / max(n_lab, 1)}
+
+
+R2_EXCL = "Stop,Brake,MovAway,MovTow,TurLft,TurRht,Xing,Mov,Wait2X"   # the agent heads' own labels: no context
+# (a round-2 state built on e.g. the MovAway detector would carry that head's label into the MovAway rules)
+
+
+def ctx_features(T, groups, F, P1, Z, X, ctx):
+    """(spiral, round 2) {u: (T, K + C)}: the round-1 features F plus, per context state (key, group) of ctx (the
+    reliable round-1 states), the agent's own probability and its causal 1 s / 3 s means (own group only), and over
+    the other agents of the state's group: the mean probability within 20 m, the nearest one's, and the one ahead of
+    it in its lateral band. P1 {u: {key: (T,) probability}}; Z / X {u: (T,)} forward / lateral position. Pure."""
+    us = list(groups)
+    nan = np.full(T, np.nan)
+    ar = np.arange(T)
+    Zm = np.array([Z[u] for u in us]) if us else np.zeros((0, T))
+    Xm = np.array([X[u] for u in us]) if us else np.zeros((0, T))
+    out = {}
+    for i, u in enumerate(us):
+        cols = []
+        for k, g in ctx:
+            if g == groups[u]:
+                p = P1.get(u, {}).get(k, nan)
+                cols += [p, _roll_mean(p, 10), _roll_mean(p, 30)]
+        with np.errstate(invalid="ignore"):
+            dZ, dX = Zm - Zm[i], Xm - Xm[i]
+            d = np.sqrt(dZ ** 2 + dX ** 2)
+            for k, g in ctx:
+                idx = [j for j, v in enumerate(us) if groups[v] == g and j != i]
+                if not idx:
+                    cols += [nan, nan, nan]
+                    continue
+                Pm = np.array([P1.get(us[j], {}).get(k, nan) for j in idx])
+                dd = d[idx]
+                ok = np.isfinite(dd) & (dd < 20) & np.isfinite(Pm)
+                cols.append(np.where(ok.any(0), np.where(ok, Pm, 0).sum(0) / np.maximum(ok.sum(0), 1), np.nan))
+                di = np.where(np.isfinite(dd) & np.isfinite(Pm), dd, np.inf)
+                jn = np.argmin(di, 0)
+                cols.append(np.where(np.isfinite(di[jn, ar]), Pm[jn, ar], np.nan))
+                gz = np.where(np.isfinite(Pm) & (np.abs(dX[idx]) < 1.8) & (dZ[idx] > 0), dZ[idx], np.inf)
+                jb = np.argmin(gz, 0)
+                cols.append(np.where(np.isfinite(gz[jb, ar]), Pm[jb, ar], np.nan))
+        F2 = np.column_stack([F[u]] + cols).astype(np.float32) if cols else F[u]
+        F2[np.isnan(F[u][:, 3])] = np.nan
+        out[u] = F2
+    return out
+
+
+def probs_of(models, groups, F, T, k):
+    """{u: {key: (T,) probability}} of the models (key -> model dict) on the features F {u: (T, K)}; k = the
+    train fold of the video (out-of-fold model) or None (full model). Batched per model."""
+    res = {}
+    for key, m in models:
+        us = [u for u in F if groups[u] == m["group"]]
+        if not us:
+            continue
+        P = proba(m["full"] if k is None else m["folds"][k], np.concatenate([F[u] for u in us]))
+        for i, u in enumerate(us):
+            res.setdefault(u, {})[key] = P[i * T:(i + 1) * T]
+    return res
+
+
+def spiral_inputs(T, groups, F, Z, X, M, k):
+    """(P1, F2): the round-1 probabilities of the context states and of the final round-1 states, and the round-2
+    features (None without round-2 models)."""
+    r1 = list((M.get("r1") or {}).items()) + [(kk, m) for kk, m in M["models"].items()
+                                               if m.get("round", 1) == 1 and kk not in (M.get("r1") or {})]
+    P1 = probs_of(r1, groups, F, T, k)
+    if not any(m.get("round", 1) == 2 for m in M["models"].values()):
+        return P1, None
+    return P1, ctx_features(T, groups, F, P1, Z, X, M["ctx"])
+
+
+def predict_states(T, agents, ego3, base, M, k, excl=()):
+    """{u: {st_name: (T,) bool}}: every final state of M (models.pkl) on one video, round 2 on the round-1 context;
+    the names in excl left out. Used by prim_rules (--pr_states)."""
+    feats = state_features(T, agents, ego3, base)
+    groups = {u: g for u, (g, _F) in feats.items()}
+    F = {u: Fu for u, (_g, Fu) in feats.items()}
+    nan = np.full(T, np.nan)
+    Z = {u: np.asarray(agents[u].get("dq", {}).get("Z", nan), float) for u in F}
+    X = {u: np.asarray(agents[u].get("dq", {}).get("X", nan), float) for u in F}
+    P1, F2 = spiral_inputs(T, groups, F, Z, X, M, k)
+    P2 = probs_of([(kk, m) for kk, m in M["models"].items() if m.get("round", 1) == 2], groups, F2, T, k) \
+        if F2 is not None else {}
+    out = {}
+    for kk, m in M["models"].items():
+        if m["name"] in excl:
+            continue
+        src = P2 if m.get("round", 1) == 2 else P1
+        for u in F:
+            p = src.get(u, {}).get(kk)
+            if p is not None:
+                out.setdefault(u, {})[m["name"]] = smooth(p, m["on"], m["off"], m["min_len"])
+    return out
+
+
+def train_one(g, lab, tr, va, recs, sv, fold_of, a, rnd):
+    """One state detector: (model dict or None, report row). tr / va = rows_of(...) of the round's features."""
+    from sklearn.metrics import roc_auc_score, average_precision_score
+    Xt, Yt, Vt, nt = tr
+    Xv, Yv, _Vv, _nv = va
+    fv = np.array([fold_of[v] for v in Vt])
+    npos = int(Yt[lab].sum())
+    t1 = time.time()
+    full = fit(Xt, Yt[lab])
+    pv = proba(full, Xv)
+    okv = ~np.isnan(pv)
+    auc = float(roc_auc_score(Yv[lab][okv], pv[okv]))
+    apv = float(average_precision_score(Yv[lab][okv], pv[okv]))
+    base = float(Yv[lab][okv].mean())
+    row = {"group": g, "label": lab, "round": rnd, "train_pos_rows": npos, "train_rows": nt,
+           "val_auc": round(auc, 3), "val_ap": round(apv, 3), "val_base": round(base, 3)}
+    if auc < a.min_auc:
+        row["kept"] = False
+        return None, row
+    on, f1 = f1_best(pv[okv], Yv[lab][okv])
+    folds = [fit(Xt[fv != k], Yt[lab][fv != k], seed=k + 1) for k in range(a.folds)]
+    m = {"group": g, "label": lab, "name": f"st_{lab}", "on": on, "off": on * a.off, "min_len": a.min_len,
+         "full": full, "folds": folds, "round": rnd}
+    mo = lambda vid: (m["folds"][fold_of[vid]] if vid in fold_of else m["full"])
+    row.update(kept=True, on=round(on, 3), val_f1_raw=round(f1, 3),
+               val_smoothed=seg_eval(recs, sv["val"], g, lab, mo, on, on * a.off, a.min_len),
+               test_smoothed=seg_eval(recs, sv["test"], g, lab, mo, on, on * a.off, a.min_len),
+               train_oof_smoothed=seg_eval(recs, sv["train"], g, lab, mo, on, on * a.off, a.min_len),
+               time_s=round(time.time() - t1, 1))
+    return m, row
+
+
+def _say(m, row):
+    if not row.get("kept"):
+        print(f"[states] r{row['round']} {row['group']}:{row['label']} AUC {row['val_auc']:.3f}: not kept", flush=True)
+        return
+    ts, vs = row["test_smoothed"], row["val_smoothed"]
+    print(f"[states] r{row['round']} {row['group']}:{row['label']}: val AUC {row['val_auc']:.3f} AP {row['val_ap']:.3f} "
+          f"(base {row['val_base']:.3f}), val F1 {vs['f1']:.2f}; smoothed test P {ts['precision']:.2f} R "
+          f"{ts['recall']:.2f} F1 {ts['f1']:.2f}, segments per label segment {ts['segments_per_label_segment']:.2f}; "
+          f"{row['time_s']} s", flush=True)
 
 
 def main():
@@ -261,6 +401,12 @@ def main():
     ap.add_argument("--wod3d", default="/storage-01/ml-jsha/CauVid_Data/roadpp/wod3d_c",
                     help="the Waymo 3D quantities (= the runs' --pr_wod3d); '' = box estimates only")
     ap.add_argument("--videos", type=int, default=0, help="debug: at most this many videos per split")
+    ap.add_argument("--rounds", type=int, default=1,
+                    help="2: spiral - the reliable round-1 states (val F1 >= --ctx_min_f1, not an agent head's label) "
+                         "of the agent and its neighbours become inputs of a second round for the weaker states")
+    ap.add_argument("--ctx_min_f1", type=float, default=0.7, help="val F1 (smoothed) of a context state at least")
+    ap.add_argument("--ctx_exclude", default=R2_EXCL, help="labels never used as context (the agent heads')")
+    ap.add_argument("--r2_labels", default="", help="round-2 targets (default: the kept states below --ctx_min_f1)")
     a = ap.parse_args()
     os.environ["PR_WOD3D"] = a.wod3d               # (before prim_rules is imported by the workers)
     os.environ["PR_HEADING"] = "True"
@@ -270,72 +416,90 @@ def main():
     split = json.loads(Path(a.split).read_text())["splits"]
     sv = {s: [v for v in sorted(split[s]) if (ds / "gt" / f"{v}_gt.json").exists()][:a.videos or None]
           for s in ("train", "val", "test")}
-    out = Path(a.out or ds / "state_detect" / f"{Path(a.split).stem}_{VERSION}")
+    out = Path(a.out or ds / "state_detect" / f"{Path(a.split).stem}_{VERSION}{'r2' if a.rounds >= 2 else ''}")
     out.mkdir(parents=True, exist_ok=True)
     recs = collect([str(ds / "gt" / f"{v}_gt.json") for s in sv for v in sv[s]], labels, a.workers, a.stride)
     print(f"[states] {sum(len(v) for v in sv.values())} videos loaded ({time.time() - t0:.0f} s)", flush=True)
     fold_of = {v: zlib.crc32(v.encode()) % a.folds for v in sv["train"]}
-    from sklearn.metrics import roc_auc_score, average_precision_score
-    models, states, report = {}, [], []
+    models, report = {}, []
     for g in a.groups.split(","):
         tr = rows_of(recs, sv["train"], g, a.stride)
         va = rows_of(recs, sv["val"], g, 1)
         if tr is None or va is None:
             continue
-        Xt, Yt, Vt, nt = tr
-        Xv, Yv, _Vv, nv = va
-        fv = np.array([fold_of[v] for v in Vt])
-        for lab in sorted(Yt, key=lambda k: -int(Yt[k].sum())):
+        for lab in sorted(tr[1], key=lambda k: -int(tr[1][k].sum())):
             if a.labels and lab not in a.labels.split(","):
                 continue
-            npos = int(Yt[lab].sum())
-            if npos < a.min_pos or lab not in Yv or Yv[lab].sum() < 20:
+            if int(tr[1][lab].sum()) < a.min_pos or lab not in va[1] or va[1][lab].sum() < 20:
                 continue
-            t1 = time.time()
-            full = fit(Xt, Yt[lab])
-            pv = proba(full, Xv)
-            okv = ~np.isnan(pv)
-            auc = float(roc_auc_score(Yv[lab][okv], pv[okv]))
-            apv = float(average_precision_score(Yv[lab][okv], pv[okv]))
-            base = float(Yv[lab][okv].mean())
-            row = {"group": g, "label": lab, "train_pos_rows": npos, "train_rows": nt, "val_auc": round(auc, 3),
-                   "val_ap": round(apv, 3), "val_base": round(base, 3)}
-            if auc < a.min_auc:
-                row["kept"] = False
-                report.append(row)
-                print(f"[states] {g}:{lab} AUC {auc:.3f} < {a.min_auc}: not kept", flush=True)
-                continue
-            on, f1 = f1_best(pv[okv], Yv[lab][okv])
-            folds = [fit(Xt[fv != k], Yt[lab][fv != k], seed=k + 1) for k in range(a.folds)]
-            key = f"{g}|{lab}"
-            models[key] = {"group": g, "label": lab, "name": f"st_{lab}", "on": on, "off": on * a.off,
-                           "min_len": a.min_len, "full": full, "folds": folds}
-            mo = lambda vid, k=key: (models[k]["folds"][fold_of[vid]] if vid in fold_of else models[k]["full"])
-            row.update(kept=True, on=round(on, 3), val_f1_raw=round(f1, 3),
-                       val_smoothed=seg_eval(recs, sv["val"], g, lab, mo, on, on * a.off, a.min_len),
-                       test_smoothed=seg_eval(recs, sv["test"], g, lab, mo, on, on * a.off, a.min_len),
-                       train_oof_smoothed=seg_eval(recs, sv["train"], g, lab, mo, on, on * a.off, a.min_len),
-                       time_s=round(time.time() - t1, 1))
+            m, row = train_one(g, lab, tr, va, recs, sv, fold_of, a, 1)
             report.append(row)
-            states.append({k: row[k] for k in ("group", "label", "val_auc", "val_ap")} | {"name": f"st_{lab}"})
-            ts = row["test_smoothed"]
-            print(f"[states] {g}:{lab} kept: val AUC {auc:.3f} AP {apv:.3f} (base {base:.3f}); smoothed test P "
-                  f"{ts['precision']:.2f} R {ts['recall']:.2f} F1 {ts['f1']:.2f}, segments per label segment "
-                  f"{ts['segments_per_label_segment']:.2f}; {row['time_s']} s", flush=True)
+            _say(m, row)
+            if m is not None:
+                models[f"{g}|{lab}"] = m
+    rowmap = {f"{r['group']}|{r['label']}": r for r in report if r.get("kept")}
+    ctx, r1_ctx = [], {}
+    if a.rounds >= 2:               # (2026-12-18, the user) spiral: round 2 on the reliable round-1 states
+        excl = set(x for x in a.ctx_exclude.split(",") if x)
+        ctx = [(k, m["group"]) for k, m in models.items()
+               if m["label"] not in excl and rowmap[k]["val_smoothed"]["f1"] >= a.ctx_min_f1]
+        r1_ctx = {k: models[k] for k, _g in ctx}
+        tg = [k for k, r in rowmap.items() if (k.split("|", 1)[1] in a.r2_labels.split(",") if a.r2_labels
+                                              else r["val_smoothed"]["f1"] < a.ctx_min_f1)]
+        print(f"[states] round 2: context {[k for k, _g in ctx]}; targets {tg}", flush=True)
+        if ctx and tg:
+            M1 = {"models": {k: m for k, m in models.items()}, "r1": r1_ctx, "ctx": ctx}
+            recs2 = {}
+            for vid, (T, ag, pos) in recs.items():
+                groups = {u: x[0] for u, x in ag.items()}
+                F = {u: x[1] for u, x in ag.items()}
+                P1 = probs_of(list(r1_ctx.items()), groups, F, T, fold_of.get(vid))
+                F2 = ctx_features(T, groups, F, P1, {u: pos[u][0] for u in F}, {u: pos[u][1] for u in F}, ctx)
+                recs2[vid] = (T, {u: (ag[u][0], F2[u], ag[u][2]) for u in ag}, pos)
+            for g in a.groups.split(","):
+                keys = [k for k in tg if k.startswith(g + "|")]
+                if not keys:
+                    continue
+                tr = rows_of(recs2, sv["train"], g, a.stride)
+                va = rows_of(recs2, sv["val"], g, 1)
+                for k in keys:
+                    lab = k.split("|", 1)[1]
+                    m2, row2 = train_one(g, lab, tr, va, recs2, sv, fold_of, a, 2)
+                    _say(m2, row2)
+                    better = m2 is not None and row2["val_smoothed"]["f1"] > rowmap[k]["val_smoothed"]["f1"]
+                    row2["replaces_round1"] = bool(better)
+                    report.append(row2)
+                    if better:
+                        models[k] = m2
+                    print(f"[states] {k}: round 2 {'REPLACES' if better else 'does not beat'} round 1 (val F1 "
+                          f"{rowmap[k]['val_smoothed']['f1']:.2f} -> "
+                          f"{row2['val_smoothed']['f1'] if m2 is not None else float('nan'):.2f}; test F1 "
+                          f"{rowmap[k]['test_smoothed']['f1']:.2f} -> "
+                          f"{row2['test_smoothed']['f1'] if m2 is not None else float('nan'):.2f})", flush=True)
+    final_rows = {}
+    for r in report:
+        if r.get("kept"):
+            k = f"{r['group']}|{r['label']}"
+            if k in models and models[k].get("round", 1) == r["round"]:
+                final_rows[k] = r
+    states = [{"group": r["group"], "label": r["label"], "val_auc": r["val_auc"], "val_ap": r["val_ap"],
+               "round": r["round"], "name": f"st_{r['label']}"} for r in final_rows.values()]
     with open(out / "models.pkl", "wb") as fh:
-        pickle.dump({"version": VERSION, "models": models, "fold_of": fold_of}, fh)
+        pickle.dump({"version": VERSION, "models": models, "fold_of": fold_of, "r1": r1_ctx, "ctx": ctx}, fh)
     spec = {"version": VERSION, "features": VERSION, "wod3d": a.wod3d, "models": str(out / "models.pkl"), "states": states, "split": a.split,
-            "off": a.off, "min_len": a.min_len, "folds": a.folds}
+            "off": a.off, "min_len": a.min_len, "folds": a.folds, "rounds": a.rounds, "ctx": [k for k, _g in ctx]}
     (out / "spec.json").write_text(json.dumps(spec, indent=1))
     md = [f"# State detectors ({VERSION}, split {Path(a.split).stem})", "",
           f"Features {VERSION}: box track + 3D motion / orientation + ego motion + neighbours + causal context; HGB per (group, label); train out-of-fold ({a.folds} folds by video), "
           f"hysteresis off = {a.off} x on, runs < {a.min_len} frames dropped. Kept: AUC >= {a.min_auc}.", "",
-          "| state | train pos rows | val AUC | val AP (base) | test P / R / F1 (smoothed) | segments per label seg. "
+          "| state (round) | train pos rows | val AUC | val AP (base) | test P / R / F1 (smoothed) | segments per label seg. "
           "| train OOF F1 |", "|---|---|---|---|---|---|---|"]
     for r in report:
         if r.get("kept"):
             ts, to = r["test_smoothed"], r["train_oof_smoothed"]
-            md.append(f"| {r['group']}:{r['label']} | {r['train_pos_rows']} | {r['val_auc']:.3f} | {r['val_ap']:.3f} "
+            md.append(f"| {r['group']}:{r['label']} (r{r['round']}"
+                      + (", final" if final_rows.get(f"{r['group']}|{r['label']}") is r else "")
+                      + f") | {r['train_pos_rows']} | {r['val_auc']:.3f} | {r['val_ap']:.3f} "
                       f"({r['val_base']:.3f}) | {ts['precision']:.2f} / {ts['recall']:.2f} / {ts['f1']:.2f} | "
                       f"{ts['segments_per_label_segment']:.2f} | {to['f1']:.2f} |")
         else:
