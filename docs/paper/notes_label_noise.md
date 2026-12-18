@@ -94,3 +94,21 @@ without true labels.
 - **Abstention under a random annotator (g2): weak evidence.** R is empty on Mov and Xing, but there are only 9 / 4
   gated test onsets. On Wait2X the rules do not abstain. To make this a claim: a larger dataset or pooled test
   splits, and a milder drop.
+
+## 9. Auditability check (2026-12-18)
+
+R rules of the form "own true state AND near cue" (self:z / h / bottom / hw / tau):
+- Xing: 0 of 7 (g0) -> 7 of 8 (g1).
+- Wait2X: 0 of 3 (g0) -> 7 of 8 (g1).
+- Mov: 5 of 6 already in g0 (its g0 rules use the own family self:Mov* with small-box cues), so Mov is not a clean
+  case.
+
+The GBM's top atoms in g1 also name the ingredients (Xing: bottom>0.7, tau<3, Xing; Wait2X: hw<3, Wait2X), so its
+feature ranking points to the cue too. The rules add two things:
+- the conjunction ("only when crossing AND close");
+- per-rule precision.
+
+Claim it as "the rules state the annotator's rule", not as "the GBM hides it".
+
+g2 Xing: the GBM's top split is ped.any:z<6.5@[10-20) (gain .60, another pedestrian very close). This looks like a
+spurious cue fitted on few gated onsets, while the rules abstain. It is anecdotal (4 gated test onsets).
