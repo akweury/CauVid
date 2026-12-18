@@ -1833,6 +1833,40 @@ def rows_of(T, onsets, active, neg_keep, rng):
     return np.array(pos_t + neg, dtype=np.int64), np.array(pos_o + [-1] * len(neg), dtype=np.int64)
 
 
+def gate_label(vid, uid, lab, r, T):
+    """(2026-12-18, --pr_label_gate) a simulated annotator: the observed label = the true label AND the annotator
+    attends to the agent. det:D - attends from the first frame the agent is closer than D m (box geometry, r["dq"])
+    on; soft:D:delay:drop - per track a random attention distance in [D/2, 3D/2), a random start delay in [0, delay) s
+    and with probability drop never labelled (ROAD++ pedestrians: moving the whole time, labelled late and only once
+    close). The test videos of PR_LABEL_GATE_TRUE keep the true label. Deterministic per (video, track)."""
+    spec = os.environ.get("PR_LABEL_GATE", "")
+    if not spec:
+        return lab
+    if "gate_true" not in _G:
+        _G["gate_true"] = set(x for x in os.environ.get("PR_LABEL_GATE_TRUE", "").split(",") if x)
+    if vid in _G["gate_true"]:
+        return lab
+    p = spec.split(":")
+    D = float(p[1])
+    rng = np.random.default_rng(zlib.crc32(f"gate:{vid}:{uid}".encode()))
+    u_d, u_t, u_x = rng.random(3)
+    if p[0] == "soft":
+        D, delay, drop = D * (0.5 + u_d), int(u_t * float(p[2]) * FPS), u_x < float(p[3])
+    else:
+        delay, drop = 0, False
+    if drop:
+        return np.zeros(T, bool)
+    dq = r.get("dq") or {}
+    Z, X = (np.asarray(dq.get(k, np.full(T, np.nan)), float) for k in ("Z", "X"))
+    with np.errstate(invalid="ignore"):
+        close = np.nonzero(np.isfinite(Z) & (np.sqrt(Z ** 2 + np.nan_to_num(X) ** 2) < D))[0]
+    if not len(close):
+        return np.zeros(T, bool)
+    att = np.zeros(T, bool)
+    att[min(T, int(close[0]) + delay):] = True
+    return lab & att
+
+
 def _video_rows(path):
     vid = Path(path).name[:-len("_gt.json")]
     if os.environ.get("PR_TRUTH_ENVS") and _G.get("truth"):     # --pr_envs: the world of this video's dataset
@@ -1886,6 +1920,7 @@ def _video_rows(path):
         if present.sum() < MIN_TRACK:
             continue
         lab = r["lab"].get(ah[1], np.zeros(T, bool)) & present
+        lab = gate_label(vid, uid, lab, r, T)       # (--pr_label_gate: a simulated annotator; off: unchanged)
         onsets = agent_onsets(lab, present)
         if LABEL_DELAY:             # (the delayed label, then the frames the agent is not seen)
             onsets, lab = delay_label(onsets, lab, LABEL_DELAY, int(np.nonzero(present)[0][-1]) + 1)
@@ -3755,6 +3790,12 @@ def main():
     parser.add_argument("--pr_states_groups", type=str, default="",
                         help="(2026-12-18) with --pr_states: only the states of these agent groups (comma, e.g. "
                              "veh,cyc = no pedestrian states); '' = all")
+    parser.add_argument("--pr_label_gate", type=str, default="",
+                        help="(2026-12-18) agent heads: a simulated annotator gates the head's label - det:D (labelled "
+                             "from the first frame closer than D m), soft:D:delay_s:drop (random distance in "
+                             "[D/2, 3D/2), random start delay, a track never labelled with probability drop); '' = off")
+    parser.add_argument("--pr_label_gate_test", type=str, default="gated", choices=["gated", "true"],
+                        help="with --pr_label_gate: the test labels gated (the benchmark score) or true (the behaviour)")
     parser.add_argument("--pr_gate_only", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-18) control: rules and baseline use only the target's box height, distance "
                              "and track age (with --pr_track_age True) - does annotation gating explain a head?")
@@ -4219,6 +4260,12 @@ def main():
         split = load_split(args.output_dir, dataset)
     paths = {s: [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split[s])[:args.pr_videos or None]
                  if (dataset / "gt" / f"{v}_gt.json").exists()] for s in ("train", "val", "test")}
+    if args.pr_label_gate:          # (2026-12-18) simulated annotator bias on the head's label (SUMO: truth known)
+        os.environ["PR_LABEL_GATE"] = args.pr_label_gate
+        os.environ["PR_LABEL_GATE_TRUE"] = ",".join(Path(p_).name[:-len("_gt.json")] for p_ in paths["test"]) \
+            if args.pr_label_gate_test == "true" else ""
+        print(f"[Prim] --pr_label_gate {args.pr_label_gate}: train / val labels gated by a simulated annotator; test "
+              f"labels {'TRUE (ungated)' if args.pr_label_gate_test == 'true' else 'gated'}", flush=True)
     cx_info = None
     if args.pr_counterex >= 0:      # (2026-12-11) the counterexample curve: thin out the decorrelated videos
         def _conf(p_):
