@@ -292,7 +292,7 @@ def detect_table(runs, s=("d3hp",), s_boxes=("dbp",), label="tab:roadpp-detect",
     return L
 
 
-def fair_detect_table(runs, s=("d3hpsso", "d3hps", "d3hp"), s_fill=("d3hpssofq", "d3hpssof", "d3hpsfq"), label="tab:roadpp-detect", note=""):
+def fair_detect_table(runs, s=("d3hpssofc", "d3hpsso", "d3hps", "d3hp"), s_fill=("d3hpssofc", "d3hpssofq", "d3hpssof", "d3hpsfq"), label="tab:roadpp-detect", note=""):
     """(2026-12-17, the user: a fair comparison compares recall at the SAME false-alarm rate) Table 9: per head the
     budget-matched recall (matched(): every model read at test FA/min <= B on its operating points' envelope) at 0.25
     and 1 FA/min, and its mean over (0, 1] FA/min (area) - R + timing, R + timing + the uncapped rule list (fill),
@@ -345,7 +345,8 @@ def fair_detect_table(runs, s=("d3hpsso", "d3hps", "d3hp"), s_fill=("d3hpssofq",
     L.append(r"\caption{\textbf{ROAD++, detection of the current state from perception only, compared at the same "
              r"false-alarm rate} (boxes, tracks and classes, lidar 3D quantities and every agent's orientation, the "
              r"ego's odometry; no annotated label). An onset $o$ is detected by an alarm in $[o, o{+}2)$\,s. Each model "
-             r"has its operating points with thresholds chosen on val (one per budget 0.25, 0.5, 1, 1.5 FA/min); recall "
+             r"has its operating points with thresholds chosen on a calibration split held out of val (half of val, used for "
+             r"no rule choice; earlier runs: on val) (one per budget 0.25, 0.5, 1, 1.5 FA/min); recall "
              r"at test FA $\le B$: the best test recall on the upper envelope of these points and (0, 0) at test FA/min "
              r"$\le B$ (between two points by alternating their thresholds), so all models are read at the same false-"
              r"alarm rate; mean over (0, 1]: the area under that recall-FA curve up to 1 FA/min, divided by 1. R+T: R + "

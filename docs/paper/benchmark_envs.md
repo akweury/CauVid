@@ -70,6 +70,18 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **rph_cal (d3hpssofc): calibration works; rules ahead of the GBM on area for the first time. Adopted
+  as the default setting.** Budget thresholds on a held-out half of val: list test FA now matches (budget .25: calib
+  FA .18 / test .17, 0 of 8 heads above 2x; budget 1: .65 / .61) - before (d3hpssofq) val .21 / test .49, 2 of 8
+  above 2x. 8 main heads, FA-matched @.25 / @.5 / @1 / area: calibrated fill .520/.628/.706/.570 vs GBM (same
+  calibration) .427/.622/.737/.548 (uncalibrated fill .416/.607/.696/.524). Per head area fill vs GBM: Brake .49/.40,
+  MovTow .57/.53, TurRht .72/.48, AV-Mov .41/.38, AV-Stop .77/.77, TurLft .65/.70, Stop .40/.49, MovAway .55/.64;
+  @.25 ahead on 6 of 8. Paired head differences in area +.02 +- .11 (sd): a tie-or-better on area, clearly ahead at
+  low FA, behind at 1 FA/min (.71 vs .74). R+T alone drops (.411 -> .356: half of val for rule choice). Transformer
+  with calibration not run yet (Tf column pending).
+  **rph_eky (d3hpssoeky, ego kinematics + yaw): not adopted.** Area R+T .411 -> .416, list .488 -> .478, GBM .554 ->
+  .558; AV-Stop .70 -> .78, MovAway .39 -> .45, MovTow .46 -> .51, AV-Mov .36 -> .22 (worse).
+  Also fixed: rpp_heads.sh PAR default had been commented out (every run passed PAR explicitly).
 - 2026-12-18 **List FA calibration (code, pending run): --pr_calib_frac.** A deterministic share of val (hash of the
   video name) is held out as a calibration split; every rule choice (keep test, R, list) uses the rest of val, the
   FA/min budget thresholds of R + timing, the list and the GBM are chosen on the calibration videos. Reason: the

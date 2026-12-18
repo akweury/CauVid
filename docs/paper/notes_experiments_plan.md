@@ -724,3 +724,31 @@ I stop"? And with hundreds or thousands of shortcuts, is that where the method f
      number of queries it needs.
    - Then on ROAD++.
    This turns point 2 into the same story as direction 1 (shortcut removal with few interventions).
+
+## 15. Per-head module choice? (user question, 2026-12-18)
+
+**Question.** Some modules (states, ego kinematics, pedestrian states) help some heads and hurt others. Can the
+model learn which modules each head uses?
+
+**Answer given.** Treat the modules as atom families of one language, and let the search choose literals. In
+principle extra atoms cannot hurt a search that picks the best rules. Where they do hurt, the cause is in the method:
+- the search budget (beam / children cap): more atoms crowd out good candidates;
+- the winner's curse: more candidates means more spurious rules pass the val keep test. TurRht R+T .48 -> .24 with
+  ego kinematics, while its list was unchanged.
+
+This links to the principle "good rules must survive added atoms".
+
+**Per-head module switching on val is not the first choice:**
+- Most per-head differences (+-.03) are within test noise (100-140 onsets per head, recall SE ~.04-.05). A val choice
+  would chase noise.
+- It is close to the metric-targeted selection rejected on 2026-12-16.
+- The GBM would need the same per-head choice for fairness.
+
+**Plan:**
+1. Union setting (all modules on) with the calibration split.
+2. Diagnose each head where an added family lowers the score: which R rule changed, and does it hold on the
+   calibration / test videos.
+3. Fix the search / selection (family-level complexity penalty, calibration).
+
+If still wanted: a nested choice among 2-3 module sets on val-rest, thresholds on the calibration split, the GBM
+given the same choice. Report it as a variant, not as the main result.
