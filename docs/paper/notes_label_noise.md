@@ -52,3 +52,17 @@ A short section, "Label noise: rules abstain where the black box fits the annota
 - the gate control.
 
 Pedestrian heads stay in the appendix. The main comparison is on the 8 heads whose labels follow visible motion.
+
+## 6. Controlled version in SUMO (2026-12-18, implemented)
+
+Instead of replaying ROAD++ trajectories (no map, partial 3D: too costly), the SUMO pedestrian labels (truth) pass
+through a simulated annotator (prim_rules --pr_label_gate):
+- g1: deterministic distance gate.
+- g2: soft gate (random distance, delay, dropped tracks).
+
+Test is scored on the gated labels and on the true labels. Expected outcomes:
+- g1: a crisp gate is a learnable conjunction, so the rules should write it out (e.g. "just came within 15 m &
+  walking"). The bias becomes auditable; the GBM hides the same bias.
+- g2: the gate is random, so the rules should abstain while the GBM fits part of it. With true test labels this
+  shows that the GBM's extra score is annotator habit, not behaviour. This cannot be shown on ROAD++, which has no
+  true labels.

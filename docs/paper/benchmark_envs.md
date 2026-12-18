@@ -70,6 +70,13 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **Simulated annotator bias (code, pending run).** prim_rules --pr_label_gate gates an agent head's label
+  like the ROAD++ pedestrian annotators: g1 det:15 (labelled from the first frame closer than 15 m), g2
+  soft:15:3:0.3 (random attention distance 7.5-22.5 m, random start delay 0-3 s, 30 % of tracks never labelled);
+  --pr_label_gate_test gated (benchmark score) / true (behaviour). scripts/label_gate.sh on sumo_ped_l2, Ped:Mov /
+  Xing / Wait2X x {g0, g1, g2} x {gated, true} test = 15 runs, rules + GBM; scripts/label_gate_table.py. Predictions:
+  g1 - R contains the gate (self:z literal), readable bias; g2 - R abstains, GBM fits part of it; gated-vs-true gap
+  = how much annotator habit a model learned.
 - 2026-12-18 **Decision: pedestrian heads out of the main tables (appendix tab:roadpp-detect-ped).** Main = 8 heads
   (Car Stop/Brake/MovAway/MovTow/TurRht/TurLft, AV-Stop/Mov). Means over the 8, FA-matched @0.25 / @1 / area: R+T st
   .407/.452/.411 (no states .322/.352/.317); +list st .497/.563/.488; fill (no states) .454/.694/.538; GBM st

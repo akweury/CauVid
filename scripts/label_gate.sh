@@ -11,7 +11,7 @@
 # Run from the repo root on a server with the sumo_ped_l2 atoms (scripts/atoms_share.sh pull sumo_ped_l2):
 #   screen -dmS lgate bash -c "bash scripts/label_gate.sh 2>&1 | tee logs/label_gate.log; exec bash"
 EXP=${EXP:-sumo_ped_l2}
-HEADS=${HEADS:-"Ped:Mov Ped:Xing"}
+HEADS=${HEADS:-"Ped:Mov Ped:Xing Ped:Wait2X"}
 D=${D:-15}
 G2=${G2:-"soft:$D:3:0.3"}
 PAR=${PAR:-10}
