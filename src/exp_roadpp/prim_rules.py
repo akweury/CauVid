@@ -3186,6 +3186,90 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
     return out
 
 
+def cov_diag(args, rsR, rule_list, kept_rules, mined, gbm, gbm_cols, budgets, paths, initargs, neg_src, fires,
+             rule_text, n_ex=25):
+    """(2026-12-18, --pr_cov_diag; diagnosis only, nothing is chosen by it) The ranked list saturates below 1 FA/min
+    on several heads (TurLft: its last operating point at test FA .23): the test onsets no rule reaches. Per test
+    onset, in the detection window [o - event_lead, o - MIN_LEAD) (head not active), the first stage that covers it:
+      R / list      R or a list rule fires (the list's reach at its loosest cut)
+      no frame      the window has no frame (the track starts at the onset) or the head is active throughout
+      kept          a val-kept rule fires but is not in the list (val event precision < --pr_list_min_prec, no val
+                    detection, or in too few videos)
+      mined         a mined rule (>= --pr_min_onsets train onsets) fires but was dropped by the val check
+      none          no mined rule fires: no rule of the search's language / support reaches it
+    and per stage how many of its onsets the GBM detects at its budget-1 val threshold (its operating point at 1
+    FA/min); examples (clip, onset frame, the best firing rule) for the visualisation."""
+    from concurrent.futures import ProcessPoolExecutor
+    t0 = time.time()
+    L_ = args.pr_event_lead
+    fire_L = cand_firer([r_ for r_, _p in rule_list]) if rule_list else None
+    list_ids = {rule_text(r_) for r_, _p in rule_list}
+    kept_x = [r_ for r_ in kept_rules if all(l[0] == "x" for l in [r_["core"]] + list(r_["ev"]))
+              and rule_text(r_) not in list_ids]
+    fire_K = cand_firer(kept_x) if kept_x else None
+    kept_ids = {rule_text(r_) for r_ in kept_rules}
+    mined_x = [(r_, p_) for r_, p_ in mined if rule_text(r_) not in kept_ids]
+    fms_ = [cand_firer([r_ for r_, _p in mined_x[k:k + 2000]]) for k in range(0, len(mined_x), 2000)]
+    fire_M = (lambda X: np.concatenate([f_(X) for f_ in fms_], axis=1)) if fms_ else None
+    thg = next((r_.get("gbm_val", {}).get("theta") for r_ in budgets if r_.get("budget") == 1.0), None)
+    stage = Counter()
+    gdet = Counter()
+    ex_ = defaultdict(list)
+    rule_hits = {"kept": Counter(), "mined": Counter()}
+    with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+        for vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["test"]):
+            Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+            act = np.asarray(active, bool)
+            T = len(Xf)
+            u = (np.logical_or.reduce([fires(r, "test", Xf, Bf) for r in rsR]) if rsR else np.zeros(T, bool)) & ~act
+            FL = fire_L(Xf) & ~act[:, None] if fire_L is not None else np.zeros((T, 0), bool)
+            FK = fire_K(Xf) & ~act[:, None] if fire_K is not None else np.zeros((T, 0), bool)
+            FM = fire_M(Xf) & ~act[:, None] if fire_M is not None else np.zeros((T, 0), bool)
+            sc = (gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1]
+                  if gbm is not None and thg is not None else None)
+            for o in onsets:
+                lo, hi = max(0, o - L_), max(0, o - MIN_LEAD)
+                rule = None
+                if hi <= lo or act[lo:hi].all():
+                    st = "no frame"
+                elif u[lo:hi].any() or FL[lo:hi].any():
+                    st = "R / list"
+                elif FK[lo:hi].any():
+                    st = "kept"
+                    j = np.nonzero(FK[lo:hi].any(0))[0]
+                    for jj in j:
+                        rule_hits["kept"][rule_text(kept_x[jj])] += 1
+                    rule = rule_text(kept_x[max(j, key=lambda jj: kept_x[jj].get("val_precision", 0.0))])
+                elif FM[lo:hi].any():
+                    st = "mined"
+                    j = np.nonzero(FM[lo:hi].any(0))[0]
+                    for jj in j:
+                        rule_hits["mined"][rule_text(mined_x[jj][0])] += 1
+                    rule = rule_text(mined_x[max(j, key=lambda jj: mined_x[jj][1])][0])
+                else:
+                    st = "none"
+                stage[st] += 1
+                g_ = None
+                if sc is not None and hi > lo:
+                    g_ = bool(((sc[lo:hi] >= thg) & ~act[lo:hi]).any())
+                    gdet[st] += g_
+                if st != "R / list" and len(ex_[st]) < n_ex:
+                    ex_[st].append({"vid": str(vid), "onset": int(o), "gbm": g_, "rule": rule})
+    n = sum(stage.values())
+    out = {"onsets": n, "gbm_theta_b1": thg, "list_rules": len(rule_list), "kept_not_list": len(kept_x),
+           "mined_not_kept": len(mined_x),
+           "stages": {k: {"onsets": stage[k], "share": round(stage[k] / max(n, 1), 3),
+                          "gbm_detects": gdet[k] if thg is not None else None}
+                      for k in ("R / list", "no frame", "kept", "mined", "none")},
+           "top_rules": {k: [{"rule": r_, "onsets": c_} for r_, c_ in v.most_common(15)] for k, v in rule_hits.items()},
+           "examples": dict(ex_), "time_s": round(time.time() - t0)}
+    print(f"[Prim] coverage diagnosis ({n} test onsets; list {len(rule_list)}, kept not in list {len(kept_x)}, mined "
+          f"not kept {len(mined_x)}; GBM theta at budget 1 {thg}): " + "; ".join(
+              f"{k} {v['onsets']} (GBM detects {v['gbm_detects']})" for k, v in out["stages"].items())
+          + f"; {out['time_s']} s", flush=True)
+    return out
+
+
 def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause, rule_text):
     """Rules say WHEN (--pr_tm_rules), as the GBM corrector does it: keep R's alarms, hold back the premature ones,
     alarm again at a better moment. Over the timing corrector's features as binary atoms (frames armed by an R alarm
@@ -3927,6 +4011,12 @@ def main():
     parser.add_argument("--pr_list_dedup", type=float, default=0.8,
                         help="with --pr_list_score noisyor: rules whose detected onsets overlap this much (Jaccard) "
                              "are one cluster (one piece of evidence)")
+    parser.add_argument("--pr_cov_diag", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-18, diagnosis only) why the rule list never reaches test onsets the GBM detects: "
+                             "per test onset that R and every list rule miss, the first stage that loses it - no "
+                             "frame before the onset / a val-kept rule fires but is not in the list / a mined rule "
+                             "fires but was dropped on val / no mined rule fires - and whether the GBM detects it at "
+                             "its budget-1 val threshold; JSON cov_diag")
     parser.add_argument("--pr_list_min_prec", type=float, default=0.2, help="pooled event precision of a list rule")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
@@ -5899,6 +5989,7 @@ def main():
     prec_rules = float((score[y_t == 1] > 0).sum() / max((score[y_t == 1] > 0).sum() + w * (score[y_t == 0] > 0).sum(), 1e-9))
     ap_gbm = float("nan")
     gbm, gbm_cols, gbm_top = None, None, None
+    mined_all_ = []                 # (--pr_cov_diag) set where the mined rules become the val-kept set p1
     gbm_int_info = {"variant": args.pr_gbm_int, "int_rows": 0, "int_pos": 0, "int_weight": 0.0, "banned": 0}
     if args.pr_baseline == "True":
         from sklearn.ensemble import HistGradientBoostingClassifier
@@ -6276,6 +6367,8 @@ def main():
                 j = max(c, key=lambda j: prec_b[j])
                 for form in ("A", "B"):
                     invented[form].append({**conj(base[j]), "carried": True, "cluster": -1})
+            # (2026-12-18, --pr_cov_diag) every mined rule (before the val keep), with its val precision
+            mined_all_ = [(conj([("x", a) for a in sorted(r_)]), float(vprec[i_])) for i_, r_ in enumerate(rules)]
             sets = {"p1": [{**conj([("x", a) for a in sorted(rules[i])]), "val_precision": float(vprec[i])} for i in kept],
                     "M": [conj(b) for b in base]}
             for form in ("A", "B"):
@@ -7535,6 +7628,14 @@ def main():
                               flush=True)
                     print(f"[Prim] frame AP (every test frame): R + timing {tmr['frame_ap']['rules']}, R alone "
                           f"{tmr['frame_ap']['rules_R']}, baseline {tmr['frame_ap']['base']}", flush=True)
+                    if args.pr_cov_diag == "True":
+                        try:
+                            tmr["cov_diag"] = cov_diag(args, rsR, rule_list, sets.get("p1") or [], mined_all_, gbm,
+                                                       gbm_cols, tmr.get("budgets") or [], paths, initargs, neg_src,
+                                                       fires, rule_text)
+                        except Exception as e_:     # a diagnosis: never the run's end
+                            print(f"[Prim] coverage diagnosis FAILED: {e_!r}", flush=True)
+                            tmr["cov_diag"] = {"error": repr(e_)}
             if args.pr_tm_rules == "True":         # the same features as binary atoms, rules instead of the GBM
                 tmr["rules"] = timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause,
                                             rule_text)

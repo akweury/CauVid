@@ -70,6 +70,18 @@ Columns:
 
 ## Log
 
+- 2026-12-18 (pending, rph_cov): list coverage diagnosis (--pr_cov_diag, rpp_heads COV=1, tag d3hpssofcnd): per test
+  onset the first stage that reaches it (R / list, no frame, val-kept not listed, mined but dropped on val, no mined
+  rule) and whether the GBM detects it at its budget-1 val threshold; reader scripts/cov_diag_table.py. Note: the
+  val-kept set is almost the list already (TurLft 212 kept / 207 listed), so the loss is at the val keep or the search.
+- 2026-12-18 (rph_n / rph_ky / rph_cal_tf, ROAD++ s211f0, 8 main heads, budget-matched recall @.25 / @1 / area):
+  calibrated fill d3hpssofc .520 / .706 / .570; + noisy-OR list (d3hpssofcnq) .521 / .720 / .584 (MovAway area .55->.61,
+  TurLft .65->.69, Brake .49->.51; Stop @1 .56->.53; AV heads unchanged); GBM .427 / .737 / .548. All families
+  (d3hpssofcky): list .519 / .715 / .570 (AV-Mov list breaks: .41->.26, test FA 1.01 at budget .25), GBM rises to
+  .455 / .736 / .572 (AV-Mov .38->.46). Transformer + calibration (6 car heads): area .482 vs GBM .539, list .564.
+  Diagnosis of the @1 gap: the list saturates - MovTow / TurRht / TurLft / AV-Stop reach their last operating point at
+  test FA .23-.61 (TurLft .73 recall at FA .23; GBM .87 at FA 1.19): no rule left to fire, the onsets beyond are
+  uncovered by any rule. Decision: noisy-OR list adopted (d3hpssofcn); ky not adopted for rules.
 - 2026-12-18 **Two runs on the calibrated default (code, pending).** (1) --pr_list_score noisyor: the list's frame
   score sums the evidence of all firing rules, 1 - prod(1 - p) over clusters of near-duplicates (rules whose detected
   onsets overlap with Jaccard >= .8 are one cluster, the cluster's best rule counts), instead of the best firing
