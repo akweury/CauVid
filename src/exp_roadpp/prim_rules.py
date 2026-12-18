@@ -4153,6 +4153,10 @@ def main():
                              "(the quantities exist, the atoms were missing): opening>c (the distance to the ego grows, "
                              "m/s), dist_steady (|closing| < 0.5 m/s), v_obj>=c (the agent itself moves), acc>c (it "
                              "speeds up; with --pr_wod3d)")
+    parser.add_argument("--pr_calib_frac", type=float, default=0.0,
+                        help="(2026-12-18) share of the val videos held out as a calibration split: the FA/min budget "
+                             "thresholds of R + timing, the rule list and the GBM are chosen on it, every rule choice on "
+                             "the rest of val (val FA under-estimated test FA: the list rules are kept on val); 0 = off")
     parser.add_argument("--pr_ego_yaw", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-18) the ego's measured yaw rate (Waymo) as states: yaw_l>c / yaw_r>c / straight")
     parser.add_argument("--pr_ego_kin", type=str, default="False", choices=["True", "False"],
@@ -4294,6 +4298,13 @@ def main():
         split = load_split(args.output_dir, dataset)
     paths = {s: [str(dataset / "gt" / f"{v}_gt.json") for v in sorted(split[s])[:args.pr_videos or None]
                  if (dataset / "gt" / f"{v}_gt.json").exists()] for s in ("train", "val", "test")}
+    if args.pr_calib_frac > 0:      # (2026-12-18) a calibration split held out of val: only the budget thresholds
+        calib_ = [p_ for p_ in paths["val"]        # (R + timing, list, GBM) are chosen on it - every rule choice
+                  if zlib.crc32(Path(p_).name.encode()) % 1000 < args.pr_calib_frac * 1000]   # (keep test, R, list)
+        paths["val"] = [p_ for p_ in paths["val"] if p_ not in set(calib_)]                  # used val, which then
+        paths["calib"] = calib_                                                              # under-estimated test FA
+        print(f"[Prim] --pr_calib_frac {args.pr_calib_frac}: {len(calib_)} val videos held out for the budget "
+              f"thresholds, {len(paths['val'])} left for rule selection", flush=True)
     if args.pr_label_gate:          # (2026-12-18) simulated annotator bias on the head's label (SUMO: truth known)
         os.environ["PR_LABEL_GATE"] = args.pr_label_gate
         os.environ["PR_LABEL_GATE_TRUE"] = ",".join(Path(p_).name[:-len("_gt.json")] for p_ in paths["test"]) \
@@ -7317,8 +7328,8 @@ def main():
                     F_ = fire_L(Xf)
                     return np.where(F_.any(1), np.where(F_, prec_L[None, :], -1.0).max(1), -1.0)
                 vL, tL = [], []
-                if tm is not None:
-                    for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["val"]):
+                if tm is not None:     # (--pr_calib_frac: the thresholds on the held-out calibration videos)
+                    for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths.get("calib") or paths["val"]):
                         Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                         armed, X_, _y, u = tm_feats(Xf, Bf, active, onsets)
                         p_ = np.zeros(len(Xf))
@@ -7501,7 +7512,7 @@ def main():
                          "no R + timing budget rows")
             gval_fb, val_u_fb = [], []
             with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
-                for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths["val"]):
+                for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths.get("calib") or paths["val"]):
                     Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
                     gval_fb.append((gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1], onsets, active))
                     if rsR_fb:
