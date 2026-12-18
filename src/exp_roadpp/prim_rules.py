@@ -3752,6 +3752,12 @@ def main():
                              "candidate is kept only if in every environment where it fires on >= --pr_env_min_rows "
                              "(weighted) val rows the Wilson upper bound of its precision reaches --pr_min_prec. The "
                              "test (and every full-video stage: timing, events) stays the main exp's")
+    parser.add_argument("--pr_states_groups", type=str, default="",
+                        help="(2026-12-18) with --pr_states: only the states of these agent groups (comma, e.g. "
+                             "veh,cyc = no pedestrian states); '' = all")
+    parser.add_argument("--pr_gate_only", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-18) control: rules and baseline use only the target's box height, distance "
+                             "and track age (with --pr_track_age True) - does annotation gating explain a head?")
     parser.add_argument("--pr_states", type=str, default="",
                         help="(2026-12-17) state_detect.py spec.json: detected agent states as labels st_<label> (the "
                              "head's own label excluded; kept under --pr_no_labels: perception-only detectors)")
@@ -4276,8 +4282,9 @@ def main():
         own_ = args.pr_head.split(":", 1)[1] if ":" in args.pr_head else ""
         excl_ = [f"st_{own_}"] if own_ else []
         n_st = 0
+        grp_ = set(args.pr_states_groups.split(",")) if args.pr_states_groups else None
         for it in sp_["states"]:
-            if it["name"] in excl_:
+            if it["name"] in excl_ or (grp_ is not None and it["group"] not in grp_):
                 continue
             vocab.setdefault(it["group"], [])
             if it["name"] not in vocab[it["group"]]:
@@ -4571,6 +4578,11 @@ def main():
         args.pr_drop_atoms = "|".join(f"(?:{x})" for x in (args.pr_drop_atoms, rx_nl_) if x)
         print(f"[Prim] --pr_no_labels: every label atom dropped (actions, locations, traffic-light colours, the ego's "
               f"labels; also inside bound atoms): {rx_nl_[:300]}", flush=True)
+    if args.pr_gate_only == "True":     # (2026-12-18) annotation-gating control: only the target's size / distance /
+        rx_g_ = r"^(?!!?self:(?:h[<>]|z[<>]|age[<>]))"     # track age (when it gets close / large / appears)
+        args.pr_drop_atoms = "|".join(f"(?:{x})" for x in (args.pr_drop_atoms, rx_g_) if x)
+        print(f"[Prim] --pr_gate_only: rules and baseline see only the target's box height, distance and track age "
+              f"({rx_g_})", flush=True)
     rx_drop_ = re.compile(args.pr_drop_atoms) if args.pr_drop_atoms else None
 
     def _drop_ix():             # (2026-12-15) --pr_drop_atoms: e.g. the agent's own motion (a precursor, not a cause)

@@ -15,8 +15,11 @@ import json
 import re
 from pathlib import Path
 
-HEADS = ["Car:Stop", "Car:Brake", "Car:MovAway", "Car:MovTow", "Car:TurRht", "Car:TurLft",
-         "Ped:Xing", "Ped:Mov", "Ped:MovTow", "Ped:Wait2X", "AV-Stop", "AV-Mov"]
+HEADS = ["Car:Stop", "Car:Brake", "Car:MovAway", "Car:MovTow", "Car:TurRht", "Car:TurLft", "AV-Stop", "AV-Mov"]
+# (2026-12-18, the user) the pedestrian heads left the main tables: ROAD++ pedestrian action labels are noisy (moving
+# pedestrians labelled only on a slot, often only once close; scripts/ped_diag.py, ped_viz.py) - appendix only
+PED_HEADS = ["Ped:Xing", "Ped:Mov", "Ped:MovTow", "Ped:Wait2X"]
+GATE_HEADS = PED_HEADS + ["Car:MovAway", "Car:Brake"]
 # (2026-12-16, the user) Car:IncatRht removed: an indicator is a visual cue that boxes, tracks and lidar do not carry
 # (scripts/roadpp_heads.py LIGHT_STATES); its runs stay in the sync folder
 WINDOWS = [("f3", r"forecast\\$[o{-}4, o{-}2)$\,s"), ("3", r"anticipate\\$[o{-}2, o)$\,s"),
@@ -566,6 +569,51 @@ def ablation_table(runs, base="d3", new="d3h", what=r"agent orientation (\texttt
     return L
 
 
+def ped_tables(runs, note):
+    """The fair (budget-matched) table over the pedestrian heads (appendix)."""
+    global HEADS
+    keep = HEADS
+    HEADS = PED_HEADS
+    try:
+        return fair_detect_table(runs, label="tab:roadpp-detect-ped",
+                                 note=note + r" \textbf{Pedestrian heads} (appendix): ROAD++ pedestrian action labels "
+                                 r"are noisy - moving pedestrians are labelled only on a slot, often only once close.")
+    finally:
+        HEADS = keep
+
+
+def gate_table(runs, full=("d3hpsso", "d3hps"), gate="d3hpsg", label="tab:roadpp-gate", note=""):
+    """(2026-12-18) annotation-gating control: the GBM / rules with only the target's box height, distance and track
+    age (d3hpsg) next to the full GBM / rules; budget-matched recall at 0.25 / 1 FA/min and the area."""
+    L = [r"\begin{table}[t]", r"\centering", r"\small", r"\setlength{\tabcolsep}{4pt}",
+         r"\begin{tabular}{l cccc cccc}", r"\toprule",
+         r" & \multicolumn{4}{c}{recall @0.25 / @1 FA/min} & \multicolumn{4}{c}{area (FA $\le$ 1)} \\",
+         r"head & GBM & GBM gate & rules & rules gate & GBM & GBM gate & rules & rules gate \\", r"\midrule"]
+    any_ = False
+    for h in GATE_HEADS:
+        sf = pick_setting(runs, h, full)
+        rf, rg = runs.get((h, sf, "hgb")) if sf else None, runs.get((h, gate, "hgb"))
+        if rg is None:
+            continue
+        any_ = True
+        P = [(rf or {}).get("pts", {}).get("base"), rg["pts"].get("base"), (rf or {}).get("pts", {}).get("rules"),
+             rg["pts"].get("rules")]
+        c1 = [f"{matched(p, .25):.2f}/{matched(p, 1):.2f}" if p else "--" for p in P]
+        c2 = [f"{matched_auc(p):.2f}" if p else "--" for p in P]
+        L.append(f"{h} & " + " & ".join(c1 + c2) + r" \\")
+        if h == PED_HEADS[-1]:
+            L.append(r"\midrule")
+    if not any_:
+        return ["% gate_table: no d3hpsg runs yet"]
+    L += [r"\bottomrule", r"\end{tabular}",
+          r"\caption{\textbf{Annotation-gating control.} ``gate'': rules and GBM see only the target's box height, "
+          r"distance and track age (when it appears, gets close or large), nothing about what it does. If the gate "
+          r"GBM matches the full GBM, the head's labels follow when annotators start labelling rather than the "
+          r"behaviour. Pedestrian heads above the line, two vehicle heads as contrast. " + note + "}",
+          r"\label{" + label + "}", r"\end{table}"]
+    return L
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sync", default="src/exp_roadpp/output/roadpp/full/sync")
@@ -587,6 +635,8 @@ def main():
         + window_table(runs, note=n_main) + [""] + fair_detect_table(runs, note=n_main) + [""] \
         + detect_table(runs, s=("d3hpsso", "d3hps", "d3hp"), s_boxes=("dbp",), label="tab:roadpp-detect-val", note=n_main) \
         + [""] + ap_table(runs, note=n_main) + [""] + list_table(runs, note=n_main) + [""] + fill_table(runs, note=n_main) \
+        + ["", "% ---- appendix: pedestrian heads (noisy labels) ----"] + ped_tables(runs, n_main) + [""] \
+        + gate_table(runs, note=n_main) \
         + ["", "% ---- ablations on the 556 / 119 / 119 split ----"] \
         + ablation_table(runs0, base="d3h", new="d3hp", what=r"perception-only input (\texttt{--pr\_no\_labels})",
                          label="tab:roadpp-nolabels", desc=NOLABEL_DESC, cols=("with labels", "perception only"),

@@ -70,6 +70,22 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **Decision: pedestrian heads out of the main tables (appendix tab:roadpp-detect-ped).** Main = 8 heads
+  (Car Stop/Brake/MovAway/MovTow/TurRht/TurLft, AV-Stop/Mov). Means over the 8, FA-matched @0.25 / @1 / area: R+T st
+  .407/.452/.411 (no states .322/.352/.317); +list st .497/.563/.488; fill (no states) .454/.694/.538; GBM st
+  .428/.754/.554; Transformer st .322/.673/.460. +list beats GBM at 0.25 FA/min, GBM ahead at 1. New controls
+  (code, pending runs): d3hpsg = --pr_gate_only (rules + GBM see only the target's box height / distance / track age)
+  on the 4 pedestrian heads + Car:MovAway / Car:Brake (gate_table, tab:roadpp-gate); d3hpssonp = states without the
+  pedestrian states (--pr_states_groups veh,cyc) on the 8 main heads, vs d3hpsso.
+- 2026-12-18 **ped_viz, human look (the user): ROAD++ pedestrian action labels are very noisy.** Pedestrians move
+  the whole clip but Mov is labelled only on a slot; labelling often starts only when the pedestrian comes close
+  (far pedestrians, also moving, unlabelled); many moving pedestrians per frame, almost none labelled consistently.
+  Every clip seen was wrong. Numbers agree: Mov onsets are tracked a median 6.8 s before the label starts, box height
+  at onset median .027; Waymo 3D speed of pedestrians has outliers (dv 38 m/s). GBM still scores (area .1-.2); its
+  top atoms are scene / distance / size cues (self:z<22, self:h>0.04, ped.any:off, veh.any:bottom) with precision
+  .01-.2 each, i.e. it fits when annotators label, not what the pedestrian does. Rules find no precise rule
+  (R empty on Ped:Xing). Proposed: pedestrian onset heads -> appendix with this evidence; check with an
+  annotation-gating baseline (alarm when a pedestrian first gets close / large) whether it matches GBM.
 - 2026-12-18 **ped_diag result (794 videos, raw label onsets).** Share of onsets with a visible change (speed > 0.3 m/s
   or heading > 15 deg in [o-1s, o+1s]) among those tracked >= 0.5 s before with 3D: ped Mov .31, MovTow .15, Stop .19,
   Wait2X .34, Xing .34 vs veh Brake .58, MovAway .67, MovTow .70. Median |dv| ped .11-.22 m/s vs veh .46-1.61. Raw

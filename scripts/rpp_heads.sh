@@ -125,6 +125,10 @@ job() {   # job <setting> <head>
     # ss: the states, sso: + their order (ever / seq over 8 s); the GBM gets the same atoms
     d3hpss)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order False" ;;
     d3hpsso) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True" ;;
+    # (2026-12-18) pedestrian labels are noisy (ped_viz): g = annotation-gating control, rules + GBM see only the
+    # target's box height / distance / track age; ssonp = states without the pedestrian states (are they needed?)
+    d3hpsg)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_track_age True --pr_gate_only True" ;;
+    d3hpssonp) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True --pr_states_groups veh,cyc" ;;
     d3hpslt)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test diag" ;;
     d3hpslta) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test apply" ;;
     d3hpsf)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1" ;;
