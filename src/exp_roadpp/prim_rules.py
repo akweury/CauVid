@@ -3921,6 +3921,12 @@ def main():
     parser.add_argument("--pr_list_max", type=int, default=100, help="rules of the ranked list at most (0: no cap)")
     parser.add_argument("--pr_list_videos", type=int, default=-1,
                         help="videos a list rule detects an onset in (-1: --pr_hp_videos)")
+    parser.add_argument("--pr_list_score", type=str, default="max", choices=["max", "noisyor"],
+                        help="(2026-12-18) the list's frame score: the best firing rule's precision (max) or the "
+                             "evidence of all firing rules, 1 - prod(1 - p) over clusters of near-duplicates (noisyor)")
+    parser.add_argument("--pr_list_dedup", type=float, default=0.8,
+                        help="with --pr_list_score noisyor: rules whose detected onsets overlap this much (Jaccard) "
+                             "are one cluster (one piece of evidence)")
     parser.add_argument("--pr_list_min_prec", type=float, default=0.2, help="pooled event precision of a list rule")
     parser.add_argument("--pr_select_metric", type=str, default="det", choices=["det", "rp"],
                         help="the val score of a compression (--pr_target_select): det = the most onsets at val FA/min "
@@ -6664,7 +6670,25 @@ def main():
                 ok_ = [ci for ci in range(len(cand_)) if ci not in sel_ and vids_c[ci] >= mv_
                        and det_c[ci] and eprec_c[ci] >= args.pr_list_min_prec]
                 ok_.sort(key=lambda ci: (-eprec_c[ci], -len(det_c[ci])))
-                return [(cand_[ci], float(eprec_c[ci])) for ci in ok_[:args.pr_list_max or None]]
+                sel_l = ok_[:args.pr_list_max or None]
+                # (2026-12-18, --pr_list_score noisyor) near-duplicate rules (variants of one rule in cuts / windows)
+                # are one piece of evidence: a rule joins the first earlier cluster whose first rule detects nearly
+                # the same onsets (Jaccard >= --pr_list_dedup); the score takes the best rule per cluster
+                cl_l, reps_l = [], []
+                for ci in sel_l:
+                    k_ = None
+                    if args.pr_list_score == "noisyor":
+                        d_ = det_c[ci]
+                        for j_, rd_ in enumerate(reps_l):
+                            u_ = len(d_ | rd_)
+                            if u_ and len(d_ & rd_) / u_ >= args.pr_list_dedup:
+                                k_ = j_
+                                break
+                    if k_ is None:
+                        reps_l.append(det_c[ci])
+                        k_ = len(reps_l) - 1
+                    cl_l.append(k_)
+                return [(cand_[ci], float(eprec_c[ci]), k_) for ci, k_ in zip(sel_l, cl_l)]
 
             if not args.pr_hp_select:
                 out_ = _build(args.pr_hp_prec)
@@ -6924,13 +6948,19 @@ def main():
 
         hp_rep = None
         rule_list = []                  # (2026-12-17, --pr_rule_list) [(rule, pooled event precision)], ranked
+        list_cl = np.zeros(0, np.int64)
         if args.pr_r_mode == "precise" and sets.get("p1"):
             out_R_, hp_rep = _precise_r()
-            rule_list = hp_rep.pop("_list", []) if hp_rep else []
+            raw_l = hp_rep.pop("_list", []) if hp_rep else []
+            rule_list = [(r_, p_) for r_, p_, _c in raw_l]
+            list_cl = np.array([c_ for _r, _p, c_ in raw_l], np.int64)     # (cluster of near-duplicates per rule)
             if rule_list:
                 inv_rep["rule_list"] = {"n": len(rule_list), "rules": [{"rule": rule_text(r_), "pooled_precision": p_}
                                                                        for r_, p_ in rule_list]}
-                print(f"[Prim] ranked rule list: {len(rule_list)} kept rules not in R, pooled event precision "
+                inv_rep["rule_list"]["clusters"] = int(len(set(list_cl.tolist())))
+                inv_rep["rule_list"]["score"] = args.pr_list_score
+                print(f"[Prim] ranked rule list ({args.pr_list_score}; {len(set(list_cl.tolist()))} clusters of "
+                      f"near-duplicates): {len(rule_list)} kept rules not in R, pooled event precision "
                       f"{rule_list[0][1]:.2f} .. {rule_list[-1][1]:.2f}", flush=True)
             if out_R_:
                 sets["R"] = out_R_
@@ -7324,8 +7354,19 @@ def main():
                 fire_L = cand_firer([r_ for r_, _p in rule_list]) if rule_list else None
                 prec_L = np.array([p_ for _r, p_ in rule_list])
 
+                ord_L = np.argsort(list_cl, kind="stable") if len(list_cl) == len(prec_L) else None
+                if ord_L is not None and len(ord_L):
+                    cs_ = list_cl[ord_L]
+                    starts_L = np.r_[0, np.nonzero(np.diff(cs_))[0] + 1]
+
                 def _list_score(Xf):    # the best pooled precision of a firing list rule, -1: none fires
                     F_ = fire_L(Xf)
+                    if args.pr_list_score == "noisyor" and ord_L is not None and len(ord_L):
+                        # (2026-12-18) evidence of several firing rules adds up: 1 - prod over clusters (1 - p),
+                        # p = the best pooled precision of a firing rule of the cluster
+                        P_ = np.where(F_, prec_L[None, :], 0.0)[:, ord_L]
+                        Pc = np.maximum.reduceat(P_, starts_L, axis=1)
+                        return np.where(F_.any(1), 1.0 - np.prod(1.0 - Pc, axis=1), -1.0)
                     return np.where(F_.any(1), np.where(F_, prec_L[None, :], -1.0).max(1), -1.0)
                 vL, tL = [], []
                 if tm is not None:     # (--pr_calib_frac: the thresholds on the held-out calibration videos)

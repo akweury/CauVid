@@ -70,6 +70,12 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **Two runs on the calibrated default (code, pending).** (1) --pr_list_score noisyor: the list's frame
+  score sums the evidence of all firing rules, 1 - prod(1 - p) over clusters of near-duplicates (rules whose detected
+  onsets overlap with Jaccard >= .8 are one cluster, the cluster's best rule counts), instead of the best firing
+  rule's precision; setting d3hpssofcn, QUICK (the GBM equals d3hpssofc's, same calibration split). (2) all atom
+  families on: d3hpssofcky = d3hpssofc + ego kinematics + yaw, with the GBM. Targets: 1 FA/min (.706 vs GBM .737),
+  Car:Stop / MovAway / TurLft.
 - 2026-12-18 **rph_cal (d3hpssofc): calibration works; rules ahead of the GBM on area for the first time. Adopted
   as the default setting.** Budget thresholds on a held-out half of val: list test FA now matches (budget .25: calib
   FA .18 / test .17, 0 of 8 heads above 2x; budget 1: .65 / .61) - before (d3hpssofq) val .21 / test .49, 2 of 8
