@@ -70,6 +70,13 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **rph_ek (d3hpssoek, --pr_ego_kin) on the 8 main heads: no clear gain on average, not adopted.** Area
+  R+T .411 -> .387, +list .488 -> .480, GBM .554 -> .558. AV-Stop clearly up (R+T / list .70 -> .77; R now
+  "ego:v<0.5@[20-40) & !veh.any:st_parking", 5 of 7 rules use ego kinematics); AV-Mov down (R+T .36 -> .32, list .29
+  -> .24) although 13 of 22 rules use ego kinematics (R test FA 1.78/min); Car:TurRht R+T .48 -> .24 (R selection
+  change), the rest within +-.03. Reading for AV-Mov: the AV labels are exclusive, so an AV-Mov onset also follows a
+  turn (AV-TurLft / TurRht -> AV-Mov), which speed cannot show; the ego's yaw rate was not an atom. Added
+  --pr_ego_yaw (yaw_l>c / yaw_r>c / straight, windows with --pr_ego_kin); setting d3hpssoeky pending.
 - 2026-12-18 **(a) list size chosen on val per budget: no gain.** Val picks the uncapped list on 7 of 8 heads at both
   budgets (its val recall is always higher, val FA <= budget by construction), so the result equals the uncapped list
   (area .518 vs .524; @.25 .413 vs capped .497). Cause: val under-estimates test FA for the uncapped list (AV-Mov at

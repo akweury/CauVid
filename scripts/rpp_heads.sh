@@ -133,6 +133,7 @@ job() {   # job <setting> <head>
     d3hpssof) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1" ;;
     # (2026-12-18, AV-Mov diagnosis) + the ego's measured kinematics two-sided with held-for windows (GBM: same atoms)
     d3hpssoek) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True --pr_ego_kin True" ;;
+    d3hpssoeky) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True --pr_ego_kin True --pr_ego_yaw True" ;;   # + the ego's yaw rate
     d3hpslt)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test diag" ;;
     d3hpslta) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test apply" ;;
     d3hpsf)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1" ;;

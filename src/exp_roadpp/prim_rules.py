@@ -178,6 +178,9 @@ EGO_V_CUTS = (0.5, 2.0, 5.0, 10.0)   # m/s: the ego slower than
 # ego's measured kinematics as first-class states like an agent's self: ladders - both sides (v<c and v>=c, dec>c and
 # acc>c) and how long each has held (@[a-b) windows: "just started moving" = ego:v>=0.5@[0-5))
 EGO_KIN = os.environ.get("PR_EGO_KIN", "False") == "True"
+# (2026-12-18, AV-Mov: its onsets also follow a turn, the AV labels are exclusive) --pr_ego_yaw: the ego's measured yaw
+# rate as states (with --pr_ego_kin: held-for windows): turning left / right faster than c (YAW_CUTS), straight
+EGO_YAW = os.environ.get("PR_EGO_YAW", "False") == "True"
 
 
 def ego_kin_states():
@@ -185,6 +188,8 @@ def ego_kin_states():
     out = [f"v<{c:g}" for c in EGO_V_CUTS] + [f"dec>{c:g}" for c in DEC_CUTS]
     if EGO_KIN:
         out += [f"v>={c:g}" for c in EGO_V_CUTS] + [f"acc>{c:g}" for c in DEC_CUTS]
+    if EGO_YAW:
+        out += [f"yaw_l>{c:g}" for c in YAW_CUTS] + [f"yaw_r>{c:g}" for c in YAW_CUTS] + [f"yaw<{YAW_CUTS[0]:g}"]
     return out
 BINS = [(0, 5), (5, 10), (10, 20), (20, 40), (40, 80), (80, None)]   # = duration.BINS
 RANGES = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (3, 3), (4, 4)]    # [0-5) [5-10) [10-20) [5-20) [0-20) [20-40) [40-80)
@@ -1772,8 +1777,9 @@ def video_atoms(T, agents, ego, vocab, ego_labels):
             e3 = _G.get("w3_ego")
             e3 = e3 if e3 is not None and len(e3) == T else np.full((T, 3), np.nan)
             Ek = np.stack([e3[:, 0] < c for c in EGO_V_CUTS] + [e3[:, 1] < -c for c in DEC_CUTS]
-                          + ([e3[:, 0] >= c for c in EGO_V_CUTS] + [e3[:, 1] > c for c in DEC_CUTS] if EGO_KIN else []),
-                          axis=1)
+                          + ([e3[:, 0] >= c for c in EGO_V_CUTS] + [e3[:, 1] > c for c in DEC_CUTS] if EGO_KIN else [])
+                          + ([e3[:, 2] > c for c in YAW_CUTS] + [e3[:, 2] < -c for c in YAW_CUTS]
+                             + [np.abs(e3[:, 2]) < YAW_CUTS[0]] if EGO_YAW else []), axis=1)
             cols.append(Ek)
             if EGO_KIN:              # (--pr_ego_kin) how long each state has held
                 cols.append(in_ranges(run_ages(Ek)).reshape(T, -1))
@@ -4147,6 +4153,8 @@ def main():
                              "(the quantities exist, the atoms were missing): opening>c (the distance to the ego grows, "
                              "m/s), dist_steady (|closing| < 0.5 m/s), v_obj>=c (the agent itself moves), acc>c (it "
                              "speeds up; with --pr_wod3d)")
+    parser.add_argument("--pr_ego_yaw", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-18) the ego's measured yaw rate (Waymo) as states: yaw_l>c / yaw_r>c / straight")
     parser.add_argument("--pr_ego_kin", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-18) the ego's measured speed / acceleration (Waymo, needs --pr_wod3d) as "
                              "two-sided states with held-for windows, like an agent's self: ladders")
@@ -4201,13 +4209,15 @@ def main():
     args = utils_pipe.parse_args(parser)
     args = config.machine_setup(args)
     os.environ["PR_EGO_SPEED"] = args.pr_ego_speed       # read by the workers (add_headway)
-    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE, ORDER, ST_ORDER, EGO_KIN
+    global W3D, GEO, MIN_BOX_H, SCENE_OTHERS, TEMPORAL, HEADING, TWO_SIDED, REFINE, TRACK_AGE, ORDER, ST_ORDER, EGO_KIN, EGO_YAW
     TWO_SIDED = args.pr_two_sided == "True"
     os.environ["PR_TWO_SIDED"] = args.pr_two_sided           # the workers (GEO at import)
     TRACK_AGE = args.pr_track_age == "True"
     os.environ["PR_TRACK_AGE"] = args.pr_track_age           # the workers (GEO at import)
     EGO_KIN = args.pr_ego_kin == "True"
     os.environ["PR_EGO_KIN"] = args.pr_ego_kin               # the workers (names / columns)
+    EGO_YAW = args.pr_ego_yaw == "True"
+    os.environ["PR_EGO_YAW"] = args.pr_ego_yaw
     GEO = build_geo()
     HEADING = args.pr_heading == "True"
     os.environ["PR_HEADING"] = args.pr_heading               # the workers (GEO at import)
@@ -8720,7 +8730,7 @@ def main():
         + (f"_ml{MIN_LEAD}" if MIN_LEAD else "") \
         + (f"_d{LABEL_DELAY}" if LABEL_DELAY else "") \
         + ("_hd" if HEADING and W3D else "") \
-        + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") + ("_ek" if EGO_KIN else "") \
+        + ("_ts" if TWO_SIDED else "") + ("_ta" if TRACK_AGE else "") + ("_ek" if EGO_KIN else "") + ("_ey" if EGO_YAW else "") \
         + ("_wf" if args.pr_window_fix == "True" else "") \
         + ("_tp" if TEMPORAL else "") + ("_pp" if PAST_POSE else "") + ("_or" if ORDER else "") + ("_st" if args.pr_states else "") + ("_rp" if args.pr_r_pool == "True" else "") + ("_rl" if args.pr_rule_list == "True" else "") \
         + ("_rf" if REFINE else "") \
