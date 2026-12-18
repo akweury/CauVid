@@ -66,3 +66,19 @@ Test is scored on the gated labels and on the true labels. Expected outcomes:
 - g2: the gate is random, so the rules should abstain while the GBM fits part of it. With true test labels this
   shows that the GBM's extra score is annotator habit, not behaviour. This cannot be shown on ROAD++, which has no
   true labels.
+
+## 7. Gate control result (2026-12-18): hypothesis 2 not supported on ROAD++
+
+The gate-only GBM loses as much on pedestrians as on vehicles (area: pedestrians .09-.21 -> .02-.07; Car:MovAway
+.64 -> .30, Car:Brake .39 -> .07). The pedestrian score therefore does not come from the target's size / distance /
+track age. The full GBM uses semantic location transitions (e.g. right pavement -> crossing from the left).
+
+Rules are not uniformly worse on pedestrians either:
+- they are ahead on Xing (fill .26 vs .09);
+- they tie on Wait2X;
+- they are behind on Mov and MovTow.
+
+Consequence for the paper: drop the "the black box fits the annotators" claim for ROAD++. Keep the pedestrian heads
+in the appendix with the label-noise evidence (sections 1 and 4). The controlled claim, if any, comes from SUMO
+(section 6). An annotator habit that depends on scene context rather than on the target's size cannot be tested
+without true labels.

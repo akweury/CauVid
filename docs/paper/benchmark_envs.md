@@ -70,6 +70,14 @@ Columns:
 
 ## Log
 
+- 2026-12-18 **rph_gate (d3hpsg): the annotation-gating hypothesis is NOT supported.** GBM with only the target's box
+  height / distance / track age vs the full GBM (st), area: Ped:Xing .09 -> .02, Mov .20 -> .04, MovTow .18 -> .07,
+  Wait2X .21 -> .03; contrast Car:MovAway .64 -> .30, Car:Brake .39 -> .07. Pedestrians lose as much as vehicles, so
+  the GBM's pedestrian score does not come from a size / distance gate of the target. Rules with gate atoms: R empty
+  except Car:MovAway (.03). The full GBM's top pedestrian atoms include semantic location transitions (Ped:Mov:
+  self:seq:st_RhtPav->st_XingFmLft, precision .21). Rule lists are not uniformly worse on pedestrians either (area):
+  Xing fill .26 / list .26 vs GBM .09; Wait2X fill .24 vs .21; Mov .03-.07 vs .20; MovTow 0 vs .18. Pedestrian heads
+  stay in the appendix (labels observed noisy), but no claim that the GBM fits annotator habits on ROAD++.
 - 2026-12-18 **d3hpssof added (code, pending run):** states + order + uncapped list (--pr_list_max 0 --pr_list_min_prec
   0.05 --pr_list_videos 1), QUICK on the 8 main heads (the GBM equals d3hpsso's). Main table fill column now prefers
   d3hpssofq. Target: the 1 FA/min gap (+list st .563 / fill no-states .694 vs GBM st .754).
