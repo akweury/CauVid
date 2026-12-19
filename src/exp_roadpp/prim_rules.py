@@ -4011,6 +4011,11 @@ def main():
     parser.add_argument("--pr_list_dedup", type=float, default=0.8,
                         help="with --pr_list_score noisyor: rules whose detected onsets overlap this much (Jaccard) "
                              "are one cluster (one piece of evidence)")
+    parser.add_argument("--pr_gap_cases", type=str, default="True", choices=["True", "False"],
+                        help="(2026-12-19, diagnosis only) per test onset: detected by R + T + list and by the GBM at "
+                             "their budget-1 val thresholds, the list rules firing in its window, the GBM's top-gain "
+                             "atoms on at its best window frame; JSON onset_cases (det_list_b1, det_gbm_b1, ...) for "
+                             "scripts/gap_viz.py")
     parser.add_argument("--pr_cov_diag", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-18, diagnosis only) why the rule list never reaches test onsets the GBM detects: "
                              "per test onset that R and every list rule miss, the first stage that loses it - no "
@@ -7461,6 +7466,28 @@ def main():
                         Pc = np.maximum.reduceat(P_, starts_L, axis=1)
                         return np.where(F_.any(1), 1.0 - np.prod(1.0 - Pc, axis=1), -1.0)
                     return np.where(F_.any(1), np.where(F_, prec_L[None, :], -1.0).max(1), -1.0)
+                gap_ = {}               # (2026-12-19, --pr_gap_cases) (vid, onset) -> list rules / GBM atoms
+                ix_n = {n_: i_ for i_, n_ in enumerate(names)}
+                g_top = [ix_n[a_["atom"]] for a_ in (gbm_top or [])[:25] if a_["atom"] in ix_n]
+                txt_L = [rule_text(r_) for r_, _p in rule_list]
+
+                def gap_info(vid, Xf, onsets, active):
+                    act_ = np.asarray(active, bool)
+                    FL_ = fire_L(Xf) & ~act_[:, None] if fire_L is not None else None
+                    gs_ = (gbm.predict_proba(Xf[:, gbm_cols].astype(np.uint8))[:, 1] if gbm is not None
+                           else None)
+                    for o in onsets:
+                        lo_, hi_ = max(0, o - args.pr_event_lead), max(0, o - MIN_LEAD)
+                        d_ = {"list_fired": [], "gbm_max": None, "gbm_atoms": []}
+                        if FL_ is not None and hi_ > lo_:
+                            j_ = np.nonzero(FL_[lo_:hi_].any(0))[0]
+                            j_ = j_[np.argsort(-prec_L[j_], kind="stable")][:5]
+                            d_["list_fired"] = [[txt_L[k], round(float(prec_L[k]), 3)] for k in j_]
+                        if gs_ is not None and hi_ > lo_:
+                            t_ = lo_ + int(np.argmax(np.where(act_[lo_:hi_], -1.0, gs_[lo_:hi_])))
+                            d_["gbm_max"] = round(float(gs_[t_]), 4)
+                            d_["gbm_atoms"] = [names[c_] for c_ in g_top if Xf[t_, c_]][:12]
+                        gap_[(str(vid), int(o))] = d_
                 vL, tL = [], []
                 if tm is not None:     # (--pr_calib_frac: the thresholds on the held-out calibration videos)
                     for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths.get("calib") or paths["val"]):
@@ -7519,6 +7546,11 @@ def main():
                             ttest_u.append((np.where(u, 1.0, -1.0), onsets, active, vid))
                             if fire_L is not None:
                                 tL.append(_list_score(Xf))
+                            if args.pr_gap_cases == "True":
+                                try:
+                                    gap_info(vid, Xf, onsets, active)
+                                except Exception as e_:     # a diagnosis: never the run's end
+                                    print(f"[Prim] gap_info FAILED ({vid}): {e_!r}", flush=True)
                             ec_ = event_counts(g, onsets, active, args.pr_episode_gap, args.pr_event_lead)
                             video_ev[vid]["T"] = list(ec_)
                             accT = [x + y for x, y in zip(accT, ec_)]
@@ -7618,6 +7650,44 @@ def main():
                             args)
                         for r_ in tmr["budgets_list"]:      # the list rules the row's cut admits
                             r_["n_list"] = int((prec_L >= r_["tau"]).sum()) if r_.get("tau") is not None else 0
+                    if args.pr_gap_cases == "True" and gap_:
+                        try:
+                            b1L = next((r_ for r_ in tmr.get("budgets_list") or [] if r_.get("budget") == 1.0), None)
+                            b1G = next((r_ for r_ in tmr.get("budgets") or [] if r_.get("budget") == 1.0), None)
+                            thG = ((b1G or {}).get("gbm_val") or {}).get("theta")
+                            gsc_ = {str(g_[3]): g_[0] for g_ in gbm_scores}
+                            oc_ix = {(str(c_["vid"]), int(c_["onset"])): c_ for c_ in onset_cases}
+                            for k_, ((sc_, o_, ac_, v_), su_) in enumerate(zip(ttest, ttest_u)):
+                                ac_ = np.asarray(ac_, bool)
+                                fL = None
+                                if b1L is not None and "theta" in b1L:
+                                    th_, tau_ = b1L.get("theta"), b1L.get("tau")
+                                    fL = (np.zeros(len(sc_), bool) if th_ in (None, "none") else su_[0] > 0 if th_ == "R"
+                                          else sc_ >= th_)
+                                    if tau_ is not None and k_ < len(tL):
+                                        fL = fL | (tL[k_] >= tau_)
+                                dL = (event_detail(fL, o_, ac_, args.pr_episode_gap, args.pr_event_lead)[0]
+                                      if fL is not None else [None] * len(o_))
+                                gs = gsc_.get(str(v_))
+                                dG = (event_detail(gs >= thG, o_, ac_, args.pr_episode_gap, args.pr_event_lead)[0]
+                                      if gs is not None and thG is not None else [None] * len(o_))
+                                for o, a1, a2 in zip(o_, dL, dG):
+                                    c_ = oc_ix.get((str(v_), int(o)))
+                                    if c_ is not None:
+                                        w0, w1 = max(0, o - 60), min(len(sc_), o + 21)
+                                        fr_of = lambda f_: ([int(x) + w0 for x in np.nonzero((f_ & ~ac_)[w0:w1])[0]]
+                                                            if f_ is not None else None)
+                                        c_.update(alarm_list_b1=fr_of(fL),
+                                                  alarm_gbm_b1=fr_of(gs >= thG if gs is not None and thG is not None
+                                                                     else None))
+                                        c_.update(gap_.get((str(v_), int(o)), {}), det_list_b1=a1, det_gbm_b1=a2,
+                                                  b1_theta=(b1L or {}).get("theta"), b1_tau=(b1L or {}).get("tau"),
+                                                  gbm_thr_b1=thG)
+                            n_ = Counter((c_.get("det_list_b1"), c_.get("det_gbm_b1")) for c_ in onset_cases)
+                            print(f"[Prim] gap cases at budget 1 (list, GBM): " + ", ".join(
+                                f"{k}: {v}" for k, v in sorted(n_.items(), key=str)), flush=True)
+                        except Exception as e_:     # a diagnosis: never the run's end
+                            print(f"[Prim] gap cases FAILED: {e_!r}", flush=True)
                         tmr["frame_ap"]["rules_list"] = frame_ap(
                             [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
                             args.pr_event_lead)

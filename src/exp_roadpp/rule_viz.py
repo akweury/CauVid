@@ -81,7 +81,7 @@ def draw_video(cv2, img, fr, case):
         if max(x2 - x1, y2 - y1) < 80:
             cv2.circle(img, ((x1 + x2) // 2, (y1 + y2) // 2), max(x2 - x1, y2 - y1) + 60, YELLOW, 5)
         _txt(cv2, img, "target", x1, max(y1 - 14, 40), col, 1.6, 4)
-    else:
+    elif not case.get("ego"):       # (an ego head: no target box)
         _txt(cv2, img, "target not visible", 30, H - 40, YELLOW, 1.8, 4)
     return img
 
@@ -141,13 +141,17 @@ def draw_panel(cv2, fr, case, head, texts, fams, fps):
 def draw_timeline(cv2, case, W, i_now, lead):
     fr = case["frames"]
     n = len(fr)
-    tl = np.full((TH, W, 3), 18, np.uint8)
+    th_ = max(TH, 14 + 30 * (3 + len(case.get("alarm_names") or [None])) + 12)
+    tl = np.full((th_, W, 3), 18, np.uint8)
     x0, x1 = 150, W - 20
     X = lambda i: int(x0 + (x1 - x0) * i / max(n, 1))
     lab = case.get("label_name", "label")
     rows = [(lab, [f["label"] for f in fr], GREEN),
             ("window" if case["onset"] is not None else "false ep.", None, (0, 165, 255)),
             ("masked", [f["masked"] for f in fr], GREY), ("R alarm", [f["alarm"] for f in fr], RED)]
+    if case.get("alarm_names"):      # (2026-12-19, gap_viz) named alarm rows: rules at budget 1, the GBM at budget 1
+        rows = rows[:3] + [(nm, [f["alarms"][j] for f in fr], c) for j, (nm, c) in
+                           enumerate(zip(case["alarm_names"], (RED, BLUE, YELLOW)))]
     t0 = fr[0]["t"]
     if case["onset"] is not None:
         win = [case["onset"] <= f["t"] < case["onset"] + lead for f in fr]
@@ -162,9 +166,9 @@ def draw_timeline(cv2, case, W, i_now, lead):
             if on:
                 cv2.rectangle(tl, (X(i), y), (X(i + 1), y + 20), col, -1)
     for s in range(0, n, 10):             # 1 s ticks
-        cv2.line(tl, (X(s), TH - 10), (X(s), TH - 2), GREY, 1)
+        cv2.line(tl, (X(s), th_ - 10), (X(s), th_ - 2), GREY, 1)
     xn = (X(i_now) + X(i_now + 1)) // 2
-    cv2.line(tl, (xn, 6), (xn, TH - 2), WHITE, 3)
+    cv2.line(tl, (xn, 6), (xn, th_ - 2), WHITE, 3)
     return tl
 
 

@@ -70,6 +70,10 @@ Columns:
 
 ## Log
 
+- 2026-12-19 (pending, rph_gap + gap_viz): visualise the three heads where the GBM leads over 4 folds (MovAway, AV-Mov,
+  Car:Stop): prim_rules --pr_gap_cases (default on) records per test onset the detection of R + T + list and of the GBM
+  at their budget-1 val thresholds, the list rules firing in the window and the GBM's top-gain atoms on at its best
+  window frame; scripts/gap_viz.py renders gbm_only / both_miss / rules_only clips (rule_viz, also ego heads now).
 - 2026-12-19 (rph_f1-f3 on felis, rph_fold_tf on DGX-G; ROAD++ 2:1:1 all 4 folds, d3hpssofcn, 8 heads; table
   tab:roadpp-folds): budget-matched recall, mean +- sd over folds, R + T + noisy-OR list / GBM / Transformer:
   @.25 .546+-.061 / .464+-.034 / .382+-.068; @1 .731+-.056 / .742+-.052 / .695+-.044; area .597+-.055 / .566+-.040 /
