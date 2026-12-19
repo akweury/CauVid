@@ -238,3 +238,23 @@ with the Clever-Hans line. This is F2 of sec. 7, now proposed for paper A.
   learned object detector / slot attention, or the scene graphs with attribute noise.
 - **Gestalt Vision (the user's dataset)**: better suited to paper B (many objects, group-level rules); for paper A
   only with an injected confound, which is our own construction and weaker as a direct comparison.
+
+## 12. Role of SUMO given the ROAD++ results (discussion 2026-12-19, proposal, not decided)
+
+The user asked how to position SUMO now that the ROAD++ rules beat the GBM at low FA (4 folds, area .621 vs .570,
+Transformer .513) and whether the paper is still about shortcuts.
+
+Proposal: the contribution stays shortcut removal with few interventions (direction 1). The two datasets answer
+different questions:
+- SUMO = the controlled proof: the true rule and the shortcut are known, interventions are re-simulations; claims:
+  the observational learner (ours and the black boxes) takes the shortcut when it is as predictive as the cause;
+  ~2 do-pairs remove it; the black boxes cannot use the same pairs as well.
+- ROAD++ = relevance on real video, in two parts: (i) the prerequisite, done: the rule learner is competitive with
+  GBM / Transformer at fixed FA budgets (otherwise "removing shortcuts" from a weak model means little); (ii) the
+  shortcut part, still open (timeline steps 5-7): the audit flags shortcut candidates in the real R (other-agent
+  context literals in self-defined heads such as MovAway / MovTow; the label-timing shortcut that perception-only
+  removed is a real example already), removal by entity deletion + <= 2 human queries, and a shift split where the
+  cleaned rules hold and the black boxes drop.
+- Not claimed: sim-to-real transfer of rules (P1 never run; not needed for this story).
+Consequence: stop tuning ROAD++ accuracy (remaining gap AV-Mov / MovAway is a ranking problem; returns are small);
+the ROAD++ time goes to steps 5-7, which are a week behind the timeline.

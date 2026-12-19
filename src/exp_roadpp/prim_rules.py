@@ -2845,6 +2845,34 @@ def window_mismatch_candidates(R, X, y, oid, names, min_onsets):
     return out
 
 
+_WIN_RE = re.compile(r"@\[\d+-\d+\)")
+
+
+def ctx_split(text):
+    """(2026-12-19, --pr_ctx_audit) a rule text -> its top-level literals (bound groups veh.v:{...} stay whole)."""
+    out, cur, d = [], "", 0
+    i = 0
+    while i < len(text):
+        c = text[i]
+        d += (c == "{") - (c == "}")
+        if d == 0 and text.startswith(" & ", i):
+            out.append(cur.strip())
+            cur, i = "", i + 3
+            continue
+        cur += c
+        i += 1
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def ctx_lit(lit):
+    """The literal without its time windows (cut kept); None for negations and the target's / ego's own atoms."""
+    if lit.startswith("!") or lit.startswith("self:") or lit.startswith("ego:") or ":" not in lit:
+        return None
+    return _WIN_RE.sub("", lit)
+
+
 def event_detail(f, onsets, active, gap, lead):
     """(2026-12-16, --pr_viz_spec) `event_counts` per event: (detected per onset [bool], false episodes [(a, b)],
     true episodes [(a, b)]); the same rules (masking, MIN_LEAD, MAX_EARLY)."""
@@ -3195,6 +3223,73 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
             row["gbm_test"] = dict(ev(acc_at(gtest_s, b_[0])), theta=float(b_[0]))
         out.append(row)
     return out
+
+
+def ctx_audit(ctx_c, ctx_m, ttest, ttest_u, tL, tmr, gbm_scores, rsR, rule_list, rule_text, prec_L, args):
+    """(2026-12-19, --pr_ctx_audit) per audited context literal: test onsets with / without it in the detection window
+    (any frame of [o - lead, o - MIN_LEAD)), false-alarm minutes with / without it (non-active frames), and per group
+    the recall and FA / min of R + T + list and the baseline at their budget-1 val thresholds (false episodes by their
+    first frame). A system whose recall falls where the context is absent leans on it; the baseline's gap is the
+    reference (a true cause lowers both)."""
+    b1L = next((r_ for r_ in tmr.get("budgets_list") or [] if r_.get("budget") == 1.0), None)
+    b1G = next((r_ for r_ in tmr.get("budgets") or [] if r_.get("budget") == 1.0), None)
+    thG = ((b1G or {}).get("gbm_val") or {}).get("theta")
+    gsc = {str(g_[3]): g_[0] for g_ in (gbm_scores or [])}
+    tau = (b1L or {}).get("tau")
+    adm = [rule_text(r_) for (r_, _p), p_ in zip(rule_list, prec_L) if tau is not None and p_ >= tau]
+    rtx = [rule_text(r_) for r_ in (rsR or [])]
+    K = len(ctx_c)
+    acc = {s_: np.zeros((K, 2, 3)) for s_ in ("L", "G")}   # [literal, without / with, (detected, false ep., frames)]
+    n_on = np.zeros((K, 2), np.int64)
+    for k_, ((sc_, o_, ac_, v_), su_) in enumerate(zip(ttest, ttest_u)):
+        M_ = ctx_m.get(str(v_))
+        if M_ is None:
+            continue
+        ac_ = np.asarray(ac_, bool)
+        fL = None
+        if b1L is not None and "theta" in b1L:
+            th_ = b1L.get("theta")
+            fL = (np.zeros(len(sc_), bool) if th_ in (None, "none") else su_[0] > 0 if th_ == "R" else sc_ >= th_)
+            if tau is not None and k_ < len(tL):
+                fL = fL | (tL[k_] >= tau)
+        gs = gsc.get(str(v_))
+        fG = gs >= thG if gs is not None and thG is not None else None
+        win = np.array([M_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)].any(0) for o in o_], bool) \
+            if len(o_) else np.zeros((0, K), bool)
+        for o_i in range(len(o_)):
+            n_on[np.arange(K), win[o_i].astype(int)] += 1
+        for s_, f_ in (("L", fL), ("G", fG)):
+            if f_ is None:
+                continue
+            det, false_, _t = event_detail(f_, o_, ac_, args.pr_episode_gap, args.pr_event_lead)
+            for o_i, d_ in enumerate(det):
+                acc[s_][np.arange(K), win[o_i].astype(int), 0] += bool(d_)
+            for a_, _b in false_:
+                acc[s_][np.arange(K), M_[a_].astype(int), 1] += 1
+            nf = (~ac_).sum()
+            w_ = (M_ & ~ac_[:, None]).sum(0)
+            acc[s_][:, 1, 2] += w_
+            acc[s_][:, 0, 2] += nf - w_
+    rows = []
+    for k in range(K):
+        r_ = {"literal": ctx_c[k], "in_R": sum(any(ctx_lit(x) == ctx_c[k] for x in ctx_split(t)) for t in rtx),
+              "in_list_b1": sum(any(ctx_lit(x) == ctx_c[k] for x in ctx_split(t)) for t in adm),
+              "onsets_without": int(n_on[k, 0]), "onsets_with": int(n_on[k, 1])}
+        for s_, nm in (("L", "rules"), ("G", "base")):
+            for g, gn in ((0, "without"), (1, "with")):
+                d_, fe_, fr_ = acc[s_][k, g]
+                r_[f"{nm}_recall_{gn}"] = float(d_ / max(n_on[k, g], 1))
+                r_[f"{nm}_fa_{gn}"] = float(fe_ / max(fr_ / FPS / 60, 1e-9))
+                r_[f"min_{gn}"] = float(fr_ / FPS / 60)
+        rows.append(r_)
+    print(f"[Prim] context audit at budget 1 (recall without / with the literal in the window; rules | base):",
+          flush=True)
+    for r_ in rows[:15]:
+        print(f"[Prim]   {r_['literal']:44s} R {r_['in_R']} list {r_['in_list_b1']:3d}  on {r_['onsets_without']:3d}/"
+              f"{r_['onsets_with']:3d}  rules {r_['rules_recall_without']:.2f}/{r_['rules_recall_with']:.2f} "
+              f"FA {r_['rules_fa_without']:.2f}/{r_['rules_fa_with']:.2f} | base {r_['base_recall_without']:.2f}/"
+              f"{r_['base_recall_with']:.2f} FA {r_['base_fa_without']:.2f}/{r_['base_fa_with']:.2f}", flush=True)
+    return {"budget": 1.0, "theta": (b1L or {}).get("theta"), "tau": tau, "base_theta": thG, "literals": rows}
 
 
 def cov_diag(args, rsR, rule_list, kept_rules, mined, gbm, gbm_cols, budgets, paths, initargs, neg_src, fires,
@@ -4025,6 +4120,13 @@ def main():
     parser.add_argument("--pr_list_dedup", type=float, default=0.8,
                         help="with --pr_list_score noisyor: rules whose detected onsets overlap this much (Jaccard) "
                              "are one cluster (one piece of evidence)")
+    parser.add_argument("--pr_ctx_audit", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-19, diagnosis only, shortcut audit step 5) the context literals (other agents, "
+                             "traffic lights; not self: / ego:) used most by R and the ranked list; per literal the test "
+                             "onsets and false-alarm minutes split by its presence (any window) and the recall / FA per "
+                             "minute of R + T + list and the baseline at their budget-1 val thresholds in each group. "
+                             "JSON timing.ctx_audit; summary: scripts/ctx_audit_table.py")
+    parser.add_argument("--pr_ctx_top", type=int, default=40, help="--pr_ctx_audit: context literals audited")
     parser.add_argument("--pr_gap_cases", type=str, default="True", choices=["True", "False"],
                         help="(2026-12-19, diagnosis only) per test onset: detected by R + T + list and by the GBM at "
                              "their budget-1 val thresholds, the list rules firing in its window, the GBM's top-gain "
@@ -7502,6 +7604,29 @@ def main():
                             d_["gbm_max"] = round(float(gs_[t_]), 4)
                             d_["gbm_atoms"] = [names[c_] for c_ in g_top if Xf[t_, c_]][:12]
                         gap_[(str(vid), int(o))] = d_
+                ctx_c, ctx_cols, ctx_m = [], [], {}     # (2026-12-19, --pr_ctx_audit) literals, columns, masks
+                if args.pr_ctx_audit == "True":
+                    try:
+                        cnt_c = Counter()
+                        for r_ in list(rsR or []):
+                            for l_ in {ctx_lit(x) for x in ctx_split(rule_text(r_))} - {None}:
+                                cnt_c[l_] += 5          # an R rule counts as much as 5 list rules
+                        for r_, _p in rule_list:
+                            for l_ in {ctx_lit(x) for x in ctx_split(rule_text(r_))} - {None}:
+                                cnt_c[l_] += 1
+                        by_l = {}
+                        for j_, n_ in enumerate(names):
+                            if not n_.startswith("!"):
+                                by_l.setdefault(_WIN_RE.sub("", n_), []).append(j_)
+                        for l_, _n in cnt_c.most_common():
+                            if l_ in by_l and len(ctx_c) < args.pr_ctx_top:
+                                ctx_c.append(l_)
+                                ctx_cols.append(by_l[l_])
+                        print(f"[Prim] context audit: {len(cnt_c)} context literals in R + list, {len(ctx_c)} audited",
+                              flush=True)
+                    except Exception as e_:     # a diagnosis: never the run's end
+                        print(f"[Prim] context audit FAILED (candidates): {e_!r}", flush=True)
+                        ctx_c = []
                 vL, tL = [], []
                 if tm is not None:     # (--pr_calib_frac: the thresholds on the held-out calibration videos)
                     for _vid, Xf, Bf, onsets, active in fmap(ex, process_full, paths.get("calib") or paths["val"]):
@@ -7560,6 +7685,8 @@ def main():
                             ttest_u.append((np.where(u, 1.0, -1.0), onsets, active, vid))
                             if fire_L is not None:
                                 tL.append(_list_score(Xf))
+                            if ctx_c:
+                                ctx_m[str(vid)] = np.stack([Xf[:, c_].any(1) for c_ in ctx_cols], 1)
                             if args.pr_gap_cases == "True":
                                 try:
                                     gap_info(vid, Xf, onsets, active)
@@ -7702,6 +7829,12 @@ def main():
                                 f"{k}: {v}" for k, v in sorted(n_.items(), key=str)), flush=True)
                         except Exception as e_:     # a diagnosis: never the run's end
                             print(f"[Prim] gap cases FAILED: {e_!r}", flush=True)
+                    if ctx_c and ctx_m:
+                        try:
+                            tmr["ctx_audit"] = ctx_audit(ctx_c, ctx_m, ttest, ttest_u, tL, tmr, gbm_scores, rsR,
+                                                         rule_list, rule_text, prec_L, args)
+                        except Exception as e_:     # a diagnosis: never the run's end
+                            print(f"[Prim] context audit FAILED: {e_!r}", flush=True)
                         tmr["frame_ap"]["rules_list"] = frame_ap(
                             [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
                             args.pr_event_lead)
