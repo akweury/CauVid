@@ -74,13 +74,14 @@ def build_case(job):
     det = lambda x: "-" if x is None else ("detects" if x else "misses")
     info = [(f"rules (R+T+list) @1 FA/min: {det(c.get('det_list_b1'))}", None),
             (f"GBM @1 FA/min: {det(c.get('det_gbm_b1'))} (max {c.get('gbm_max')}, thr "
-             f"{(c.get('gbm_thr_b1') or 0):.3f})", None), ("- list rules in the window (prec.) -", None)]
-    for rule, p in (c.get("list_fired") or [])[:3]:
+             f"{(c.get('gbm_thr_b1') or 0):.3f})", None),
+            (f"list cut tau {c.get('b1_tau')}  -  list rules in the window (prec.):", None)]
+    for rule, p in (c.get("list_fired") or [])[:2]:
         info += [(ln, None) for ln in _wrap(f"{p:.2f} {rule}")]
     if not c.get("list_fired"):
         info.append(("(none fires)", None))
     info.append(("- GBM top atoms on -", None))
-    info += [(a, None) for a in (c.get("gbm_atoms") or [])[:8]]
+    info += [(ln, None) for ln in _wrap(", ".join((c.get("gbm_atoms") or [])[:6]))]
     frames = []
     for t in range(t0, t1):
         if r is not None:
@@ -95,10 +96,10 @@ def build_case(job):
                   if u != c["uid"] and o["group"] != "tl" and np.isfinite(o["box"][t][0])]
         frames.append({"t": t, "box": list(b) if np.isfinite(b[0]) else None, "label": lab_on, "others": others,
                        "fired": [], "alarm": t in aL, "alarms": [t in aL, t in aG], "masked": False,
-                       "closest": None, "states": info + [("- labels now -", None)] + [(n, None) for n in labs[:6]]})
+                       "closest": None, "states": info + [(ln, None) for ln in _wrap("labels now: " + ", ".join(labs[:6]))]})
     return {**c, "kind": "TP" if c.get("det_list_b1") else "FN", "onset": o_ann, "episode": None,
             "label_name": lab_name, "frames": frames, "ego": r is None,
-            "alarm_names": ["rules @1", "GBM @1"], "states_title": "budget 1 FA/min: rules vs GBM"}
+            "alarm_names": ["rules @1", "GBM @1"], "one_col": True, "states_title": "budget 1 FA/min: rules vs GBM"}
 
 
 def main():

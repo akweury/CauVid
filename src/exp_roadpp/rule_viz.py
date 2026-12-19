@@ -125,8 +125,8 @@ def draw_panel(cv2, fr, case, head, texts, fams, fps):
     used = set().union(*fams) if fams else set()
     st = fr["states"]
     rows = (VH - y - 6) // 33
-    cols_x = (20, PW // 2 + 10)
-    cap = rows * 2
+    cols_x = (20,) if case.get("one_col") else (20, PW // 2 + 10)   # one_col: long text lines (gap_viz)
+    cap = rows * len(cols_x)
     show = st if len(st) <= cap else st[:cap - 1]
     for i, (n, a) in enumerate(show):
         cx, cy = cols_x[i // rows], y + (i % rows) * 33
@@ -134,7 +134,7 @@ def draw_panel(cv2, fr, case, head, texts, fams, fps):
         col = GREEN if f_ in fire_f else YELLOW if f_ in used else WHITE
         _txt(cv2, p, f"{n}  {_held(a, fps)}" if a is not None else n, cx, cy, col, 0.75, 2)
     if len(st) > cap:
-        _txt(cv2, p, f"+{len(st) - cap + 1} more", cols_x[1], y + (rows - 1) * 33, GREY, 0.7, 2)
+        _txt(cv2, p, f"+{len(st) - cap + 1} more", cols_x[-1], y + (rows - 1) * 33, GREY, 0.7, 2)
     return p
 
 
