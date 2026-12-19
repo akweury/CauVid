@@ -27,6 +27,34 @@ Transformer & pending & pending & pending \\
 \centering
 \small
 \setlength{\tabcolsep}{3pt}
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{recall at test FA $\le$ 0.25/min} & \multicolumn{3}{c}{recall at test FA $\le$ 1/min} & \multicolumn{3}{c}{mean recall over FA $\in$ (0, 1]/min} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+head & list & GBM & Tf. & list & GBM & Tf. & list & GBM & Tf. \\
+\midrule
+Car:Stop & \cellcolor{blue!22}0.36 & \cellcolor{blue!22}\textbf{0.37} & \cellcolor{blue!15}0.25 & \cellcolor{blue!39}0.65 & \cellcolor{blue!40}\textbf{0.66} & \cellcolor{blue!30}0.50 & \cellcolor{blue!28}0.47 & \cellcolor{blue!30}\textbf{0.50} & \cellcolor{blue!21}0.35 \\
+Car:Brake & \cellcolor{blue!22}\textbf{0.36} & \cellcolor{blue!16}0.27 & \cellcolor{blue!12}0.20 & \cellcolor{blue!39}0.65 & \cellcolor{blue!39}\textbf{0.65} & \cellcolor{blue!31}0.52 & \cellcolor{blue!27}\textbf{0.45} & \cellcolor{blue!25}0.42 & \cellcolor{blue!19}0.32 \\
+Car:MovAway & \cellcolor{blue!35}0.58 & \cellcolor{blue!40}\textbf{0.67} & \cellcolor{blue!30}0.51 & \cellcolor{blue!48}0.79 & \cellcolor{blue!50}\textbf{0.83} & \cellcolor{blue!46}0.76 & \cellcolor{blue!38}0.64 & \cellcolor{blue!42}\textbf{0.69} & \cellcolor{blue!36}0.60 \\
+Car:MovTow & \cellcolor{blue!36}\textbf{0.61} & \cellcolor{blue!32}0.54 & \cellcolor{blue!31}0.52 & \cellcolor{blue!44}0.73 & \cellcolor{blue!42}0.69 & \cellcolor{blue!48}\textbf{0.80} & \cellcolor{blue!38}\textbf{0.64} & \cellcolor{blue!35}0.58 & \cellcolor{blue!37}0.61 \\
+Car:TurRht & \cellcolor{blue!42}\textbf{0.71} & \cellcolor{blue!21}0.35 & \cellcolor{blue!24}0.40 & \cellcolor{blue!46}0.76 & \cellcolor{blue!43}0.71 & \cellcolor{blue!46}\textbf{0.77} & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!30}0.50 & \cellcolor{blue!35}0.58 \\
+Car:TurLft & \cellcolor{blue!44}\textbf{0.73} & \cellcolor{blue!28}0.46 & \cellcolor{blue!23}0.39 & \cellcolor{blue!47}0.79 & \cellcolor{blue!46}0.77 & \cellcolor{blue!50}\textbf{0.83} & \cellcolor{blue!43}\textbf{0.71} & \cellcolor{blue!35}0.59 & \cellcolor{blue!36}0.60 \\
+AV-Stop & \cellcolor{blue!47}\textbf{0.79} & \cellcolor{blue!46}0.76 & \cellcolor{blue!35}0.59 & \cellcolor{blue!55}0.92 & \cellcolor{blue!57}\textbf{0.95} & \cellcolor{blue!56}0.93 & \cellcolor{blue!49}0.81 & \cellcolor{blue!49}\textbf{0.81} & \cellcolor{blue!43}0.72 \\
+AV-Mov & \cellcolor{blue!14}0.23 & \cellcolor{blue!18}\textbf{0.29} & \cellcolor{blue!12}0.20 & \cellcolor{blue!34}0.56 & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!27}0.45 & \cellcolor{blue!22}0.37 & \cellcolor{blue!26}\textbf{0.44} & \cellcolor{blue!19}0.31 \\
+\midrule
+\textbf{mean} $\pm$ sd (folds) & 0.546 $\pm$ 0.061 & 0.464 $\pm$ 0.034 & 0.382 $\pm$ 0.068 & 0.731 $\pm$ 0.056 & 0.742 $\pm$ 0.052 & 0.695 $\pm$ 0.044 & 0.597 $\pm$ 0.055 & 0.566 $\pm$ 0.040 & 0.510 $\pm$ 0.047 \\
+list $-$ GBM (per fold) & \multicolumn{3}{c}{+0.094 +0.033 +0.122 +0.075} & \multicolumn{3}{c}{-0.017 -0.045 -0.018 +0.036} & \multicolumn{3}{c}{+0.036 +0.009 +0.048 +0.029} \\
+list $-$ Tf. (per fold) & \multicolumn{3}{c}{+0.207 +0.147 +0.191 +0.110} & \multicolumn{3}{c}{+0.051 -0.028 +0.041 +0.082} & \multicolumn{3}{c}{+0.116 +0.061 +0.102 +0.066} \\
+\bottomrule
+\end{tabular}
+\caption{\textbf{ROAD++, all four folds of the 2:1:1 split} (every video is a test video in exactly one fold; perception-only inputs). Budget-matched recall as in Table~\ref{tab:roadpp-detect} (thresholds on the calibration half of val), per head the mean over the four folds; list: R + timing + the uncapped ranked rule list with the noisy-OR score; GBM, Transformer (Tf.): the same atoms. Bottom: mean over heads, mean $\pm$ sd over folds, and the paired difference per fold (folds 0--3).}
+\label{tab:roadpp-folds}
+\end{table}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{l r cccc cccc cccc}
 \toprule
@@ -40,8 +68,8 @@ Car:MovAway & 134 & \cellcolor{blue!22}0.37 & \cellcolor{blue!33}0.55 & \cellcol
 Car:MovTow & 46 & \cellcolor{blue!10}0.17 & \cellcolor{blue!22}0.37 & \cellcolor{blue!26}\textbf{0.43} & \cellcolor{blue!23}0.38 & \cellcolor{blue!10}0.17 & \cellcolor{blue!43}\textbf{0.72} & \cellcolor{blue!38}0.63 & \cellcolor{blue!43}0.71 & \cellcolor{blue!10}0.17 & \cellcolor{blue!33}\textbf{0.55} & \cellcolor{blue!32}0.53 & \cellcolor{blue!31}0.52 \\
 Car:TurRht & 41 & \cellcolor{blue!26}0.44 & \cellcolor{blue!45}\textbf{0.75} & \cellcolor{blue!18}0.30 & \cellcolor{blue!26}0.43 & \cellcolor{blue!26}0.44 & \cellcolor{blue!48}\textbf{0.80} & \cellcolor{blue!44}0.73 & \cellcolor{blue!47}0.78 & \cellcolor{blue!26}0.44 & \cellcolor{blue!44}\textbf{0.73} & \cellcolor{blue!29}0.48 & \cellcolor{blue!36}0.60 \\
 Car:TurLft & 30 & \cellcolor{blue!14}0.23 & \cellcolor{blue!44}\textbf{0.73} & \cellcolor{blue!37}0.61 & \cellcolor{blue!22}0.37 & \cellcolor{blue!14}0.23 & \cellcolor{blue!44}0.73 & \cellcolor{blue!51}\textbf{0.85} & \cellcolor{blue!48}0.80 & \cellcolor{blue!14}0.23 & \cellcolor{blue!41}0.69 & \cellcolor{blue!42}\textbf{0.70} & \cellcolor{blue!34}0.57 \\
-AV-Stop & 54 & \cellcolor{blue!43}0.72 & \cellcolor{blue!45}\textbf{0.76} & \cellcolor{blue!41}0.69 & \cellcolor{blue!17}0.28 & \cellcolor{blue!43}0.72 & \cellcolor{blue!57}\textbf{0.94} & \cellcolor{blue!56}0.93 & \cellcolor{blue!56}0.93 & \cellcolor{blue!39}0.66 & \cellcolor{blue!46}\textbf{0.77} & \cellcolor{blue!46}0.77 & \cellcolor{blue!33}0.55 \\
-AV-Mov & 100 & \cellcolor{blue!14}0.24 & \cellcolor{blue!15}\textbf{0.26} & \cellcolor{blue!12}0.20 & \cellcolor{blue!14}0.24 & \cellcolor{blue!33}0.55 & \cellcolor{blue!36}0.60 & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!23}0.39 & \cellcolor{blue!23}0.38 & \cellcolor{blue!25}\textbf{0.41} & \cellcolor{blue!23}0.38 & \cellcolor{blue!17}0.28 \\
+AV-Stop & 54 & \cellcolor{blue!43}0.72 & \cellcolor{blue!45}\textbf{0.76} & \cellcolor{blue!41}0.69 & \cellcolor{blue!17}0.29 & \cellcolor{blue!43}0.72 & \cellcolor{blue!57}\textbf{0.94} & \cellcolor{blue!56}0.93 & \cellcolor{blue!56}0.93 & \cellcolor{blue!39}0.66 & \cellcolor{blue!46}\textbf{0.77} & \cellcolor{blue!46}0.77 & \cellcolor{blue!34}0.56 \\
+AV-Mov & 100 & \cellcolor{blue!14}0.24 & \cellcolor{blue!15}\textbf{0.26} & \cellcolor{blue!12}0.20 & \cellcolor{blue!14}0.24 & \cellcolor{blue!33}0.55 & \cellcolor{blue!36}0.60 & \cellcolor{blue!41}\textbf{0.68} & \cellcolor{blue!22}0.36 & \cellcolor{blue!23}0.38 & \cellcolor{blue!25}\textbf{0.41} & \cellcolor{blue!23}0.38 & \cellcolor{blue!17}0.29 \\
 \midrule
 \textbf{mean} &  & \cellcolor{blue!21}0.35 & \cellcolor{blue!31}\textbf{0.52} & \cellcolor{blue!26}0.43 & \cellcolor{blue!19}0.31 & \cellcolor{blue!24}0.39 & \cellcolor{blue!43}0.72 & \cellcolor{blue!44}\textbf{0.74} & \cellcolor{blue!40}0.67 & \cellcolor{blue!21}0.36 & \cellcolor{blue!35}\textbf{0.58} & \cellcolor{blue!33}0.55 & \cellcolor{blue!28}0.47 \\
 \bottomrule

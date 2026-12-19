@@ -70,6 +70,14 @@ Columns:
 
 ## Log
 
+- 2026-12-19 (rph_f1-f3 on felis, rph_fold_tf on DGX-G; ROAD++ 2:1:1 all 4 folds, d3hpssofcn, 8 heads; table
+  tab:roadpp-folds): budget-matched recall, mean +- sd over folds, R + T + noisy-OR list / GBM / Transformer:
+  @.25 .546+-.061 / .464+-.034 / .382+-.068; @1 .731+-.056 / .742+-.052 / .695+-.044; area .597+-.055 / .566+-.040 /
+  .510+-.047. Paired list - GBM per fold: area +.036 +.009 +.048 +.029 (4/4 ahead), @.25 +.094 +.033 +.122 +.075 (4/4),
+  @1 -.017 -.045 -.018 +.036 (tie / slightly behind). List - Tf: area +.06 .. +.12 (4/4). Per head (area, mean of
+  folds): rules ahead TurRht .68/.50, TurLft .71/.59, MovTow .64/.58, Brake .45/.42; tie AV-Stop .81/.81; GBM ahead
+  MovAway .64/.69, AV-Mov .37/.44, Stop .47/.50. Conclusion: rules beat GBM and Transformer at low FA and on the
+  area, tie at 1 FA/min.
 - 2026-12-18 (rph_cov, list coverage diagnosis, d3hpssofcnd, 8 heads, 629 test onsets): R or a list rule reaches 516
   (82%; GBM at its budget-1 threshold detects 436 of them); the other 113 are reached only by mined rules dropped on
   val - trivial prefixes (veh.any:h>0.01) or scattered one-off rules, no common family - and the GBM detects only 23 of
