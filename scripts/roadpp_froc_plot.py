@@ -44,7 +44,7 @@ def main():
     ap.add_argument("--folds", default="0,1,2,3")
     ap.add_argument("--out", default="docs/paper/fig_roadpp_froc.pdf")
     ap.add_argument("--xmax", type=float, default=1.0)
-    ap.add_argument("--rules", default="d3hpssofcn,d3hpssofcnd,d3hpssofcnq",
+    ap.add_argument("--rules", default="d3hpssofcnl,d3hpssofcnlq,d3hpssofcn,d3hpssofcnd,d3hpssofcnq",
                     help="settings of the rules' curve, first found wins (e.g. d3hpssofcnlq,d3hpssofcnl: log list cut)")
     a = ap.parse_args()
     import matplotlib

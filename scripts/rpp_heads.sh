@@ -52,7 +52,7 @@
 # VIZ_TP=<n> (2026-12-17): detected onsets (success examples), one per rule of R first; VIZ=0 VIZ_TP=8: successes only
 set -u
 cd "$(dirname "$0")/.."
-MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"d3hpssofcn"}; PAR=${PAR:-8}
+MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"d3hpssofcnl"}; PAR=${PAR:-8}
 # (2026-12-18) default setting: semantic states + order, the uncapped rule list, budget thresholds on a held-out
 # calibration half of val (d3hpssofc: mean area .570 vs GBM .548 on the 8 main heads; test FA within the budgets)
 VIZ=${VIZ:-}; VIZ_TP=${VIZ_TP:-}; QUICK=${QUICK:-}; COV=${COV:-}; WORKERS=${WORKERS:-24}; SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}

@@ -638,7 +638,8 @@ def gate_table(runs, full=("d3hpsso", "d3hps"), gate="d3hpsg", label="tab:roadpp
 
 
 def fold_table(sync, folds=(0, 1, 2, 3), s=("d3hpssofcn", "d3hpssofcnd", "d3hpssofc"),
-               s_fill=("d3hpssofcn", "d3hpssofcnd", "d3hpssofcnq"), label="tab:roadpp-folds"):
+               s_fill=("d3hpssofcnl", "d3hpssofcnlq", "d3hpssofcn", "d3hpssofcnd", "d3hpssofcnq"),
+               label="tab:roadpp-folds"):
     """(2026-12-19) The main comparison over the 4 folds of the 2:1:1 split (every video a test video once): per head
     the budget-matched recall at 0.25 / 1 FA/min and the area over (0, 1], mean over folds, for R + T + list, GBM,
     Transformer; the last rows: mean over heads (mean +- sd over folds) and the paired difference list - baseline
