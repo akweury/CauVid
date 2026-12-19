@@ -70,6 +70,11 @@ Columns:
 
 ## Log
 
+- 2026-12-19: recall-FA curves instead of two budgets (the user): prim_rules BUDGETS dense (0.01 .. 1.5, 13 val-chosen
+  operating points per system; was 0.25 / 0.5 / 1 / 1.5); scripts/roadpp_froc_plot.py -> docs/paper/fig_roadpp_froc.pdf
+  (mean over heads +- sd over folds, and per head). From the existing 4-point runs (interpolated below 0.25): rules
+  above GBM from ~0.05 to ~0.75 FA/min (at 0.1: .31 vs .25; 0.25: .55 vs .46; 0.5: .65 vs .63), crossing near 0.8,
+  1.0: .73 vs .74; Transformer below both everywhere. Dense-budget reruns of the 4 folds pending.
 - 2026-12-19 (pending, rph_gap + gap_viz): visualise the three heads where the GBM leads over 4 folds (MovAway, AV-Mov,
   Car:Stop): prim_rules --pr_gap_cases (default on) records per test onset the detection of R + T + list and of the GBM
   at their budget-1 val thresholds, the list rules firing in the window and the GBM's top-gain atoms on at its best

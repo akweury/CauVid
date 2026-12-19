@@ -198,7 +198,9 @@ WINDOW = int(os.environ.get("PR_WINDOW", 5))          # --pr_window (frames pred
 LEAD0 = int(os.environ.get("PR_MIN_LEAD", 0))        # the target window [o - LEAD0 - WINDOW, o - LEAD0) (--pr_min_lead)
 NEG_BEFORE, NEG_AFTER, NEG_STRIDE = 10, max(20, WINDOW + LEAD0), 2      # spawned workers see it too)
 LEADS_S = (0.5, 1, 2, 3, 4, 5)                        # tolerances of the prediction-horizon report (s)
-BUDGETS = (0.25, 0.5, 1.0, 1.5)                       # false alarms per minute of the fixed-budget comparison
+# false alarms per minute of the fixed-budget comparison; (2026-12-19, the user: recall-FA curves, not two points)
+# a dense grid - every budget is one val-chosen operating point per system (the curve's measured points)
+BUDGETS = (0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5)
 LABEL_DELAY = int(os.environ.get("PR_LABEL_DELAY", 0) or 0)   # --pr_label_delay (2026-12-15; the workers read the env):
                         # the head's label series shifted this many frames later - detection of the current state: an
                         # alarm in [o + D - lead, o + D) detects the onset o (D = lead = 20: the first 2 s of the action)
