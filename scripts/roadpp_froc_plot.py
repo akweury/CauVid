@@ -19,11 +19,10 @@ SYS = [("rules (R+T+list)", "list", "#257de0"), ("GBM", "base", "#f47230"), ("Tr
 INK, INK2 = "#191919", "#666666"
 
 
-def curves(sync, folds, grid):
+def curves(sync, folds, grid, s_fill=("d3hpssofcn", "d3hpssofcnd", "d3hpssofcnq")):
     """{(fold, head, key): recall over grid}, {(fold, head, key): [test FA of the measured points]}"""
     C, P = {}, {}
     s = ("d3hpssofcn", "d3hpssofcnd", "d3hpssofc")
-    s_fill = ("d3hpssofcn", "d3hpssofcnd", "d3hpssofcnq")
     for f in folds:
         rr = T.collect(sync, f"s211f{f}")
         for h in T.HEADS:
@@ -45,13 +44,15 @@ def main():
     ap.add_argument("--folds", default="0,1,2,3")
     ap.add_argument("--out", default="docs/paper/fig_roadpp_froc.pdf")
     ap.add_argument("--xmax", type=float, default=1.0)
+    ap.add_argument("--rules", default="d3hpssofcn,d3hpssofcnd,d3hpssofcnq",
+                    help="settings of the rules' curve, first found wins (e.g. d3hpssofcnlq,d3hpssofcnl: log list cut)")
     a = ap.parse_args()
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     folds = [int(x) for x in a.folds.split(",")]
     grid = np.linspace(0.0, a.xmax, 201)[1:]
-    C, P = curves(a.sync, folds, grid)
+    C, P = curves(a.sync, folds, grid, tuple(a.rules.split(",")))
     plt.rcParams.update({"font.size": 9, "axes.edgecolor": INK2, "axes.labelcolor": INK, "xtick.color": INK2,
                          "ytick.color": INK2, "axes.spines.top": False, "axes.spines.right": False})
     fig = plt.figure(figsize=(10.5, 4.2))
@@ -67,7 +68,9 @@ def main():
         m, sd = M.mean(0), (M.std(0, ddof=1) if len(M) > 1 else np.zeros(M.shape[1]))
         ax.fill_between(grid, m - sd, m + sd, color=col, alpha=0.15, lw=0)
         ax.plot(grid, m, color=col, lw=2, label=f"{name} ({len(M)} folds)")
-        rows.append((name, [float(np.interp(b, grid, m)) for b in (0.1, 0.25, 0.5, 1.0)]))
+        rows.append((name, [float(np.interp(b, grid, m)) for b in (0.02, 0.05, 0.1, 0.25, 0.5, 1.0)],
+                     [float(np.interp(b, grid, sd)) for b in (0.02, 0.05, 0.1, 0.25, 0.5, 1.0)], float(M.mean(1).mean()),
+                     float(M.mean(1).std(ddof=1)) if len(M) > 1 else 0.0, M))
     ax.set_xlabel("test false alarms per minute")
     ax.set_ylabel("event recall (mean over 8 heads)")
     ax.set_xlim(0, a.xmax)
@@ -95,9 +98,15 @@ def main():
     fig.savefig(a.out, bbox_inches="tight")
     fig.savefig(a.out[:-4] + ".png", dpi=160, bbox_inches="tight")
     print(f"[froc] -> {a.out}")
-    print("recall at FA/min 0.1 / 0.25 / 0.5 / 1 (mean over heads and folds):")
-    for name, v in rows:
-        print(f"  {name:18s} " + " / ".join(f"{x:.3f}" for x in v))
+    print("recall at FA/min 0.02 / 0.05 / 0.1 / 0.25 / 0.5 / 1 (mean over heads and folds, +- sd over folds); area")
+    for name, v, sd, ar, asd, M in rows:
+        print(f"  {name:18s} " + " / ".join(f"{x:.3f}+-{y:.3f}" for x, y in zip(v, sd)) + f"; area {ar:.3f}+-{asd:.3f}")
+    if len(rows) > 1:       # paired per fold (rules - other): crossing points
+        for name, v, sd, ar, asd, M in rows[1:]:
+            D = rows[0][5] - M
+            cross = grid[np.nonzero(np.diff(np.sign(D.mean(0))))[0]]
+            print(f"  rules - {name}: area per fold " + " ".join(f"{x:+.3f}" for x in D.mean(1)) +
+                  f"; mean curve crosses at FA/min {np.round(cross, 3).tolist()}")
     print("operating points per run (mean):", {k: round(v, 1) for k, v in npts.items()})
 
 
