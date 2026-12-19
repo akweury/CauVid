@@ -48,7 +48,7 @@ def uids_of(job):
                if "tube_uid" in a}
 
 
-def _wrap(s, n=34):
+def _wrap(s, n=48):
     out, cur = [], ""
     for w in s.split(" "):
         if len(cur) + len(w) + 1 > n and cur:

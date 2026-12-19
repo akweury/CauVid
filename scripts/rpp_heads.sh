@@ -141,6 +141,7 @@ job() {   # job <setting> <head>
     # (2026-12-18) on the calibrated default: n = the list's evidence summed (noisy-OR over clusters of near-duplicate
     # rules); ky = + the ego's kinematics and yaw rate (all atom families on)
     d3hpssofcn)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1 --pr_calib_frac 0.5 --pr_list_score noisyor" ;;
+    d3hpssofcnl)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1 --pr_calib_frac 0.5 --pr_list_score noisyor --pr_list_tau_log True" ;;
     d3hpssofcky) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_states $STATES --pr_st_order True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1 --pr_calib_frac 0.5 --pr_ego_kin True --pr_ego_yaw True" ;;
     d3hpslt)  X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test diag" ;;
     d3hpslta) X="--pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True --pr_lit_test apply" ;;

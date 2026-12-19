@@ -3072,9 +3072,18 @@ def list_budgets(val_s, test_s, args, budgets=BUDGETS, n_theta=24, n_tau=40):
     if len(v_):                 # as timed_budgets: R + timing above its lowest armed score
         ths += [float(t) for t in np.unique(np.quantile(v_, np.linspace(0.0, 0.995, n_theta))) if t > v_.min()]
     lv = np.concatenate([sl[sl >= 0] for _s, _u, sl, *_r in val_s]) if val_s else np.zeros(0)
-    taus = np.unique(np.round(lv, 3)) if len(lv) else np.zeros(0)
-    if len(taus) > n_tau:
-        taus = np.unique(np.quantile(taus, np.linspace(0.0, 1.0, n_tau)))
+    if getattr(args, "pr_list_tau_log", "False") == "True" and len(lv):
+        # (2026-12-19) cut candidates on -log(1 - score): a noisy-OR score saturates near 1 and rounding to 3
+        # decimals merges 0.999 .. 0.99999 into two cuts; the log scale keeps them apart
+        z_ = -np.log1p(-np.clip(lv, 0.0, 1.0 - 1e-9))
+        zs = np.unique(np.round(z_, 2))
+        if len(zs) > n_tau:
+            zs = np.unique(np.quantile(zs, np.linspace(0.0, 1.0, n_tau)))
+        taus = np.unique(-np.expm1(-zs))
+    else:
+        taus = np.unique(np.round(lv, 3)) if len(lv) else np.zeros(0)
+        if len(taus) > n_tau:
+            taus = np.unique(np.quantile(taus, np.linspace(0.0, 1.0, n_tau)))
     taus = [np.inf] + [float(t) for t in sorted(taus, reverse=True)]
     cv = [(th, tau, acc_at(val_s, th, tau)) for th in ths for tau in taus]
     out = []
@@ -4010,6 +4019,9 @@ def main():
     parser.add_argument("--pr_list_score", type=str, default="max", choices=["max", "noisyor"],
                         help="(2026-12-18) the list's frame score: the best firing rule's precision (max) or the "
                              "evidence of all firing rules, 1 - prod(1 - p) over clusters of near-duplicates (noisyor)")
+    parser.add_argument("--pr_list_tau_log", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-19) the list's cut candidates on the -log(1 - score) scale (a saturated noisy-OR "
+                             "score near 1 keeps distinct cuts) instead of the score rounded to 3 decimals")
     parser.add_argument("--pr_list_dedup", type=float, default=0.8,
                         help="with --pr_list_score noisyor: rules whose detected onsets overlap this much (Jaccard) "
                              "are one cluster (one piece of evidence)")
