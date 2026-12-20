@@ -7646,9 +7646,12 @@ def main():
                 for p_, armed, u, o_, a_ in vals:
                     accR = [x + y for x, y in zip(accR, event_counts(u, o_, a_, args.pr_episode_gap, args.pr_event_lead))]
                 faR = accR[1] / max(accR[4] / FPS / 60, 1e-9)
-                allp = np.concatenate([p_[armed] for p_, armed, *_r in vals if armed.any()])
-                best_t = None
-                for th in np.unique(np.quantile(allp, np.linspace(0.0, 0.99, 60))):
+                ap_ = [p_[armed] for p_, armed, *_r in vals if armed.any()]
+                allp = np.concatenate(ap_) if ap_ else np.zeros(0)
+                # (2026-12-21) R never fires on the calibration videos (e.g. one narrow rule): the corrector gets a
+                # threshold no score reaches (R + T alarms nothing), so the test pass, the list and the budgets still run
+                best_t = None if len(allp) else (2.0, 0)
+                for th in (np.unique(np.quantile(allp, np.linspace(0.0, 0.99, 60))) if len(allp) else []):
                     acc = [0, 0, 0, 0, 0]
                     for p_, armed, u, o_, a_ in vals:
                         acc = [x + y for x, y in zip(acc, event_counts(armed & (p_ >= th), o_, a_, args.pr_episode_gap,
