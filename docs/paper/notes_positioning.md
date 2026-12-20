@@ -258,3 +258,83 @@ different questions:
 - Not claimed: sim-to-real transfer of rules (P1 never run; not needed for this story).
 Consequence: stop tuning ROAD++ accuracy (remaining gap AV-Mov / MovAway is a ranking problem; returns are small);
 the ROAD++ time goes to steps 5-7, which are a week behind the timeline.
+
+## 13. The shortcut problem is a search problem (the user, 2026-12-20)
+
+The user's motivation for the shortcut benchmarks: in complex scenes the beam search must keep the causal
+(ground-truth) rule alive and not prune it early. The rules that survive instead score higher while short (higher
+F1, more correlated with the positives) but have no potential to become a true rule: correlation, not the logical
+relation.
+
+Consequences (proposal):
+- The main metric is survival of the true rule through the search (candidate / kept / R, its child rank per depth,
+  the beam width needed), final accuracy second. Earlier results already show the failure mode: sumo_conf2 eps .1
+  the true rule ranked 1621 / 2215 children of "near" and was never generated (notes_search_pruning.md sec. 1);
+  CLEVR-Hans3 class 1 the true rule was never a candidate (crowding-out), recovered only post hoc by literal queries.
+- CLEVR H3 / H7 final-accuracy results (queries ~ Occam ~ random) measured the selection, not the search: the
+  shortcut there is an extra, removable literal.
+- A benchmark must have: (a) the true rule's short prefixes weak (each literal alone low F1, precise only as the
+  full conjunction); (b) a shortcut prefix with high F1 at depth 1-2 whose false positives no refinement can remove
+  (rho < 1 or inseparable negatives), so it fills the beam without leading anywhere.
+- Method: strict dominance pruning only removes dominated children; it does not remove an undominated high-F1
+  shortcut prefix. Needed: a notion of potential - (i) a refinability bound (a prefix whose false positives have
+  exact twins among its true positives over the reachable atoms cannot become precise), (ii) interventions on a
+  prefix's literals during the search (is this literal a cause?) so non-causal prefixes free their beam slots.
+- Experiment: survival vs beam width for beam (Wilson / F1), + strict dominance, + potential bound, +
+  intervention-guided pruning, on sumo_conf2 (rho, eps), CLEVR (a substitutive / deep-rule variant), ROAD++ R1.
+
+## 14. The essence (the user, 2026-12-20): images -> video, plus the problems carried over or new
+
+The user: the substance is to extend the earlier static-image reasoning work (αILP / NeSy-π / GRM) to video, and to
+solve the problems that (a) were left open in images, (b) were carried into video and got worse, (c) are new in video.
+
+Proposed map (to confirm with the user which open image problems are meant):
+
+| problem | (a) open in images | (b) worse in video | (c) new in video | our answer / status |
+|---|---|---|---|---|
+| beam search prunes the true rule early (myopic scoring, crowding-out) | yes: αILP / NeSy-π beam over clauses by score; CLEVR-Hans3 class 1 true rule never a candidate | yes: cuts x windows -> thousands of near-copies (conf2: rank 1621 / 2215) | - | strict dominance (guarantee), representative slots; potential bound / intervention-guided pruning open |
+| shortcuts / confounding | yes: CLEVR-Hans fixed by human feedback on explanations (XIL) | yes: causes and distractors co-occur in traffic | re-simulation possible: ask the world, not a person | observation first, interventions only for true ties (conf2, R1, CLEVR H3 / H7) |
+| where predicates come from | NeSy-π invents on αILP | invented predicates may encode the confounder | - | primitives + invention; never hand-given rules |
+| many objects | GRM groups; αILP grounding ~5 objects | yes: many agents per frame | - | selectors / binding, paper B |
+| time: when, not only whether | - | - | yes | temporal atoms, R + T, FA budgets (ROAD++: rules > GBM at low FA, 4 folds) |
+| perception noise | per-image errors | accumulates over time, flips whole videos | label timing noise | eps model, perception-only inputs, detection window |
+
+Consequence for the narrative: the search problem is the clearest "left open in images, amplified in video" item; a
+static-image result (CLEVR) where the same search fix recovers a pruned true rule shows the fix is not video-only.
+
+## 15. The two open problems from images (the user, 2026-12-20)
+
+The user names the two problems left open by the static-image work:
+1. **Expressible but not found.** The true rule can be written with the existing predicates, but the search does not
+   reach it: it is pruned early (myopic scoring; crowding-out).
+2. **Not expressible.** The predicates cannot separate the positives from the negatives; this needs predicate
+   invention (NeSy-π's question, now in video).
+
+Proposed links (to confirm):
+- One diagnosis separates the two per failure: is there a short precise rule over the current predicates?
+  Synthetic benchmarks: the ground-truth rule written in the predicates (audit refs) - candidate / kept / rank =
+  problem 1; missing atoms or its pooled precision < hp = problem 2. Real data: prefixes whose false positives have
+  exact twins (same atoms) among their true positives can never become precise = problem 2 for that prefix.
+- The two interact: invented predicates enlarge the language and worsen crowding (problem 1); an invented predicate
+  can encode the confounder (a shortcut) - the interventions test it like any literal.
+- Problem 1's dead ends define problem 2's task: a prefix with high coverage whose FPs cannot be separated by any
+  existing atom marks where a new predicate is needed (invent a predicate that splits its TPs from its FPs).
+- Evidence so far. Problem 1: conf2 eps .1 (rank 1621 / 2215), CLEVR-H3 class 1. Problem 2: ROAD++ AV-Mov / MovAway
+  (the list fires on negatives with the same scores: a ranking gap no cut can fix), Car:Stop / AV-Mov both-miss
+  onsets with nothing in the atoms, CLEVR-H7 class 6 (needs negation / exception), SUMO v8 (atoms lack the abstract
+  variable, e.g. distance to the stop line: Car:Jun AP .48 -> .78 with it).
+
+## 16. Paper topic from the existing work (agreed 2026-12-20): detection, not forecasting
+
+Topic (the user agreed): NeSy rule learning from static images to video - interpretable temporal rules on real
+driving video; the search problem (problem 1) as the method contribution; predicate invention (problem 2) and
+interventions as analysis / small cases.
+
+The user's correction: on ROAD++ we only do **detection** (alarm within the first 2 s of the annotated action, label
+delay 20; early alarms count up to MAX_EARLY); **forecasting failed**. Evidence (2026-12-15/16, all models): alarm
+window forecast [-4, -2) s GBM recall@1 .13, anticipate [-2, 0) .30, detect [0, +2) .63 (rules .09 / .15 / .22 then);
+alarms >= 2 s before AV-Stop: recall 0 for rules and GBM even with 3D; Transformer forecast .02 @0.25. So the paper
+says "event detection" (online, from perception, at fixed FA budgets), not "early warning"; the forecasting failure is
+reported as a property of the data / perception (nothing in boxes + 3D predicts the action 2-4 s ahead, for every
+model), which motivates detection. Title draft: "Learning Interpretable Temporal Rules for Event Detection in
+Driving Video".
