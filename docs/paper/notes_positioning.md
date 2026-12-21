@@ -333,8 +333,265 @@ interventions as analysis / small cases.
 The user's correction: on ROAD++ we only do **detection** (alarm within the first 2 s of the annotated action, label
 delay 20; early alarms count up to MAX_EARLY); **forecasting failed**. Evidence (2026-12-15/16, all models): alarm
 window forecast [-4, -2) s GBM recall@1 .13, anticipate [-2, 0) .30, detect [0, +2) .63 (rules .09 / .15 / .22 then);
-alarms >= 2 s before AV-Stop: recall 0 for rules and GBM even with 3D; Transformer forecast .02 @0.25. So the paper
+Transformer forecast .02 @0.25. (CORRECTED 2026-12-21: the earlier 'alarms >= 2 s before AV-Stop: recall 0' came from runs with an empty detection window - an artifact; AV-Stop IS forecastable, GBM .70 at [-4,-2) s; all forecasting evidence is from label-input runs on the main split, perception-only forecasting was never run.) So the paper
 says "event detection" (online, from perception, at fixed FA budgets), not "early warning"; the forecasting failure is
 reported as a property of the data / perception (nothing in boxes + 3D predicts the action 2-4 s ahead, for every
 model), which motivates detection. Title draft: "Learning Interpretable Temporal Rules for Event Detection in
 Driving Video".
+
+## 17. ICML readiness (2026-12-21): simulated review panel + verification
+
+Question (the user): how far from the ICML bar, if the claim is "the rules' area beats the GBM and the Transformer"?
+
+Panel (4 simulated reviewers: NeSy / video / rigor / AC, plus a literature search): all 4 weak reject (2/5),
+accept ~.09-.12 now, ~.22-.30 after their top 3 fixes. Every reviewer's first point: the winning system is not the
+interpretable one (R + T alone area .36 vs GBM .57; the lead comes from a noisy-OR list of ~28 rules at 0.25 FA/min
+and ~146 at 1 FA/min). Next: search novelty vs relevancy pruning (Garriga et al. 2008) / DSSD / optimistic-estimate
+branch-and-bound; self-defined task and metric, in-house untuned baselines; 4 folds, no CIs; thin synthetic evidence.
+
+Verification (code / logs / synced runs; details in benchmark_envs.md 2026-12-21) found problems that come BEFORE
+the reviewers' points:
+1. The +.05 area lead over the GBM is mostly a readout artefact: GBM probabilities saturate at exactly 1.0 on
+   TurRht / TurLft / MovTow (10 of 32 runs), the GBM grid stops at the 99.95% quantile, and only the list got the
+   log-scale cut fix. Without those 10 runs: list .592 vs GBM .594. The turn heads and MovTow keep a lead under
+   every readout tried, so a real low-FA lead may remain there; unknown until the GBM is re-read with log-odds.
+2. Folds 1-3 use the fold-0 state detectors (test labels of folds 1-3 trained / thresholded them): not clean CV.
+3. --pr_no_labels still lets annotated Stop labels into the box-based ego speed where Waymo speed is missing.
+4. "Perception-only" is oracle perception (annotated boxes / tubes / classes, Waymo labelled 3D, label-trained
+   st_* detectors).
+5. Every fold's test set was used for design decisions; head set chosen after results.
+
+So the honest answer: the premise "rules beat the GBM on area" is not established yet. The gap to ICML is not only
+"more experiments" but (a) a fair, clean, frozen rerun, and then (b) a headline that survives it.
+
+### Plan (code by Claude, runs by the user; freeze 2027-01-10)
+
+P0 - fair and clean comparison (code this week; one frozen 4-fold rerun):
+- GBM, Transformer and the timing corrector scored by log-odds; threshold candidates log-spaced at the top, no
+  99.95% cap (the same resolution as the list). Report the number of operating points per model.
+- state_detect per fold; rpp_heads.sh derives STATES from FOLD.
+- No label use in ego_speed_boxes under --pr_no_labels.
+- Baselines: early stopping / a small grid on val_sel by video (the rules also use val_sel), 3 seeds; GBM features
+  chosen on val (ky on if it helps the GBM on val).
+- Then freeze every setting and rerun 4 folds x 8 heads (+ AV-TurLft, which passes the head rule; pedestrian heads in
+  the appendix with the same setting) for rules, GBM, Transformer.
+
+P1 - make "interpretable" measurable:
+- Size frontier: recall@{.05, .25, 1} and area vs number of rules per head (R + T + top-k list, k = 0..all).
+- Interpretable baselines at matched size on the same atoms: L1-logistic over the same kept rules (RuleFit-style),
+  L1-logistic over atoms, shallow GBM (depth 2, few trees); RIPPER if cheap.
+- Rules fired per alarm; 2-3 current rules per head with clips; frame AP for all systems.
+- Report T (the corrector is an HGB) honestly, or show R + list without T.
+
+P2 - make the method claim stand:
+- Search ablation on 4 folds of the frozen rerun; drop the cached "search s" column.
+- Survival vs width on conf2 (rho x eps, 3 data seeds, children 20-300): true rule in candidates / kept / final R
+  for plain beam vs strict dominance; CLEVR-H3 dominance on / off (it failed WITH dominance: parent-level crowding,
+  report as a limit).
+- State our own lemma (r <= g implies r&a <= g&a) and where it breaks (max length, bindings); position against
+  relevancy (Garriga 2008 Lemma 6), DSSD (soft cover redundancy), optimistic-estimate B&B (size / runtime argument
+  or a depth-3 comparison on conf2).
+
+P3 - claims hygiene: rename the inputs ("label-free inputs from annotated boxes and tracks"); fix the
+tab_roadpp_det.tex captions; fold 0 = development fold; video-clustered bootstrap CIs; means with / without the AV
+heads; drop the forecasting claim of sec. 16 or run perception-only f3hp once; cite TILR, ASAL+NeSyA on ROAD,
+NS-TPP, TELLER, PSDS, ODAS, ROAD-R, ROAD-Waymo; update stale notes_search_pruning.md.
+
+Optional, strongest rigor fix if compute allows: a fresh 2:1:1 partition (make_split --seed 1, its own state
+detectors) run once with frozen settings as the confirmatory result.
+
+Decision point after the P0 GBM re-read:
+- lead survives on the maneuver heads at low FA -> headline "compact temporal rules match a GBM on the same inputs
+  and win where alarms must be rare", with the size frontier;
+- lead vanishes -> headline "K readable rules match a GBM on the same inputs and beat a Transformer; the search fix
+  is what makes them match (plain beam -.03, collapse at 40 children)". ICML is then a long shot; keep the paper but
+  consider a NeSy / KR / data-mining venue.
+
+### Schedule from the remedy-effort check (2026-12-21; code ~45 h on the critical path + ~30 h off it by Claude, server by the user)
+
+Critical path: label fix (F3) -> state detectors per fold (after F3, new out dir, both partitions) -> code freeze
+with every hook in (log-odds readout, baseline tuning, size frontier, per-alarm size, no-T rows, interpretable
+baselines, per-video list counts, search counters) -> one frozen rerun -> decision -> search ablation + lockbox.
+
+| when | code (Claude) | server (the user) |
+|---|---|---|
+| 12-22 | F1 log-odds readout (GBM / Tf / T / list theta grid; bounded map 0.5+atan(z)/pi keeps the sentinels), F3 | preview: 32 hgb runs with F1 only, same atoms (~2 h wall) -> first answer to "does the lead survive?"; conf2 data seeds 1-2 (unattended) |
+| 12-23 | F2 (STATES from the split stem), S3 CLEVR flags | state_detect x 8 (s211 f0-3 + s211s1 f0-3) into a new dir; CLEVR-H3 on/off grid (< 1 h) |
+| 12-23..12-28 | F4 baseline val_sel early stopping + small grid (Tf 3 seeds), F5 GBM ky column, I1 k-loop, I2 per-alarm size, I7 no-T rows, I3 L1-over-kept-rules / L1-atoms / shallow GBM, S7 per-video list rows, S1 counters, S5 flag (inert), S4 exact depth-2 miner (conf2), toy tests | conf2 survival traces (54 runs give the candidate curve at all widths) + kept / R at 2 widths |
+| 12-29 | freeze | short GPU debug on f0 (2 heads), then the frozen rerun overnight: 4 folds x 9 heads, rules + GBM + Tf (+ peds) |
+| 12-31..01-01 | read the rerun -> headline decision | search ablation, 5 variants x 4 folds, cache off (~6-10 h wall) |
+| 01-02..01-03 | bootstrap script | lockbox partition s211s1 (same code, read once); optional S5 row, S8 forecasting |
+| 01-04..01-10 | tables, figures | reruns of failed cells only; buffer |
+
+Dropped: RIPPER (not in the image), true per-frame GRU / TCN (12-20 h, risky). Optional: GRU over window tokens.
+
+Update 2026-12-22 (rph_sa3, 4-fold preview): at 150 children the plain beam is only -.020 area (3/4 folds, not
+significant over head x fold cells); with 40 children it collapses (-.060 vs the method at 40, 27/32 cells, p 1e-5),
+while the method loses only -.012 going from 150 to 40. So the ROAD++ evidence for problem 1 is width robustness,
+not a gain at the default width. S1 after the freeze becomes: method vs plain beam at 20 / 40 / 80 / 150 children
+(4 variants more than now: widths 20 and 80 for both), no relaxed / no-seeds rows.
+
+## 18. Positioning after the parity finding (2026-12-22; panel of 5 proposals x 3 judges)
+
+The user: the GBM now looks as good as (or better than) the rules; how to position the paper in the αILP / NeSy-π /
+GRM line, extended to video and real data, and how to handle the limited annotation types of real data?
+
+Proposals: search (problem 1 as the method), audit (rules reveal artefacts), sim+real (correctness where truth
+exists), shift / scarcity (metadata environments, learning curves), concepts (annotations as neural-predicate
+vocabulary). Judges (NeSy reviewer, ML area chair, line advisor) agree: spine = search, problem 2 measured via
+concepts + a per-onset miss taxonomy; shift and audit as headlines rejected (prior evidence negative or circular).
+
+**One-line positioning.** The value of rules is not higher accuracy (parity with a GBM on ROAD++) but that they produce
+an object that can be checked and attributed: the hypothesis. The paper measures the two failures left open by
+image NeSy rule learning, amplified in video: "expressible but not found" (problem 1, method) and "not expressible"
+(problem 2, measured). Working title: "Expressible but Not Found, or Not Expressible? Learning Temporal Rules from
+Images to Driving Video".
+
+**Axes where rules are measured (black boxes have no counterpart or do not move):**
+1. Survival of the true rule through the search vs width (SUMO conf2 + V1g, 3 data seeds; CLEVR; random rules
+   planted on real ROAD++ atoms) + an exact depth-2 top-k (crowding comes from the objective; re-rank under F1 /
+   WRAcc too). ROAD++: area vs width 20 / 40 / 80 / 150 with a size-matched list control (+ nd-40 / ns-40 rows).
+2. Per-onset attribution of every miss: search-loss / selection-loss / language-loss (exact <= 2-literal check: no
+   precise short rule exists) / perception-loss (the GBM misses it too); validated in SUMO where the missing
+   predicate is known. The exact miner serves both 1 and 2.
+3. Concept leverage: better predicates help the compact rules (fold 0, older setting: R+T .317 -> .411 with st_*;
+   SUMO oracle predicates close 43-49% of the gap for rules, AtomFormer ~0). Call it a compactness effect, not new
+   information; confirm on 4 clean folds with a concepts on / off arm (no new code), crossed with width 40 / 150.
+4. Interventions fix what survived: one downstream table on conf2 (2 do-pairs; method vs plain beam at narrow
+   width; GBM / Transformer with the same pairs). Paper A keeps the rest.
+Accuracy: parity at FA budgets after the fair rerun + size frontier vs matched-size interpretable baselines (L1
+over rules / atoms, shallow GBM, concept-bottleneck readout = L1 over st_*).
+
+**Limited annotation types:**
+- Annotations are vocabulary, not rule supervision: head onsets = targets; other action / location labels only
+  train the st_* neural predicates (per fold, own label FAMILY excluded, no track-age input), never atoms. This is
+  αILP's design (perception modules trained on annotated attributes, rules over them) with concepts over time.
+- No ground-truth rules: correctness claimed only where truth exists (SUMO, CLEVR, planted rules); real data
+  carries parity, width robustness and per-onset attribution.
+- No interventions on real data: output equivalence sets flagged tied (data cannot separate) vs pruned (search
+  failure); interventions only in SUMO.
+- Label-timing noise: detection window + event-level scoring. Few heads: pool 8 heads, video-clustered CIs.
+- Oracle perception named honestly. Leakage risk: 7 of 8 MovTow rules use st_IncomLane@[20-40) (possibly the
+  detector version of the removed label-timing shortcut) -> family-out and no-age detector controls, decided BEFORE
+  the per-fold detectors are trained (train both variants then).
+- Free appendix: city / time-of-day slices (scripts/city_split.py -> video_env.json; sf 409 / phx 284 / other 105
+  segments, day 647 / night 79 / dawn-dusk 72) for budget adherence and per-rule precision spread.
+
+**Line continuity.** αILP (perception modules + beam clause search) -> st_* concepts + width-robust temporal search;
+NeSy-π (invention) -> the language-loss onsets and dead-end prefixes are the target list for invention; GRM
+(grouping) -> common-fate groups (queues) as future work.
+
+**Kill list (do not claim):** rules more accurate than the GBM (incl. the .621 vs .570 lead); "a few readable rules
+match a GBM" (R+T .36; parity needs the ~650-rule noisy-OR list = a rule ensemble); search gain at the default
+width; seed slots as headline (unless 3 seeds + V1g reproduce); the fix carries over to images (CLEVR-H3 limit);
+CLEVR-H7 queries; young-track avoidance as a virtue (before the E0 log check; no age atom in the language);
+'perception-only'; forecasting; shift / small-data as headline (SUMO no small-data gain, PHX R empty, winner's
+curse); planted-artefact audit contest; sim-to-real transfer and noise-axis calibration; Gestalt groups before the
+freeze; T as a contribution; scalability vs αILP beyond one sentence (paper B).
+
+**Extra work beyond the sec. 17 schedule (~2-3 code days, ~1 server night):** leakage controls (before 12-23);
+concepts on / off arm x width in the frozen rerun; miss taxonomy on top of the exact miner + SUMO validation;
+size-matched control; concept-bottleneck readout; nd-40 / ns-40; E0 log check; env slices on the per-video hook.
+Cut order if late: planted rules -> permutation null -> SUMO taxonomy validation -> concept x width beyond 40 / 150.
+
+**Go / no-go ~01-05 for ICML:** (a) 3-seed survival curves clean and the exact top-k confirms objective-level
+crowding; (b) width robustness survives the size-matched control; (c) parity holds under the fair rerun (or the gap
+is inside the CI); (d) concept leverage replicates on clean folds without leakage. Otherwise NeSy / KR / IJCAI /
+ECML-PKDD journal track / TMLR (check deadlines).
+
+## 19. What an ICML-level positioning would need (discussion 2026-12-22, proposal, not decided)
+
+The user: if the positioning may change, what topic / results would meet the ICML bar?
+
+ICML NeSy / interpretability papers usually have: one claim for a general ML reader (not domain-bound), a formal
+result or a surprising well-analysed finding, evidence across domains with seeds / CIs, strong accepted baselines.
+Sec. 18 is weak on all four (driving-specific, parity, known pruning operator, one real dataset).
+
+Options:
+- **A (recommended): shortcuts are first a search problem** (the user's 12-20 statement, sec. 13). Template:
+  Marconato et al., "Not All Neuro-Symbolic Concepts Are Created Equal: Analysis and Mitigation of Reasoning
+  Shortcuts" (NeurIPS 2023): definition -> characterisation -> mitigation -> benchmarks. Claim: a symbolic learner
+  ends with a shortcut either because data cannot separate (tie) or because the quality-ranked search crowds the
+  expressible, separable true rule out with precise shortcut variants; video languages (cuts x windows) amplify the
+  second; strict dominance is a safe fix; the remaining ties need few interventions. Titles: "Shortcuts Hide in the
+  Search: Why Rule Learners Lose Expressible True Rules, and How to Keep Them"; "Expressible yet Pruned: Shortcut
+  Learning as a Search Failure in Neuro-Symbolic Rule Learning".
+  Theory: (1) safety lemma with its limits; (2) crowding characterisation - perfectly precise (FP-free) shortcut
+  variants form containment chains along cuts and nested windows, chain length ~ |cuts| x |windows|; a noisy true
+  rule is excluded by any precision-monotone top-k with k < #variants (exact search too); strict dominance keeps
+  only the maximal element per chain, so survivors = antichain width (~ #primitive families), independent of cuts
+  and windows (conf2: 634 precise children form 2 containment clusters; true rule rank 1204-1621 by Wilson);
+  (3) identifiability - interventions needed to split the kept tie set, certificate when data cannot.
+  Results: R1 survival vs width on >= 4 truth environments (SUMO conf2 + V1g, CLEVR-Hans, planted rules on real
+  ROAD++ atoms), 3 seeds, vs plain beam / exact top-k / DSSD / RIPPER or CORELS; R2 decomposition of shortcut
+  failures into search-induced (fixed with 0 interventions) vs data ties (<= 2 interventions), black boxes with the
+  same interventions still fooled (old p7: 31/33 vs GBM+ban 14/33, single seed; rerun frozen); R3 theory matches a
+  cuts x windows sweep in SUMO; R4 ROAD++ parity (sanity), width robustness, the label-timing shortcut case.
+  CLEVR-H3 class 1 = a second search failure (parent-level crowding), characterised not fixed. Rough odds if done
+  well ~25-35% (subjective).
+- **B: few interventions identify causal rules** (paper A). Needs chosen interventions >> random / Occam; current
+  evidence is against (CLEVR-H7 .971 / .962 / .965); no interventions on real data. Not alone.
+- **C: precision-first rule ensembles for rare-event detection at FA budgets.** Only if the fair rerun keeps the
+  low-FA lead and it replicates on other event datasets. Unknown, no time. Not recommended.
+
+A keeps sec. 18's structure (problem 1 -> theory + main experiments; problem 2 -> analysis; interventions -> one
+downstream table; ROAD++ -> realism check). Extra: theory writing (~3-4 days, Claude), SUMO multi-seed generation
+ASAP (duration unknown = main risk), planted rules on ROAD++ atoms (~1 day code), cuts x windows sweep (cheap).
+Go / no-go ~01-05: 3-seed survival + decomposition clean and the theory's prediction confirmed -> ICML, else sec. 18
+positioning to NeSy / IJCAI / KR / ECML-PKDD / TMLR.
+
+## 20. Two directions from the user (2026-12-22, discussion, not decided)
+
+**(1) What information does a rule learner need? (forecasting / detection with limited real annotations).** The user:
+forecasting future actions is regular and rule-like, but which inputs humans use is unknown, and whether the given
+annotations can support forecasting is doubtful; this is the first difficulty on real data and could be the
+paper's opening. Plan: in simulation find which data are necessary / sufficient for prediction and detection; on
+real data use them if available, or predict them with other models and measure the gain.
+- Internal evidence: SUMO privileged world features (Car:Jun AP .48 -> .78, distance to the stop line); oracle
+  predicates close 43-49% of the gap for rules, ~0 for AtomFormer; box-derived predicates add nothing (re-thresholds);
+  ROAD++ forecast [-4,-2) s near chance for every model except AV-Stop (label inputs, old split; never perception-only).
+- Related work (web, 2026-12-22): cue analyses (You Mostly Walk Alone ICLR 2022; PIE benchmark WACV 2021 + boxes-only
+  Transformer; CAPFI 2024 ego-speed leak; Brain4Cars ICCV 2015 driver camera); privileged information (LUPI 2009,
+  Lopez-Paz ICLR 2016, Learning by Cheating CoRL 2019, Roach ICCV 2021, Zhou et al. Sci. Robotics 2019 'which
+  intermediate representations matter, then use predicted ones', Gu CVPR 2024 estimated maps); predictability
+  (V-usable information ICML 2022, concept completeness NeurIPS 2020); humans (PREVENTION IV 2020: people detect lane
+  changes mostly after they start; implicit kinematic cues dominate; turn signals used ~35-50%). Stop-line distance is a
+  classic intent feature, so '.48 -> .78' is expected, not a finding. No forecasting result on ROAD / ROAD-Waymo /
+  ROAD++ found (only listed as future work).
+- Waymo facts: perception v1.4.2 / 1.4.3 TFRecords carry HD maps (lane centres, road lines / edges, stop signs,
+  crosswalks, speed bumps, driveways; first frame + map_pose_offset); v2 parquet has NO maps; no traffic-light states
+  in perception data. v2 stats has time of day / location / weather. -> real-data ground-truth predicates (distance to
+  junction / stop sign / crosswalk, lane relations) are obtainable for ROAD-Waymo videos via the v1.4.x join (download
+  cost unknown).
+- Novelty if done: (a) simulation-certified minimal sufficient predicate sets per action x horizon WITHIN an
+  interpretable rule language, plus impossibility certificates (no rule over V reaches precision p = outcomes
+  indistinguishable); (b) an audit of a real annotation vocabulary against that list (no precedent found);
+  (c) real ground-truth upper bound (Waymo map + 3D + pose) next to estimated predicates. Claim shape: 'forecasting
+  failure on ROAD++ is information-limited, not model-limited' (V-information with the rule class as V; recovered by
+  Waymo predicates; partly by estimates; residual = unobservable intent). Risks: circularity (injected rules -> use
+  SUMO's native driver / junction models, several rule sets); 'just LUPI / feature ablation'; sim vs real predicate
+  definitions; rules weaker at long horizons (SUMO: AtomFormer gap grows with the window) - the claim is about
+  information, not rule accuracy.
+
+**(2) A confounding metric to steer which parents are extended (foundational; main contribution only if it works).**
+Kandinsky example: true concept 'two objects close'; an over-represented colour gives ~0.8-precision colour rules
+that are extended and hard to filter.
+- Known: screening-off measures (Koller & Sahami ICML 1996 Markov blanket; IAMB / HITON JMLR 2010; CMIM / JMI;
+  Jakulin & Bratko interaction information; PID, Halder et al. TMLR 2025 spuriousness); ties = information
+  equivalence / multiple Markov boundaries (TIE*, Statnikov et al. JMLR 2013); pattern-mining redundancy (minimum
+  improvement, self-sufficient itemsets, PNSR) compares only sub- / supersets, never across families, so a
+  colour-rooted branch is never pruned; DSSD ignores the target; closest steering: Causal Decision Trees (TKDE 2017),
+  reliable causal rules (SDM 2021, user-given adjustment set). Not found: a confounding measure used to allocate beam
+  slots / gate extension.
+- New if done: family-level screening-off over a temporal language; gating extension; three outcomes - one-way
+  screening-off = proxy (data can fix: search problem), mutual screening-off or no stratum overlap = tie (needs
+  interventions / certificate), neither = complementary or both proxies of a missing family (trigger for invention).
+- Metric draft: coarsen family F; retained ratio R(A|B) = I(A;Y|B~) / I(A;Y) (bias-corrected, conditional
+  permutation p, event-level counts, clip block bootstrap); overlap O(A|B); gate = Mantel-Haenszel OR of the parent
+  stratified by B~ (CI contains 1 -> do not extend, small reserved quota). Caveat: in clean synthetic data
+  (Y = f(B*)) screening-off is trivial; real failures come from B at the wrong cut / window, NOISY B (residual
+  confounding: the proxy keeps CMI > 0 - exactly conf2 eps > 0, where no observational measure can separate proxy and
+  cause; that boundary is the identifiability limit), positivity failure, higher-order screening (B & C).
+- Test: controlled grid (Kandinsky-like + SUMO: proxy strength, noise, positive rate, N, cuts) -> AUROC of the labels;
+  search ablation at matched width (plain / DSSD / productivity / gate) on true-rule recovery and flipped tests;
+  negative controls; ROAD++ matrix descriptive.

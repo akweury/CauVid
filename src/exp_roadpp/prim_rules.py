@@ -7794,6 +7794,15 @@ def main():
                             args)
                         for r_ in tmr["budgets_list"]:      # the list rules the row's cut admits
                             r_["n_list"] = int((prec_L >= r_["tau"]).sum()) if r_.get("tau") is not None else 0
+                        # (2026-12-21) back here: commit 06a072a had moved it under the context audit (CTX=1 only)
+                        tmr["frame_ap"]["rules_list"] = frame_ap(
+                            [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
+                            args.pr_event_lead)
+                        print(f"[Prim] R + timing + ranked list ({len(rule_list)} rules): frame AP "
+                              f"{tmr['frame_ap']['rules_list']}; budgets " + "; ".join(
+                                  f"{r_['budget']:g}: {r_['timed']['event_recall']:.2f} / {r_['timed']['fa_per_min']:.2f}"
+                                  f" (theta {r_['theta']}, tau {r_['tau']})" for r_ in tmr["budgets_list"] if r_.get("timed")),
+                              flush=True)
                     if args.pr_gap_cases == "True" and gap_:
                         try:
                             b1L = next((r_ for r_ in tmr.get("budgets_list") or [] if r_.get("budget") == 1.0), None)
@@ -7838,14 +7847,6 @@ def main():
                                                          rule_list, rule_text, prec_L, args)
                         except Exception as e_:     # a diagnosis: never the run's end
                             print(f"[Prim] context audit FAILED: {e_!r}", flush=True)
-                        tmr["frame_ap"]["rules_list"] = frame_ap(
-                            [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
-                            args.pr_event_lead)
-                        print(f"[Prim] R + timing + ranked list ({len(rule_list)} rules): frame AP "
-                              f"{tmr['frame_ap']['rules_list']}; budgets " + "; ".join(
-                                  f"{r_['budget']:g}: {r_['timed']['event_recall']:.2f} / {r_['timed']['fa_per_min']:.2f}"
-                                  f" (theta {r_['theta']}, tau {r_['tau']})" for r_ in tmr["budgets_list"] if r_.get("timed")),
-                              flush=True)
                     print(f"[Prim] frame AP (every test frame): R + timing {tmr['frame_ap']['rules']}, R alone "
                           f"{tmr['frame_ap']['rules_R']}, baseline {tmr['frame_ap']['base']}", flush=True)
                     if args.pr_cov_diag == "True":
