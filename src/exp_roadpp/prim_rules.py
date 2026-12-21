@@ -5778,7 +5778,7 @@ def main():
         run_ = args.pr_int_class in top_
         int_request = {"selector": f"black box ({bbm_}, grouped permutation importance)", "targets": top_,
                        "class": args.pr_int_class, "class_rank": rank_, "agent_groups": len(ag_), "run": run_,
-                       "bb": bb_}
+                       "bb": bb_, "rules_request": int_request}     # (the audit's request, if it ran: not used)
         print(f"[Prim] black-box discovery (--pr_bb_discover {args.pr_bb_discover}: {bbm_}, val AP "
               f"{bb_['val_ap']:.3f}, {bb_['seconds']} s); groups by permutation importance: "
               + "; ".join(f"{r_['group']}{'' if r_['agent'] else '*'} {r_['perm_drop']:+.4f}"
@@ -9059,7 +9059,22 @@ def main():
             md += ["", "Indistinguishable from the anchors (first ones per group):", ""] + [
                 f"- group {g}: `{r}`" for g, r in amb_[:20]]
         md.append("")
-    if int_request is not None:      # (2026-12-10) step 2 -> 3
+    if int_request is not None and "bb" in int_request:     # (2026-12-21) the black box chose (--pr_bb_discover)
+        bb_ = int_request["bb"]
+        md += ["## Interventions chosen by the black box (--pr_bb_discover)", "",
+               f"The observational {bb_['model']} (val AP {bb_['val_ap']:.3f}) ranks the atom groups by grouped "
+               f"permutation importance on val; it requests do({', '.join(int_request['targets']) or '-'}). The "
+               f"do-pairs of {args.pr_int} intervene on {int_request['class']} (rank {int_request['class_rank']} of "
+               f"{int_request['agent_groups']} agent groups): "
+               + ("run." if int_request["run"] else "not requested, skipped (the budget went to another class).")
+               + (f" The rules' audit requested: {', '.join(int_request['rules_request'].get('targets') or []) or '-'}."
+                  if int_request.get("rules_request") else ""), "",
+               "| group | agent | atoms | val AP drop | sd | split gain |", "|---|---|---|---|---|---|"]
+        md += [f"| {r_['group']} | {'yes' if r_['agent'] else 'no'} | {r_['atoms']} | {r_['perm_drop']:.4f} | "
+               f"{r_['perm_sd']:.4f} | " + ("–" if r_["gain"] is None else f"{r_['gain']:.3f}") + " |"
+               for r_ in bb_["ranking"]]
+        md.append("")
+    elif int_request is not None:      # (2026-12-10) step 2 -> 3
         md += ["## Interventions on request (--pr_int_on_request)", "",
                f"The disagreement analysis (step 2, on the observational kept pool) requests an intervention in "
                f"{int_request['pairs_requesting']} of {int_request['pairs']} pairs; targets: "
