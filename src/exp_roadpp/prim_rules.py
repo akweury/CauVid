@@ -1453,6 +1453,59 @@ def agent_bk(vid, T):
     return out
 
 
+INT_STATE = ["int:left", "int:right", "int:straight"]     # (2026-12-22, --pr_intent) the target's route turn
+
+
+def agent_intent(world, spec):
+    """(2026-12-22, --pr_intent; SUMO truth, tier C, an ORACLE: the route the agent will take) {SUMO id: (T, 3)
+    float32}: the signed turn (+ left, `concept_loop.turn_angle`) of each vehicle's route through the junction C, from
+    its entry arm <a>2C and exit arm C2<b> over the whole clip, as states left (> 30 deg) / right (< -30) / straight
+    while it is before or in the junction; all 0 after it, and when the exit lies beyond the clip (unknown)."""
+    from src.exp_roadpp import concept_loop
+    T = len(world)
+    roads = defaultdict(list)
+    for t, fr in enumerate(world):
+        for aid, a in fr["veh"].items():
+            if aid != "ego":
+                roads[aid].append((t, a.get("road", "")))
+    out = {}
+    for aid, rs in roads.items():
+        o = np.zeros((T, len(INT_STATE)), dtype=np.float32)
+        ent = next((r for _t, r in rs if r.endswith("2C")), None)
+        ext = next((r for _t, r in rs if r.startswith("C2")), None)
+        turn = concept_loop.turn_angle(spec, [ent, ext]) if ent and ext else float("nan")
+        if turn == turn:
+            k = 0 if turn > 30.0 else 1 if turn < -30.0 else 2
+            for t, r in rs:
+                if r.endswith("2C") or r.startswith(":C"):
+                    o[t, k] = 1.0
+        out[aid] = o
+    return out
+
+
+def agent_int(vid, T):
+    """{SUMO id: (T, 3)} of `agent_intent` of one video (cached; {} without a world file)."""
+    import pickle
+    from src.exp_roadpp import concept_loop
+    tr = _G["truth"]
+    cpath = Path(tr["cache_dir"]) / f"{vid}.int.pkl"
+    Q = _cache_get(cpath)
+    if Q is None:
+        wpath = Path(tr["world_dir"]) / f"{vid}.json.gz"
+        if not wpath.exists():
+            return {}
+        import gzip
+        with gzip.open(wpath, "rt") as fh:
+            Q = agent_intent(json.load(fh), concept_loop.map_spec(tr["dataset"], vid))
+        _cache_put(cpath, Q)
+    out = {}
+    for k, v in Q.items():
+        o = np.zeros((T, v.shape[1]), dtype=bool)
+        o[:min(T, len(v))] = v[:T] > 0.5
+        out[k] = o
+    return out
+
+
 def abk_names(cuts):
     lad = [f"abk:{q}<{c:g}" for q in ABK_QUANT for c in cuts.get(q, [])]
     return ABK_STATE + lad + [n.replace("<", ">=") for n in lad] + [f"{n}@{w}" for n in lad for w in BK_EVENTS]
@@ -1599,6 +1652,9 @@ def unit_atoms(vid, T, agents, X, u, Qa=None, ego=None):
         cols.append(temporal_states(s, {**q_, **r.get("dq", {})}, voc))
     if (_G.get("truth") or {}).get("abk_cuts") is not None:
         cols.append(abk_cols((Qa or {}).get(u["uid"][len(vid) + 1:]), T))
+    if (_G.get("truth") or {}).get("intent"):       # (2026-12-22, --pr_intent) the route oracle
+        qi_ = agent_int(vid, T).get(u["uid"][len(vid) + 1:])
+        cols.append(qi_ if qi_ is not None else np.zeros((T, len(INT_STATE)), bool))
     return np.concatenate(cols, axis=1)
 
 
@@ -4339,6 +4395,10 @@ def main():
                         help="(2026-12-16) perception-only inputs: drop every annotated label atom (actions, locations, "
                              "traffic-light colours, the ego's labels) for the rules and the baselines; boxes, tracks, "
                              "classes, lidar quantities and the ego's odometry stay")
+    parser.add_argument("--pr_intent", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-22, agent heads, SUMO) ORACLE: the target vehicle's route turn at the junction "
+                             "(int:left / int:right / int:straight while before / in it; from its future roads) - the "
+                             "predictability ceiling of the information ablation (scripts/sumo_info.sh, O)")
     parser.add_argument("--pr_keep_labels", type=str, default="",
                         help="(2026-12-22, with --pr_no_labels) comma list of label names kept as atoms (e.g. the "
                              "indicators IncatLft,IncatRht,HazLit or the light colours Red,Green): which annotated "
@@ -4671,7 +4731,8 @@ def main():
     bk = args.pr_bk == "True" or (args.pr_bk == "auto" and (dataset / "meta" / "world").exists()
                                    and (dataset / "meta" / "maps.json").exists())
     print(f"[Prim] background knowledge bk: {'on' if bk else 'off'} (--pr_bk {args.pr_bk})", flush=True)
-    if args.pr_truth == "True" or bk or (args.pr_ego_speed == "odom" and (dataset / "meta" / "world").exists()):
+    if args.pr_truth == "True" or bk or ((args.pr_ego_speed == "odom" or args.pr_intent == "True")
+                                         and (dataset / "meta" / "world").exists()):
         # the truth concepts' cuts from the deciles of 300 train videos (odom: only the ego's speed is read)
         from src.exp_roadpp import concept_loop
         truth = {"world_dir": str(dataset / "meta" / "world"), "dataset": str(dataset),
@@ -4727,6 +4788,12 @@ def main():
             add += abk_names(truth["abk_cuts"])
             print(f"[Prim] agent bk abk: on, {len(Qa)} target-agent frames for the cuts; "
                   + ", ".join(f"{q} {len(c)}" for q, c in truth["abk_cuts"].items()), flush=True)
+        if args.pr_intent == "True":
+            if truth is None:
+                raise SystemExit("[Prim] --pr_intent needs the SUMO world (meta/world)")
+            truth["intent"] = True
+            add += INT_STATE
+            print(f"[Prim] --pr_intent: the target's route turn as ORACLE states {INT_STATE}", flush=True)
         names = names[:len(names) - len(neg_of)] + add + ["!" + n for n in neg_of + sneg]
         neg_of = neg_of + sneg
         print(f"[Prim] agent head {args.pr_head}: target {ah[0]} (group {head_group(ah)}), label {ah[1]}; "

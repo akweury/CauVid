@@ -14,10 +14,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import roadpp_det_table as T  # noqa: E402
 
-CFG_ORDER = ["P", "PI", "PT", "PL", "PA", "PM", "A", "AMa", "AMl", "AMi", "AMt", "AM"]
+CFG_ORDER = ["P", "PI", "PT", "PL", "PA", "PM", "A", "AMa", "AMl", "AMi", "AMt", "AM", "O"]
 CFG_NAME = {"P": "P", "PI": "P+ind", "PT": "P+light", "PL": "P+loc", "PA": "P+act", "PM": "P+map", "A": "A",
-            "AMa": "AM-act", "AMl": "AM-loc", "AMi": "AM-ind", "AMt": "AM-light", "AM": "AM"}
-HZ = [("d", "detect [o, o+2 s)"), ("a", "anticipate [o-2 s, o)"), ("f", "forecast [o-4 s, o-2 s)"),
+            "AMa": "AM-act", "AMl": "AM-loc", "AMi": "AM-ind", "AMt": "AM-light", "AM": "AM", "O": "O (oracle)"}
+HZ = [("d", "detect [o, o+2 s)"), ("a", "anticipate [o-2 s, o)"), ("f1", "forecast [o-3 s, o-1 s)"),
+      ("f", "forecast [o-4 s, o-2 s)"),
       ("f6", "far [o-6 s, o-4 s)")]
 NATIVE = {"AV-Stop", "AV-Mov", "Car:Stop", "Car:MovAway", "Car:MovTow", "Car:TurRht", "Car:TurLft"}
 
@@ -30,7 +31,7 @@ def collect(sync):
         if not f.exists():
             continue
         tag = json.loads(f.read_text()).get("tag") or ""
-        m = re.match(r"si_([A-Za-z]+)_(d|a|f|f6)(q?)_(.+)$", tag)
+        m = re.match(r"si_([A-Za-z]+)_(d|a|f1|f|f6)(q?)_(.+)$", tag)
         if not m:
             continue
         c, z, q, h = m.groups()

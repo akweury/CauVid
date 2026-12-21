@@ -12,8 +12,11 @@
 #   PL   P + locations                                     PA  P + actions
 #   PM   P + map (bk / abk)
 #   AM-a / AM-l / AM-i / AM-t   AM without actions / locations / indicators / light colours (necessity)
+#   O    ORACLE ceiling (2026-12-22): AM + the target vehicle's route turn (--pr_intent, from its future roads) + the
+#        ego's world quantities (--pr_truth: speeds, gaps, TTCs, light distances, its route): how predictable the head
+#        is in this world at all, given (nearly) its full state; low O = the future is not in the state (randomness)
 # Horizons (onset o): d detect [o, o+2 s) (--pr_label_delay 20: the target's own action labels dropped), a anticipate
-#   [o-2 s, o), f forecast [o-4 s, o-2 s), f6 far [o-6 s, o-4 s) (agent heads: --pr_max_early 70, an alarm may start
+#   [o-2 s, o), f1 [o-3 s, o-1 s) (2026-12-22), f forecast [o-4 s, o-2 s), f6 far [o-6 s, o-4 s) (agent heads: --pr_max_early 70, an alarm may start
 #   7 s before the onset).
 # Caveats: injected rules (R1 pedestrian starts crossing -> brake, R3 lead brake -> brake) are defined on labels, so
 #   for the Brake heads "labels are needed" is partly by construction (read the native heads first: Stop, MovAway,
@@ -53,12 +56,14 @@ job() {   # job <cfg> <hz> <head>
     AM-l) K="$ACT,$IND,$TL"; M="$MAP" ;;
     AM-i) K="$ACT,$LOC,$TL"; M="$MAP" ;;
     AM-t) K="$ACT,$LOC,$IND"; M="$MAP" ;;
+    O)    K="$ACT,$LOC,$IND,$TL"; M="$MAP --pr_truth True"; [[ $H == *:* ]] && M="$M --pr_intent True" ;;
     *) echo "[si] unknown configuration $c"; return 1 ;;
   esac
   local Z
   case $z in
     d)  Z="--pr_label_delay 20" ;;
     a)  Z="" ;;
+    f1) Z="--pr_event_lead 30 --pr_min_lead 10" ;;
     f)  Z="--pr_event_lead 40 --pr_min_lead 20" ;;
     f6) Z="--pr_event_lead 60 --pr_min_lead 40"; [[ $H == *:* ]] && Z="$Z --pr_max_early 70" ;;
     *) echo "[si] unknown horizon $z"; return 1 ;;
