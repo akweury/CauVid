@@ -11,7 +11,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import roadpp_det_table as T  # noqa: E402
 
-VARIANTS = [("d3hpssofcnlq", "base"), ("d3hpssofcnlabq", "abstract, list cover"), ("d3hpssofcnlabaq", "abstract, list all")]
+VARIANTS = [("d3hpssofcnlq", "base"), ("d3hpssofcnlabq", "v1, list cover"), ("d3hpssofcnlabaq", "v1, list all"),
+            ("d3hpssofcnlab2q", "v2 coherent, list cover"), ("d3hpssofcnlab2aq", "v2 coherent, list all")]
+DETAIL = "d3hpssofcnlab2q"
 
 
 def sizes(sync, run):
@@ -19,12 +21,15 @@ def sizes(sync, run):
     ab = j.get("abstract")
     if ab:
         b = ab["before"]
-        return {"R": ab["R"], "list": ab["list"], "lits": ab["R_literals"] + ab["list_literals"],
+        rd = ab.get("readability") or {}
+        return {"R": ab["R"], "list": ab["list"], "lits": ab["R_literals"] + ab["list_literals"], "rd": rd,
+                "named": ab.get("named") or {},
                 "preds": ab["predicates"], "before": (b["R"], b["list"], b["R_literals"] + b["list_literals"]),
                 "R_rules": ab.get("R_rules") or [], "pred_list": ab.get("predicates_list") or []}
     rl = (j.get("rule_list") or {}).get("rules") or []
     R = ((j.get("timing") or {}).get("rules") or {}).get("R_rules") or []
-    return {"R": len(R), "list": len(rl), "lits": None, "preds": 0, "before": None, "R_rules": R, "pred_list": []}
+    return {"R": len(R), "list": len(rl), "lits": None, "preds": 0, "before": None, "R_rules": R, "pred_list": [],
+            "rd": {}, "named": {}}
 
 
 def main():
@@ -37,7 +42,11 @@ def main():
     md = [f"# ROAD++ predicate invention for readability (fold {a.fold}, R + T + list, perception only, QUICK runs)", "",
           "rules = R + list; lits = literals of all rules (before -> after); preds = invented predicates (ORs of >= 2 "
           "atoms) in the final model; recall = budget-matched test recall; area over FA/min (0, 1]; AP = list frame AP.",
-          "", "| head | variant | R | list | lits | preds | @0.25 | @1 | area | AP |", "|---|---|---|---|---|---|---|---|---|---|"]
+          "size = atoms of the model, each predicate defined once (concepts: variants of one stem count once); expl = "
+          "atoms (concepts) of the smallest rule explaining a selection onset; reuse = predicates used by >= 2 rules / "
+          "all; coh = coherent predicates (one subject, <= 3 stems).", "",
+          "| head | variant | R | list | lits | preds | size | expl | reuse | coh | @0.25 | @1 | area | AP |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     mean = {s: [] for s, _n in VARIANTS}
     detail = []
     for h in T.HEADS:
@@ -48,20 +57,32 @@ def main():
             z = sizes(a.sync, r)
             q = r["pts"]["list"]
             v = (T.matched(q, 0.25), T.matched(q, 1.0), T.matched_auc(q), r["fap"].get("rules_list"))
-            mean[s].append(v + (z["R"] + z["list"],))
+            mean[s].append(v + (z["R"] + z["list"], h))
             lits = f"{z['before'][2]} -> {z['lits']}" if z["before"] else "-"
-            md.append(f"| {h} | {nm} | {z['R']} | {z['list']} | {lits} | {z['preds']} | "
+            rd = z["rd"]
+            size = (f"{rd['size_before']} -> {rd['size_after']} ({rd.get('concepts_after', '-')})" if rd else "-")
+            ex = (f"{rd['explanation_atoms_before']:.1f} -> {rd['explanation_atoms_after']:.1f} "
+                  f"({rd.get('explanation_concepts_after') or 0:.1f})" if rd and rd.get("explanation_atoms_after") else "-")
+            ru = f"{rd['predicates_reused']}/{rd['predicates']}" if rd else "-"
+            co = f"{rd['predicates_coherent']}/{rd['predicates']}" if rd else "-"
+            md.append(f"| {h} | {nm} | {z['R']} | {z['list']} | {lits} | {z['preds']} | {size} | {ex} | {ru} | {co} | "
                       + " | ".join("-" if x is None else f"{x:.3f}" for x in v) + " |")
-            if z["pred_list"] and s == "d3hpssofcnlabq":
-                detail += [f"### {h}", "", "R':", ""] + [f"- {t}" for t in z["R_rules"]] + ["", "predicates (uses):", ""] \
-                    + [f"- ({p['uses']}) {p['predicate']}" for p in z["pred_list"][:12]] + [""]
-    md += ["", "| variant | heads | rules | @0.25 | @1 | area | AP |", "|---|---|---|---|---|---|---|"]
+            if s == DETAIL and z["named"]:
+                nm_ = z["named"]
+                detail += [f"### {h}", "", "R':", ""] + [f"- {t}  (P {p:.2f})" for t, p in nm_.get("R", [])] \
+                    + ["", "motifs:", ""] + [f"- {d['name']} ({d['uses']}) = {d['definition']}" for d in nm_.get("motifs", [])] \
+                    + ["", "predicates:", ""] + [f"- {d['name']} ({d['uses']} uses) = {d['definition']}"
+                                                 for d in nm_.get("predicates", [])[:20]] + [""]
+    md += ["", "Paired means (the heads every variant with runs has):", "",
+           "| variant | heads | rules | @0.25 | @1 | area | AP |", "|---|---|---|---|---|---|---|"]
+    have = [s for s, _n in VARIANTS if mean[s]]
+    common = set.intersection(*[{x[5] for x in mean[s] if None not in x} for s in have]) if have else set()
     for s, nm in VARIANTS:
-        v = [x for x in mean[s] if None not in x]
+        v = [x for x in mean[s] if None not in x and x[5] in common]
         if v:
             md.append(f"| {nm} | {len(v)} | {sum(x[4] for x in v) / len(v):.0f} | "
                       + " | ".join(f"{sum(x[i] for x in v) / len(v):.3f}" for i in range(4)) + " |")
-    md += ["", "## Abstract models (list cover)", ""] + detail
+    md += ["", "## Abstract models (v2, list cover)", ""] + detail
     Path(a.out).write_text("\n".join(md) + "\n")
     print("\n".join(md[:60]))
     print(f"[abstract_table] -> {a.out}")

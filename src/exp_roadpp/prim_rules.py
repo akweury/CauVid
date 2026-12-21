@@ -4423,6 +4423,10 @@ def main():
     parser.add_argument("--pr_abs_list", type=str, default="cover", choices=["cover", "all"],
                         help="--pr_abstract: the list keeps the abstract rules that detect a new selection onset "
                              "(cover) or all of them (all)")
+    parser.add_argument("--pr_abs_merge", type=str, default="coherent", choices=["coherent", "any"],
+                        help="--pr_abstract (v2, 2026-12-22): rules merge only into a coherent predicate (one subject, "
+                             "<= --pr_abs_max_stems stems); any = v1 (every merge that keeps the bar)")
+    parser.add_argument("--pr_abs_max_stems", type=int, default=3, help="--pr_abstract: stems of a merged predicate")
     parser.add_argument("--pr_abs_max_pool", type=int, default=1500,
                         help="--pr_abstract: list rules taken into the abstraction at most (by pooled precision)")
     parser.add_argument("--pr_intent", type=str, default="False", choices=["True", "False"],
@@ -7398,7 +7402,8 @@ def main():
             Rn_, Ln_, pc_, rep_ab = RA.abstract(
                 poolA, names, evA, hpA, eps=args.pr_abs_eps, list_floor=args.pr_list_min_prec,
                 min_new=args.pr_hp_min_new if args.pr_hp_min_new > 0 else args.pr_min_val_onsets,
-                max_r=args.pr_hp_max, list_mode=args.pr_abs_list, log=lambda m: print("[Prim] " + m, flush=True))
+                max_r=args.pr_hp_max, list_mode=args.pr_abs_list, merge_mode=args.pr_abs_merge,
+                max_stems=args.pr_abs_max_stems, log=lambda m: print("[Prim] " + m, flush=True))
 
             def _mk(k, p_):
                 ls_ = [("x", int(next(iter(s_)))) if len(s_) == 1 else ("m", tuple(sorted(int(a) for a in s_)))
@@ -7426,10 +7431,13 @@ def main():
                   f"{len(rule_list)}; literals {before_['R_literals'] + before_['list_literals']} -> "
                   f"{rep_ab['R_literals'] + rep_ab['list_literals']}; {len(preds_)} invented predicates "
                   f"({time.time() - t_ab:.0f} s)", flush=True)
-            for r in sets["R"]:
-                print(f"[Prim]   R' {rule_text(r)}  (P {r.get('val_precision', 0):.2f})", flush=True)
-            for d_ in preds_[:15]:
-                print(f"[Prim]   predicate ({d_['uses']} uses, {d_['atoms']} atoms): {d_['predicate']}", flush=True)
+            nm_ = rep_ab.get("named") or {}
+            for t_, p_ in nm_.get("R", []):
+                print(f"[Prim]   R' {t_}  (P {p_:.2f})", flush=True)
+            for d_ in (nm_.get("motifs") or [])[:10]:
+                print(f"[Prim]   {d_['name']} ({d_['uses']} uses) = {d_['definition']}", flush=True)
+            for d_ in (nm_.get("predicates") or [])[:25]:
+                print(f"[Prim]   {d_['name']} ({d_['uses']} uses, {d_['atoms']} atoms) = {d_['definition']}", flush=True)
         # 2c. latent variables behind the weak cues of the onsets A misses (latent_cues; causal check)
         if args.pr_latent == "True":
             from src.exp_roadpp import latent_cues

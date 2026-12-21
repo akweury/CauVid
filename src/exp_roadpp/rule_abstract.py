@@ -33,6 +33,67 @@ def stem_of(name):
     return atom_parts(name)[0]
 
 
+def subject_of(name):
+    """The agent / selector a literal speaks about: "self", "veh.any", "ped.v", "ego", "tl.any" (v2 coherence)."""
+    return name.lstrip("!").split(":", 1)[0]
+
+
+FPS = 10
+
+
+def window_span(wins):
+    """(v2 display) a set of age windows ("now", "[5-20)", "[80+)") -> their union as spans in seconds: "" (now
+    only), "@[0-4 s)" (one contiguous span: true at some time 0-4 s ago), "@{[0-0.5 s), [2-4 s)}"."""
+    iv = []
+    for w in wins:
+        if not w or w == "now":
+            iv.append((0, 1))
+            continue
+        m = re.match(r"\[(\d+)-(\d+|\+)?\)|\[(\d+)\+\)", w)
+        if m and m.group(1) is not None:
+            a = int(m.group(1))
+            b = float("inf") if m.group(2) in (None, "+") else int(m.group(2))
+        elif m:
+            a, b = int(m.group(3)), float("inf")
+        else:
+            return "@{" + ",".join(sorted(wins)) + "}"
+        iv.append((a, b))
+    iv.sort()
+    spans = []
+    for a, b in iv:
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    if spans == [[0, 1]]:
+        return ""
+    sec = lambda x: "inf" if x == float("inf") else f"{x / FPS:g}"
+    txt = ["now" if (a, b) == (0, 1) else f"[{sec(a)}-{sec(b)} s)" for a, b in spans]
+    return "@" + (txt[0] if len(txt) == 1 else "{" + ", ".join(txt) + "}")
+
+
+def slot_name(atoms_names):
+    """(v2) readable name of an OR slot: per stem its cuts (a range when > 2) and its windows as spans; several stems
+    joined by " | "."""
+    by = {}
+    for n in atoms_names:
+        by.setdefault(atom_parts(n)[0], []).append(n)
+    parts = []
+    for st, ns in by.items():
+        cuts = sorted({atom_parts(n)[1] for n in ns if atom_parts(n)[1]}, key=float)
+        wins = {atom_parts(n)[2] or "now" for n in ns}
+        c = "" if not cuts else cuts[0] if len(cuts) == 1 else "{" + ",".join(cuts) + "}" if len(cuts) == 2 \
+            else "{" + cuts[0] + ".." + cuts[-1] + "}"
+        parts.append(st + c + window_span(wins))
+    return " | ".join(parts)
+
+
+def coherent(slot, names, max_stems=3):
+    """(v2) an OR slot is a predicate a reader can take as one concept: one subject, at most max_stems stems."""
+    ns = [names[a] for a in slot]
+    return len({subject_of(n) for n in ns}) == 1 and len({stem_of(n) for n in ns}) <= max_stems
+
+
 def episodes(f, gap):
     idx = np.nonzero(f)[0]
     if not len(idx):
@@ -134,7 +195,7 @@ def rule_key(slots):
 
 
 def abstract(pool, names, ev, hp, eps=0.05, list_floor=0.05, min_new=1, max_r=20, list_mode="cover", lam=0.25,
-             max_merge_pass=3, log=print):
+             max_merge_pass=3, merge_mode="coherent", max_stems=3, min_motif=3, log=print):
     """pool: [(slots, bar, origin)] - slots a list of frozensets of global atom indices (a conjunction of ORs), bar the
     precision the rule must keep, origin "R" / "list". Returns (R' [(slots, prec)], list' [(slots, prec)], report)."""
     t0 = time.time()
@@ -155,9 +216,11 @@ def abstract(pool, names, ev, hp, eps=0.05, list_floor=0.05, min_new=1, max_r=20
     # 1-2. drop + widen, per rule (R first, then the list by bar)
     out = {}                    # key -> [slots, bar, origins]
     n_drop = n_wide = 0
+    orig = []                   # (literals, detected selection onsets) of every pool rule: the explanation size before
     for slots, bar, origin in pool:
         slots = [frozenset(s) for s in slots]
-        p0 = ev.rule(rule_key(slots))[0]
+        p0, _t0, _f0, det0 = ev.rule(rule_key(slots))
+        orig.append((len(slots), det0))
         bar = min(bar, p0)                     # (a rule never has to beat its own evidence)
         if len(slots) > 1:                    # drop: the rarest stems first (context literals before core concepts)
             for s in sorted(slots, key=lambda s: max(stem_n[stem_of(names[a])] for a in s)):
@@ -183,8 +246,8 @@ def abstract(pool, names, ev, hp, eps=0.05, list_floor=0.05, min_new=1, max_r=20
             out[k] = [list(k), bar, {origin}]
     n_after_widen = len(out)
 
-    # 3. merge rules equal but for one slot
-    n_merge = 0
+    # 3. merge rules equal but for one slot (v2: only into a coherent predicate - one subject, <= max_stems stems)
+    n_merge = n_incoherent = 0
     for _pass in range(max_merge_pass):
         groups = defaultdict(list)
         for k, (slots, _b, _o) in out.items():
@@ -192,11 +255,26 @@ def abstract(pool, names, ev, hp, eps=0.05, list_floor=0.05, min_new=1, max_r=20
                 groups[rule_key(slots[:i] + slots[i + 1:])].append((k, i))
         merged_any = False
         used = set()
+        jobs = []
         for rest, mem in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            if merge_mode != "coherent":
+                jobs.append((rest, mem))
+                continue
+            # v2: the members split by the subject of their differing slot; each part merges on its own if its
+            # union is coherent (else the part's members stay separate rules)
+            by_sub = defaultdict(list)
+            for k, i in mem:
+                subs = {subject_of(names[a]) for a in out[k][0][i]} if k in out else {None}
+                by_sub[tuple(sorted(map(str, subs)))].append((k, i))
+            jobs += [(rest, m_) for m_ in by_sub.values()]
+        for rest, mem in jobs:
             mem = [(k, i) for k, i in mem if k in out and k not in used]
             if len(mem) < 2:
                 continue
             union = frozenset().union(*[out[k][0][i] for k, i in mem])
+            if merge_mode == "coherent" and not coherent(union, names, max_stems):
+                n_incoherent += 1
+                continue
             cand = list(rest) + [union]
             bar = min(out[k][1] for k, _i in mem)
             if ev.rule(rule_key(cand))[0] >= bar:
@@ -252,14 +330,67 @@ def abstract(pool, names, ev, hp, eps=0.05, list_floor=0.05, min_new=1, max_r=20
             cov_l |= r[3]
     # the invented predicates: slots of >= 2 atoms in the final model
     pc = Counter(s for k, _p in R_new + L_new for s in k if len(s) > 1)
+    final = R_new + L_new
+    # motifs (display): pairs of slots shared by >= min_motif rules -> one named conjunction
+    pairs = Counter(frozenset((a, b)) for k, _p in final for i, a in enumerate(k) for b in k[i + 1:])
+    motifs = [m for m, n in pairs.most_common() if n >= min_motif]
+    pname = {s: f"P{i + 1}" for i, (s, _n) in enumerate(pc.most_common())}
+    mname = {m: f"M{i + 1}" for i, m in enumerate(motifs)}
+
+    def lit_txt(s):
+        return pname[s] if s in pname else names[next(iter(s))]
+
+    def named(k):
+        rest = list(k)
+        out_ = []
+        for m in motifs:
+            if all(x in rest for x in m):
+                out_.append(mname[m])
+                rest = [x for x in rest if x not in m]
+        return " & ".join(out_ + [lit_txt(x) for x in rest])
+    # readability: model size with every predicate / motif defined once; explanation size of a selection onset = the
+    # atoms of the smallest rule detecting it (an OR slot counts its atoms: a reader reads the definition)
+    size_after = sum(len(k) for k, _p in final) + sum(len(s) for s in pc)
+    size_before = sum(n for n, _d in orig)
+
+    def expl(rules_):
+        best = {}
+        for c, det in rules_:
+            for o in det:
+                if c < best.get(o, 1e9):
+                    best[o] = c
+        return float(np.mean(list(best.values()))) if best else None
+    expl_before = expl(orig)
+    expl_after = expl([(sum(len(s) for s in k), ev.rule(k)[3]) for k, _p in final])
+    # concepts = distinct stems (the variants of one stem read as one ranged literal: acc>{0.5..3}@[0-4 s))
+    nst = lambda sl: len({stem_of(names[a]) for a in sl})
+    concepts_after = sum(len(k) for k, _p in final) + sum(nst(s) for s in pc)
+    expl_c_after = expl([(sum(nst(s) for s in k), ev.rule(k)[3]) for k, _p in final])
+    coh = sum(1 for s in pc if coherent(s, names, max_stems))
+    readability = {"size_before": size_before, "size_after": size_after, "explanation_atoms_before": expl_before,
+                   "explanation_atoms_after": expl_after, "concepts_after": concepts_after,
+                   "explanation_concepts_after": expl_c_after, "predicates": len(pc),
+                   "predicate_reuse": float(np.mean(list(pc.values()))) if pc else None,
+                   "predicates_reused": sum(1 for n in pc.values() if n >= 2), "predicates_coherent": coh,
+                   "incoherent_merges_refused": n_incoherent, "motifs": len(motifs)}
+    named_rep = {"predicates": [{"name": pname[s], "definition": slot_name([names[a] for a in sorted(s)]),
+                                 "atoms": len(s), "uses": n} for s, n in pc.most_common()],
+                 "motifs": [{"name": mname[m], "definition": " & ".join(lit_txt(x) for x in m), "uses": pairs[m]}
+                            for m in motifs],
+                 "R": [[named(k), round(p, 3)] for k, p in R_new],
+                 "list": [[named(k), round(p, 3)] for k, p in L_new[:150]]}
     rep = {"pool": len(pool), "after_widen": n_after_widen, "after_merge": len(out), "dropped_literals": n_drop,
            "widened_literals": n_wide, "merged_rules": n_merge, "R": len(R_new), "list": len(L_new),
            "R_literals": sum(len(k) for k, _p in R_new), "list_literals": sum(len(k) for k, _p in L_new),
            "predicates": len(pc), "predicate_uses": sum(pc.values()),
            "sel_onsets": ev.n_on, "R_sel_onsets": len(covered), "R_list_sel_onsets": len(cov_l),
-           "evaluations": ev.n_eval, "time_s": round(time.time() - t0, 1)}
+           "evaluations": ev.n_eval, "time_s": round(time.time() - t0, 1), "readability": readability,
+           "named": named_rep}
     log(f"[Abstract] pool {len(pool)} -> drop {n_drop} / widen {n_wide} literals -> {n_after_widen} rules -> merge "
         f"{n_merge} -> {len(out)}; R' {len(R_new)} ({rep['R_literals']} literals, {len(covered)}/{ev.n_on} sel onsets), "
-        f"list' {len(L_new)} ({list_mode}; {len(cov_l)} onsets with R'); {len(pc)} invented predicates; "
+        f"list' {len(L_new)} ({list_mode}; {len(cov_l)} onsets with R'); {len(pc)} invented predicates "
+        f"({readability['predicates_reused']} reused, {coh} coherent; {n_incoherent} incoherent merges refused); size "
+        f"{size_before} -> {size_after} atoms ({concepts_after} concepts), explanation {expl_before} -> {expl_after} atoms "
+        f"({expl_c_after} concepts); "
         f"{ev.n_eval} evaluations, {rep['time_s']} s")
     return R_new, L_new, pc, rep
