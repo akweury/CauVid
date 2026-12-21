@@ -595,3 +595,37 @@ that are extended and hard to filter.
 - Test: controlled grid (Kandinsky-like + SUMO: proxy strength, noise, positive rate, N, cuts) -> AUROC of the labels;
   search ablation at matched width (plain / DSSD / productivity / gate) on true-rule recovery and flipped tests;
   negative controls; ROAD++ matrix descriptive.
+
+## 21. Leaning the paper towards causality (discussion 2026-12-22, proposal, not decided)
+
+The user: if causality is added, how, and how to steer the paper towards it?
+- We already have causal pieces under other names: shortcut = spurious (non-parent) rule; do(distractor) resimulation
+  = intervention; 'find or prove indistinguishable' = identifiability certificate; `--pr_envs` = invariance;
+  missing predicate = causal insufficiency of the vocabulary (latent variable). Leaning = formal lens + theory +
+  causal baselines, not a new module.
+- Proposed spine ('proxy, tie, or missing'): three causes of a shortcut rule, each with a diagnosis and a remedy.
+  (1) proxy = non-parent family screened off one-way by the parent family -> observationally identifiable; if the
+  learner still ends with it, the failure is SEARCH (crowding by proxy variants along cuts x windows; direction 2 /
+  sec. 19 A). (2) tie = mutual screening-off / no overlap -> observational equivalence class; needs interventions or
+  a certificate. (3) missing = vocabulary not causally sufficient (latent driver; noisy B as in conf2 eps > 0 is the
+  boundary) -> information audit (direction 1) + predicate invention. Theory: temporal SCM over atom families
+  (assumptions: temporal order, Markov, faithfulness, sufficiency w.r.t. V - all stated, all violated somewhere in
+  driving); prop. 1 one-way screening-off identifies proxies + safety of strict dominance / gating; prop. 2 mutual
+  screening-off -> non-identifiable, one cutting intervention per tie group suffices; prop. 3 insufficiency signature.
+- Prior work found 2026-12-22 (must cite, kills some novelty): Kleinberg & Mishra UAI 2009 / Kleinberg 2012 book -
+  causes as temporal-logic formulas with time windows, eps_avg = mean over other prima facie causes x of
+  P(e|c&x) - P(e|~c&x), FDR -> essentially the direction-2 metric; Hamalainen & Webb 'specious rules' (prune rules
+  whose dependence vanishes given a more general rule); Invariant Causal Set Covering Machines (arXiv 2306.04777,
+  rule learner + ICP-style CI pruning of non-parent rules, tabular); de Haan et al. NeurIPS 2019 'causal confusion'
+  (driving, brake light vs pedestrian, targeted interventions, neural); also ICP / IRM, PCMCI, Marconato reasoning
+  shortcuts, BISCUIT / CRL (pixels -> causal variables), MECD / CLEVRER (video causal QA). Remaining novelty: these
+  test a fixed candidate set; ours = in rich temporal languages the parent is often identifiable yet pruned by search,
+  plus the three-way decomposition measured on video, plus the vocabulary-sufficiency audit on real data.
+- Own evidence against a strong intervention claim: chosen interventions ~ random ~ Occam on CLEVR-H7
+  (.971 / .962 / .965) -> do not claim intervention efficiency.
+- Real data: no interventions; only invariance across natural environments (Waymo location / time of day / weather
+  metadata, leave-one-env-out) and the sufficiency audit; claim 'consistent with', never 'identified'.
+- Titles: 'Proxy, Tie, or Missing: A Causal Diagnosis of Shortcut Rules Learned from Video'; 'Identifiable yet
+  Pruned: Shortcut Rules as Search Failures in Temporal Rule Learning'.
+- Extra cost over sec. 19 A: theory (~3-4 days), baselines eps_avg filter / specious pruning / ICP on atoms
+  (~2-3 days code), screening-off matrix; experiments reuse conf2 / V1g / CLEVR-Hans + SUMO multi-seed.
