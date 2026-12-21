@@ -46,19 +46,27 @@ B="--pr_audit True --pr_audit_ref configs/hyp/audit_$CFG.json --pr_hyp configs/h
 # (2026-12-14) CAUSE=none: the cause is not an agent (E1: junction control, bk) - no strongest-shortcut CS run
 [ "$CAUSE" != none ] && B="$B --pr_cs_cause_agent $CAUSE"
 I="--pr_int $DO --pr_int_agent $DIST --pr_int_class $CLASS --pr_int_k 2 --pr_int_on_request True"
+# (2026-12-21) INT_SEED=s: the do-pairs shuffled with seed s before the brakes-first order (another k = 2 pairs); the
+# summaries get the suffix _s<s> (scripts/bb_table.py reads them as seeds)
+if [ -n "${INT_SEED:-}" ]; then I="$I --pr_int_seed $INT_SEED"; SFX="${SFX}_s$INT_SEED"; fi
 for T in $RUNS; do
   case $T in
     frozen) X="$B $I" ;;
     noint) X="$B --pr_do_eval_from $DO" ;;
     gdata) X="$B $I --pr_gbm_int data" ;;
     gban) X="$B $I --pr_gbm_int ban" ;;
+    # (2026-12-21) the black box finds the shortcut by itself: the observational GBM / Transformer ranks the agent
+    # classes by grouped permutation importance on val, do(class) runs only if CLASS is its top class, then the same
+    # verification and ban as ours, applied to the black box (the fair "black box + XAI" baseline of direction 1)
+    gbb) X="$B $I --pr_gbm_int ban --pr_bb_discover gbm" ;;
+    fbb) X="$B $I --pr_baseline_model former --pr_gbm_int ban --pr_bb_discover former" ;;
     fban) X="$B $I --pr_baseline_model former --pr_gbm_int ban" ;;
     fplain) X="$B --pr_do_eval_from $DO --pr_baseline_model former" ;;   # (2026-12-14) the Transformer without
                                     # the intervention information (as noint for the rules, plain GBM for the GBM)
   esac
-  G=none; case $T in fban|fplain) G=${FBAN_GPU:-none} ;; esac     # (2026-12-14) the former on a GPU: FBAN_GPU=0
+  G=none; case $T in fban|fplain|fbb) G=${FBAN_GPU:-none} ;; esac     # (2026-12-14) the former on a GPU: FBAN_GPU=0
   # (2026-12-14) at most FBAN_PAR former jobs at once on that GPU: 6 at once ran out of memory (40 GB and 80 GB cards)
-  P=${PAR:-8}; case $T in fban|fplain) P=${FBAN_PAR:-2} ;; esac
+  P=${PAR:-8}; case $T in fban|fplain|fbb) P=${FBAN_PAR:-2} ;; esac
   C="PAR=$P GPU=$G PREFIX=$PREFIX RHOS=$R NOISES='$NOISES' NOISE_ARG='$NOISE_ARG' WORKERS=$WORKERS TAG=_$T$SFX EXTRA='$X' bash scripts/conf_noise.sh"
   # (2026-12-14) FG=1: run in this shell, one after the other (several datasets queued on one GPU without OOM)
   if [ "${FG:-0}" = 1 ]; then log "running ${TAG0}_$T"; bash -c "$C"; log "done ${TAG0}_$T"

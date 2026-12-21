@@ -654,3 +654,34 @@ predicates, so that fewer rules over higher-level predicates describe the head.
   Reported: rules, invented predicates, literals per rule, rules firing per alarm, share of literals that are invented,
   matched recall / area vs R + T + list and GBM; later a cross-head predicate library (same predicate in MovAway and
   AV-Mov). Principles: data-driven only (no hand predicate), val-chosen, general over heads.
+
+## 23. Is the shortcut-removal direction still viable? (discussion 2026-12-21, assessment, not decided)
+
+Question (user): predicate invention is not a main contribution (sec. 22 results: 12x fewer rules at equal budget recall on 5/7 heads, AP -.045, explanations not shorter, 0-26% predicate reuse); is shortcut removal still promising, or is all evidence weak?
+
+Strongest evidence the project has (all synthetic, flipped test @0.25 FA/min, benchmark_envs sec. 3):
+- V1 rho 1: rules + 2 do-pairs 1.00 / 1.00 / 0 FA; GBM 0 / 0 / 1.53 FA; Transformer 0.12 / 0.15 / 1.61 FA (fooled). V1g fooled at R_s 1 / 0.8, method flip FA <= 0.06. V2 (natural common cause: light phase) works with noise.
+- E1 rho 1 eps 0.1: .951 / .917 / .13 vs GBM .791 / .917 / .66.
+
+Weak points (a reviewer will find each):
+1. The fix is a ban, and the ban transfers: GBM+ban and former+ban reach the same level (V1 eps 0: GBM+ban 1.0 / 1.0 / 0; former+ban .994 / 1.0 / .01). So the contribution is not "rules beat NNs under shortcuts" but "the rule representation tells WHICH family to test, with 2 resimulations".
+2. Query choice does not matter on CLEVR: H3 Occam with 0 queries = 1.000 (the fix came from the wider hypothesis set); H7 chosen .971 vs random .965 vs Occam .962. Our "few informative interventions" claim is unsupported there.
+3. The benchmarks are ours and injected; B1 / B1b barely confounded (CS 0-.07); single data seed; at eps > 0 the method trades recall (V1 eps .1: .611 vs GBM+ban .904).
+4. Interventions need a simulator; ROAD++ has none, and the R1 case study is old-setting, with a non-selective audit (15/18 shortcut, 6/8 natural runs flagged).
+5. Prior work: XIL / NeSy XIL (Stammer 2021), causal confusion (de Haan 2019), active causal discovery, invariance (ICSCM). The "rules + oracle queries" story is close to NeSy XIL with a generator oracle.
+
+What would make it a main contribution (needs all of 1-3):
+1. The selective part as the claim: given the same intervention budget k, rule-guided queries vs (a) random do-pairs, (b) GBM / Transformer saliency-guided bans (SHAP top families), (c) invariance (multi-env) without do; curves over k at 3+ data seeds. If rule-guided does not beat SHAP-guided at small k, the direction has no core.
+2. Find-or-certify: without interventions, report the observationally tied hypothesis set (Rashomon set over rules) with a certificate; NNs cannot give it. Measure: the true rule is in the reported set in 100% of runs (search never loses it), set size, and k needed to collapse it.
+3. One non-ours benchmark (CLEVR-Hans7 with a query-count curve where Occam fails, or a public driving simulator).
+
+Rough odds: a narrower paper "certify or resolve shortcut ties with k interventions" has a real chance IF item 1 is positive; it is the only direction with a clean positive signal. If item 1 is negative (SHAP-guided as good), the direction collapses to "ban helps any learner", which is not new.
+
+Update (user, 2026-12-21): discovering the shortcut is the rule model's own property; giving its ban to the GBM is not a fair competitor. Agreed reframing:
+- GBM+ban / former+ban = "the rules' finding transfers to any learner" (an extra, not a baseline row).
+- Fair baselines with the same k interventions: (a) GBM / former + the do-pairs as data (exists: V1 rho 1 eps 0 GBM+data .217 / .204 / 1.13 FA, former fooled too: the same data does not help a black box); (b) black box + post-hoc discovery (SHAP / permutation importance picks the suspect family, the same do-pair verification, then retrain without it). (b) is what reviewers will ask; if it finds the shortcut as reliably with the same k, discovery is not specific to rules.
+- Discovery metrics: shortcut flagged (P / R over environments and seeds), true cause wrongly flagged, interventions used, final flipped-test FA.
+
+Update 2 (2026-12-21): with the reframing, the existing results CAN carry the main claim "rules discover the shortcut and, with k = 2 interventions, remove it; black boxes given the same interventions as data stay fooled" (V1 rho 1: rules 0 FA vs GBM+data 1.13 / former 1.61; E1 eps .3: .863 / .619 / .27 vs GBM+data .632 / .423 / .67). Main-contribution status depends on closing: (1) black box + SHAP discovery with the same k (the obvious reviewer baseline); (2) 3 data seeds and one consistent method version (several cells are old rule language, p7 reruns / OOM reruns open); (3) recall cost under noise reported honestly (V1 eps .1: .611 vs no-int .904); (4) B1 / B1b not used as confounded benchmarks; CLEVR reported as "fix with few queries", not "queries beat random".
+
+Decision (user, 2026-12-21): main claim = "the rule model discovers the shortcut by itself and removes it with k = 2 resimulation interventions; a black box cannot discover it by itself and stays worse than the rule model that found it". The second half needs the SHAP-discovery baseline as evidence.

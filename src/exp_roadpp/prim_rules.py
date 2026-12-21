@@ -3120,6 +3120,67 @@ def gbm_atoms(m, cols, names, X, y, sw, top=40):
     return out
 
 
+def atom_group(name):
+    """The atom's group: the agent class (veh / ped / cyc / tl) or the prefix of a non-agent atom (self, ego, bk, ...)."""
+    b_ = name.lstrip("!")
+    return b_.split(":", 1)[0].split(".", 1)[0]
+
+
+def bb_discover(model_kind, data, names, drop_ix, w, repeats=3, threads=8, former_epochs=15, seed=0):
+    """(2026-12-21, direction 1 baseline: can a black box find the shortcut by itself?) Fit the observational black
+    box (the GBM, or the Transformer) on the train rows exactly as the baseline is fitted, then rank the atom groups
+    (agent classes veh / ped / cyc / tl and the non-agent prefixes) by grouped permutation importance on the val rows:
+    the drop of the weighted val AP when the rows of all of a group's columns are permuted together (one permutation
+    per repeat, the same for every column of the group). Model-agnostic, the standard post-hoc attribution a
+    practitioner would use to decide which agent class to intervene on. Also the split-gain share per group (GBM)."""
+    from sklearn.metrics import average_precision_score
+    tr, va = data["train"], data["val"]
+    ytr = np.array([k is not None for k in tr["keys"]])
+    yva = np.array([k is not None for k in va["keys"]])
+    sw_tr, sw_va = np.where(ytr, 1.0, w), np.where(yva, 1.0, w)
+    keep = np.nonzero(tr["X"][ytr].sum(0) >= 5)[0]
+    if drop_ix:
+        keep = np.setdiff1d(keep, drop_ix)
+    t0 = time.time()
+    if model_kind == "former":
+        from src.exp_roadpp.baselines.prim_former import PrimFormer
+        m = PrimFormer([names[c] for c in keep], epochs=former_epochs, threads=threads)
+    else:
+        from sklearn.ensemble import HistGradientBoostingClassifier
+        m = HistGradientBoostingClassifier(max_iter=200, random_state=0)
+    m.fit(tr["X"][:, keep].astype(np.uint8), ytr, sample_weight=sw_tr)
+    Xv = va["X"][:, keep].astype(np.uint8)
+    ap = lambda X_: float(average_precision_score(yva, m.predict_proba(X_)[:, 1], sample_weight=sw_va))
+    base = ap(Xv) if yva.any() else float("nan")
+    grp_cols = {}
+    for i, c in enumerate(keep):
+        grp_cols.setdefault(atom_group(names[c]), []).append(i)
+    gain = {}
+    if hasattr(m, "_predictors"):
+        g_ = np.zeros(len(keep))
+        for it in m._predictors:
+            for p in it:
+                nd = p.nodes
+                s = ~nd["is_leaf"].astype(bool)
+                np.add.at(g_, nd["feature_idx"][s], np.maximum(nd["gain"][s], 0.0))
+        tot = max(float(g_.sum()), 1e-12)
+        gain = {g: float(g_[cs].sum() / tot) for g, cs in grp_cols.items()}
+    rng = np.random.default_rng(seed)
+    rows = []
+    for g, cs in grp_cols.items():
+        drops = []
+        keep_ = Xv[:, cs].copy()                # in place, restored after (no full copy of the val rows)
+        for _r in range(repeats):
+            Xv[:, cs] = keep_[rng.permutation(len(Xv))]
+            drops.append(base - ap(Xv))
+        Xv[:, cs] = keep_
+        rows.append({"group": g, "agent": g in GROUPS, "atoms": len(cs), "perm_drop": float(np.mean(drops)),
+                     "perm_sd": float(np.std(drops)), "gain": gain.get(g)})
+    rows.sort(key=lambda r: -r["perm_drop"])
+    return {"model": model_kind, "val_ap": base, "atoms": int(len(keep)), "repeats": repeats,
+            "seconds": round(time.time() - t0, 1), "ranking": rows}
+
+
 def tm_names(names, tm_cols, n_rules):
     """Atom names of the timing rules' binary features (the order of `tm_bool`)."""
     return ([names[c] for c in tm_cols] + [f"tm:R{j + 1}_alarmed_lately" for j in range(n_rules)]
@@ -4034,6 +4095,15 @@ def main():
     parser.add_argument("--pr_int_on_request", type=str, default="False",
                         help="(2026-12-10) True: run the disagreement analysis (the audit) first and the --pr_int "
                              "interventions only if a pair requests one on --pr_int_class; else none (budget 0)")
+    parser.add_argument("--pr_bb_discover", type=str, default="none", choices=["none", "auto", "gbm", "former"],
+                        help="(2026-12-21, direction 1 baseline) the BLACK BOX decides whether the --pr_int "
+                             "interventions run: the observational model (auto = --pr_baseline_model) ranks the agent "
+                             "groups by grouped permutation importance on val; do(--pr_int_class) runs only if that "
+                             "class is among the top --pr_bb_top agent groups (else the budget goes elsewhere, no "
+                             "ban). Overrides --pr_int_on_request. Use with --pr_gbm_int ban: black box + self-found "
+                             "ban, the fair baseline of 'rules discover, black boxes cannot'")
+    parser.add_argument("--pr_bb_top", type=int, default=1, help="agent groups the black box may intervene on")
+    parser.add_argument("--pr_bb_repeats", type=int, default=3, help="permutations per group")
     parser.add_argument("--pr_int_research", type=str, default="True", choices=["True", "False"],
                         help="(2026-12-12) True: after the entity / family ban, search again without the banned atoms "
                              "and rebuild the kept pool (the same keep test / pruning; the paired contrast again); "
@@ -5698,6 +5768,26 @@ def main():
         print(f"[Prim] interventions on request (--pr_int_on_request): {len(req_)} of {len(audit_rep['disagree'])} "
               f"disagreement pairs request one, targets {targets_ or '-'}; do({args.pr_int_class}) "
               + ("runs" if run_ else "is not requested: skipped (budget 0)"), flush=True)
+    if args.pr_int and args.pr_bb_discover != "none":     # (2026-12-21) the black box decides what to intervene on
+        bbm_ = args.pr_baseline_model if args.pr_bb_discover == "auto" else args.pr_bb_discover
+        bb_ = bb_discover(bbm_, data, names, drop_ix, w, repeats=args.pr_bb_repeats, threads=args.pr_workers,
+                          former_epochs=args.pr_former_epochs)
+        ag_ = [r_ for r_ in bb_["ranking"] if r_["agent"]]
+        top_ = [r_["group"] for r_ in ag_[:args.pr_bb_top]]
+        rank_ = next((i + 1 for i, r_ in enumerate(ag_) if r_["group"] == args.pr_int_class), None)
+        run_ = args.pr_int_class in top_
+        int_request = {"selector": f"black box ({bbm_}, grouped permutation importance)", "targets": top_,
+                       "class": args.pr_int_class, "class_rank": rank_, "agent_groups": len(ag_), "run": run_,
+                       "bb": bb_}
+        print(f"[Prim] black-box discovery (--pr_bb_discover {args.pr_bb_discover}: {bbm_}, val AP "
+              f"{bb_['val_ap']:.3f}, {bb_['seconds']} s); groups by permutation importance: "
+              + "; ".join(f"{r_['group']}{'' if r_['agent'] else '*'} {r_['perm_drop']:+.4f}"
+                          + (f" (gain {r_['gain']:.3f})" if r_["gain"] is not None else "")
+                          for r_ in bb_["ranking"][:10])
+              + f"  (* not intervenable); requests do({', '.join(top_) or '-'}); the do-pair class "
+                f"{args.pr_int_class} ranks {rank_} of {len(ag_)} agent groups: "
+              + ("the interventions run" if run_ else "NOT requested - the budget goes to another class, which "
+                 "has no do-pairs here: counted as spent without a ban"), flush=True)
     if args.pr_int and (int_request is None or int_request["run"]):
         ds_i = Path(config.synthetic_dataset_path(args.machine, args.pr_int))
         if truth is not None and truth.get("world_dir") and not (ds_i / "meta" / "maps.json").exists():
