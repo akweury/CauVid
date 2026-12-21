@@ -629,3 +629,28 @@ The user: if causality is added, how, and how to steer the paper towards it?
   Pruned: Shortcut Rules as Search Failures in Temporal Rule Learning'.
 - Extra cost over sec. 19 A: theory (~3-4 days), baselines eps_avg filter / specious pruning / ICP on atoms
   (~2-3 days code), screening-off matrix; experiments reuse conf2 / V1g / CLEVR-Hans + SUMO multi-seed.
+
+## 22. Interpretability: predicate invention after the search (proposal 2026-12-22, not decided)
+
+The user: after the search, invent predicates to improve interpretability - merge rules, replace literals by new
+predicates, so that fewer rules over higher-level predicates describe the head.
+- Evidence of redundancy (fold 0, d3hpssofcnlx, R + list, text-level): Car:MovAway 1937 rules, 990 distinct literals,
+  217 stems (primitive without cut / window); self:acc>c in 1235 literal tokens, self:opening>c 635. Car:Stop 442 rules,
+  self:v_obj<c 452 tokens; Car:Brake 664, self:dec>c 613; Car:TurRht 207 rules, self:yaw_r>c 214; AV-Stop 894, headway
+  veh.v:{hw>=c} 476 + 242; AV-Mov 737, hw<c 313 + 144 + 137. Each head = 1-3 core concepts in many cut x window
+  variants + varying context literals.
+- Language already has slots = disjunctions of atoms and core & theta-of-evidence (m-of-n); an invented predicate =
+  a named, reusable slot or conjunction.
+- Plan (layer on the finished run; the search unchanged):
+  1. variant predicates: one stem's cut x window variants -> the union that keeps the rules' val precision
+     (e.g. accelerating = acc>{0.5..2}@{[0-2 s)});
+  2. synonym predicates across stems: literals interchangeable in context (r[a -> b] stays precise in many rules) and
+     overlapping on positive rows (NeSy-pi: cluster by evaluation) - e.g. opening / shrinks = receding;
+  3. merge: rules equal after 1-2 -> one rule; rules differing in one slot -> common & OR(slot) when the slot recurs;
+  4. motif predicates: conjunctions shared by many rules (e.g. was stopped & accelerating = pulling away);
+  5. selection by description length (rule literals + predicate definitions once) under a val constraint (matched
+     recall at the budgets within eps of R + T + list), greedy cover on val onsets; test once;
+  6. names from a primitive glossary (acc> speeding up, opening> gap growing, seq:Brake->Stop braked to a stop).
+  Reported: rules, invented predicates, literals per rule, rules firing per alarm, share of literals that are invented,
+  matched recall / area vs R + T + list and GBM; later a cross-head predicate library (same predicate in MovAway and
+  AV-Mov). Principles: data-driven only (no hand predicate), val-chosen, general over heads.

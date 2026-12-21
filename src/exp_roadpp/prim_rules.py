@@ -2755,7 +2755,13 @@ def atom_parts(name):
 
 
 def merged_name(atoms_names):
-    """Readable name of an OR over atoms of one stem: "veh.centre:tau<{3,4}@{[0-5),[5-10)}"."""
+    """Readable name of an OR over atoms of one stem: "veh.centre:tau<{3,4}@{[0-5),[5-10)}"; several stems (an
+    invented predicate of --pr_abstract, 2026-12-22): the stems' names joined by " | "."""
+    by = {}
+    for n in atoms_names:
+        by.setdefault(atom_parts(n)[0], []).append(n)
+    if len(by) > 1:
+        return " | ".join(merged_name(v) for v in by.values())
     parts = [atom_parts(n) for n in atoms_names]
     stem = parts[0][0]
     cuts = sorted({c for _s, c, _w in parts if c}, key=float)
@@ -2809,8 +2815,15 @@ def cand_firer(cands):
     C = len(cands)
     if not C:
         return lambda X: np.zeros((len(X), 0), bool)
+    ors = {}                    # (2026-12-22, --pr_abstract) "m" literals (an OR over atoms): derived columns
+
+    def col(l):
+        if l[0] == "x":
+            return int(l[1])
+        return -2 - ors.setdefault(tuple(sorted(int(a) for a in l[1])), len(ors))
+    cands = [dict(r, core=("c", col(r["core"])), ev=[("c", col(l)) for l in r["ev"]]) for r in cands]
     L = max(len(r["ev"]) for r in cands)
-    core = np.array([r["core"][1] for r in cands], np.int64)
+    core_ = np.array([r["core"][1] for r in cands], np.int64)
     ev = np.full((C, max(L, 1)), -1, np.int64)
     W = np.zeros((C, max(L, 1)), np.float64)
     th = np.full(C, -np.inf)
@@ -2822,10 +2835,15 @@ def cand_firer(cands):
             th[c] = r["theta"]
 
     def fire(X):
+        if ors:                 # the derived OR columns after X's columns; -2 - j -> X.shape[1] + j
+            X = np.concatenate([X, np.stack([X[:, list(t)].any(1) for t in ors], axis=1)], axis=1)
+        K = X.shape[1] - len(ors)
+        core = np.where(core_ <= -2, K + (-2 - core_), core_)
+        evx = np.where(ev <= -2, K + (-2 - ev), ev)
         F = X[:, core]
         if L:
             Xp = np.concatenate([X, np.zeros((len(X), 1), bool)], axis=1)
-            evp = np.where(ev < 0, X.shape[1], ev)
+            evp = np.where(evx == -1, X.shape[1], evx)
             sc = np.einsum("tcl,cl->tc", Xp[:, evp].astype(np.float64), W)
             F = F & (sc >= th[None, :])
         return F
@@ -4395,6 +4413,18 @@ def main():
                         help="(2026-12-16) perception-only inputs: drop every annotated label atom (actions, locations, "
                              "traffic-light colours, the ego's labels) for the rules and the baselines; boxes, tracks, "
                              "classes, lidar quantities and the ego's odometry stay")
+    parser.add_argument("--pr_abstract", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-22) predicate invention for readability after the search: R + the ranked "
+                             "list rewritten into fewer rules over invented predicates (drop unneeded literals, widen "
+                             "a literal to its stem's variants, merge rules equal but for one slot, select by "
+                             "description length on the selection evidence; rule_abstract.py)")
+    parser.add_argument("--pr_abs_eps", type=float, default=0.05,
+                        help="--pr_abstract: a list rule may lose this much pooled precision (R rules keep hp)")
+    parser.add_argument("--pr_abs_list", type=str, default="cover", choices=["cover", "all"],
+                        help="--pr_abstract: the list keeps the abstract rules that detect a new selection onset "
+                             "(cover) or all of them (all)")
+    parser.add_argument("--pr_abs_max_pool", type=int, default=1500,
+                        help="--pr_abstract: list rules taken into the abstraction at most (by pooled precision)")
     parser.add_argument("--pr_intent", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-22, agent heads, SUMO) ORACLE: the target vehicle's route turn at the junction "
                              "(int:left / int:right / int:straight while before / in it; from its future roads) - the "
@@ -7330,6 +7360,76 @@ def main():
                                    "val_fa": float(fa_), "candidates": len(cand_)}
             print(f"[Prim] completion: +{len(added)} kept rules -> R {len(sets['R'])}; val onsets "
                   f"{base_acc[2]}/{base_acc[3]}, val FA/min {fa_:.2f}; {time.time() - t_cp:.0f} s", flush=True)
+        # 2e. (2026-12-22, --pr_abstract) predicate invention for readability: R + list rewritten into fewer rules
+        # over invented predicates (rule_abstract.py); every later step (timing, list score, budgets) uses them
+        if args.pr_abstract == "True" and sets.get("R") and args.pr_r_mode == "precise":
+            from src.exp_roadpp import rule_abstract as RA
+            t_ab = time.time()
+            hpA = float(hp_rep["prec"]) if hp_rep else float(args.pr_hp_prec)
+
+            def _lits(r):
+                return [r["core"]] + list(r["ev"])
+
+            def _ok(r):             # full conjunctions of atoms / ORs (m-of-n and bound literals stay as they are)
+                return (r.get("form", "A") == "A" and r.get("theta", len(r["ev"])) >= len(r["ev"])
+                        and all(l[0] in ("x", "m") for l in _lits(r)))
+
+            def _slots(r):
+                return [frozenset([int(l[1])]) if l[0] == "x" else frozenset(int(a) for a in l[1]) for l in _lits(r)]
+            keepR_ = [r for r in sets["R"] if not _ok(r)]
+            poolA = [(_slots(r), hpA, "R") for r in sets["R"] if _ok(r)]
+            poolA += [(_slots(r), max(float(p_) - args.pr_abs_eps, args.pr_list_min_prec), "list")
+                      for r, p_ in rule_list[:args.pr_abs_max_pool] if _ok(r)]
+            keepL_ = [(r, p_) for r, p_ in rule_list if not _ok(r)]
+            U_ = sorted({a for sl, _b, _o in poolA for s_ in sl for a in s_})
+            before_ = {"R": len(sets["R"]), "list": len(rule_list),
+                       "R_literals": sum(len(_lits(r)) for r in sets["R"]),
+                       "list_literals": sum(len(_lits(r)) for r, _p in rule_list),
+                       "distinct_literals": len({rule_text({"form": "A", "core": l, "ev": [], "theta": 0})
+                                                 for r in list(sets["R"]) + [r for r, _p in rule_list] for l in _lits(r)})}
+            sel_paths_ = paths["val"] + (paths["train"] if args.pr_r_pool == "True" else [])
+            unitsA = []
+            with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex_:
+                for _v, Xf, Bf, o_, a_ in fmap(ex_, process_full, sel_paths_):
+                    Xf = np.concatenate([Xf, ~Xf[:, neg_src]], axis=1)
+                    unitsA.append((Xf[:, U_], list(o_), np.asarray(a_, bool)))
+            evA = RA.Evidence(unitsA, U_, args.pr_episode_gap, args.pr_event_lead, MIN_LEAD, MAX_EARLY)
+            del unitsA
+            Rn_, Ln_, pc_, rep_ab = RA.abstract(
+                poolA, names, evA, hpA, eps=args.pr_abs_eps, list_floor=args.pr_list_min_prec,
+                min_new=args.pr_hp_min_new if args.pr_hp_min_new > 0 else args.pr_min_val_onsets,
+                max_r=args.pr_hp_max, list_mode=args.pr_abs_list, log=lambda m: print("[Prim] " + m, flush=True))
+
+            def _mk(k, p_):
+                ls_ = [("x", int(next(iter(s_)))) if len(s_) == 1 else ("m", tuple(sorted(int(a) for a in s_)))
+                       for s_ in k]
+                return {"form": "A", "core": ls_[0], "ev": ls_[1:], "theta": len(ls_) - 1,
+                        "val_precision": float(p_), "abstract": True}
+            if Rn_:
+                sets["R"] = [_mk(k, p_) for k, p_ in Rn_] + keepR_
+                rule_list = [(_mk(k, p_), float(p_)) for k, p_ in Ln_] + keepL_
+                list_cl = np.arange(len(rule_list), dtype=np.int64)
+            else:
+                print("[Prim] abstraction: no abstract rule reaches hp - the model is kept as it was", flush=True)
+            preds_ = [{"predicate": merged_name([names[a] for a in sorted(s_)]), "atoms": len(s_), "uses": int(n_)}
+                      for s_, n_ in pc_.most_common()]
+            inv_rep["abstract"] = {**rep_ab, "applied": bool(Rn_), "before": before_, "hp": hpA,
+                                   "eps": args.pr_abs_eps, "list_mode": args.pr_abs_list, "predicates_list": preds_,
+                                   "R_rules": [rule_text(r) for r in sets["R"]],
+                                   "list_rules": [[rule_text(r), round(p_, 3)] for r, p_ in rule_list[:200]],
+                                   "time_total_s": round(time.time() - t_ab, 1)}
+            if rule_list and Rn_:
+                inv_rep["rule_list"] = {"n": len(rule_list), "rules": [{"rule": rule_text(r_), "pooled_precision": p_}
+                                                                       for r_, p_ in rule_list],
+                                        "clusters": len(rule_list), "score": args.pr_list_score, "abstract": True}
+            print(f"[Prim] abstraction: R {before_['R']} -> {len(sets['R'])} rules, list {before_['list']} -> "
+                  f"{len(rule_list)}; literals {before_['R_literals'] + before_['list_literals']} -> "
+                  f"{rep_ab['R_literals'] + rep_ab['list_literals']}; {len(preds_)} invented predicates "
+                  f"({time.time() - t_ab:.0f} s)", flush=True)
+            for r in sets["R"]:
+                print(f"[Prim]   R' {rule_text(r)}  (P {r.get('val_precision', 0):.2f})", flush=True)
+            for d_ in preds_[:15]:
+                print(f"[Prim]   predicate ({d_['uses']} uses, {d_['atoms']} atoms): {d_['predicate']}", flush=True)
         # 2c. latent variables behind the weak cues of the onsets A misses (latent_cues; causal check)
         if args.pr_latent == "True":
             from src.exp_roadpp import latent_cues
@@ -9211,6 +9311,7 @@ def main():
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
                    "rule_list": inv_rep.get("rule_list"), "lit_test": inv_rep.get("lit_test"),
+                   "abstract": inv_rep.get("abstract"),
                    "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
                    "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()
                                                            if k in ("event_precision", "event_recall", "fa_per_min")},
