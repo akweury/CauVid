@@ -300,13 +300,15 @@ FIXED_GEO = {k: globals()[k] for k in GEO_Q}         # the hand ladders (cascade
 REFINE = os.environ.get("PR_REFINE", "False") == "True"
 
 
-def label_atom_rx(vocab, ego_labels):
+def label_atom_rx(vocab, ego_labels, keep=()):
     """(2026-12-16, the user) --pr_no_labels: predict from perception outputs only - the boxes / tracks / classes, the
     lidar quantities and the ego's odometry; no annotated label (actions, locations - also the small-letter ones xing,
     parking, rightParking -, traffic-light colours, the ego's own labels). The regex of the label atoms: a label of the
     vocabulary (or its family "Xing*") right after the subject or inside a bound atom, as a whole token."""
     labs = sorted({str(x) for v in (vocab or {}).values() for x in v if not str(x).startswith("st_")}
                   | {str(x) for x in (ego_labels or ())}, key=len, reverse=True)   # (st_*: detected, kept)
+    # (2026-12-22, --pr_keep_labels) label families given back on top of perception (the SUMO information ablation)
+    labs = [x for x in labs if x not in set(keep)]
     if not labs:
         return ""
     return r"(?:[:{]|& )(?:" + "|".join(re.escape(x) for x in labs) + r")\*?(?=$|@| |\})"
@@ -868,7 +870,9 @@ def add_headway(vid, T, agents):
     (background knowledge, SUMO: --pr_bk on) or, without it (ROAD++), estimated from the boxes (`ego_speed_boxes`)."""
     from src.exp_roadpp.geo3d import CAM_H, DEPTH_TOL, F_X, F_Y, LANE_W, MAX_Z
     sp = None
-    if _G.get("bk") and _G.get("truth") and os.environ.get("PR_EGO_SPEED", "auto") != "boxes":
+    # (2026-12-22) odom: the simulator's speed without the bk: atoms (SUMO counterpart of ROAD++'s Waymo odometry)
+    if (_G.get("bk") or os.environ.get("PR_EGO_SPEED") == "odom") and _G.get("truth") \
+            and os.environ.get("PR_EGO_SPEED", "auto") != "boxes":
         from src.exp_roadpp import concept_loop
         sp = world_q(vid, T)[:, concept_loop.QUANT.index("speed")]
     hz = calibrate_horizon(agents)
@@ -4335,6 +4339,10 @@ def main():
                         help="(2026-12-16) perception-only inputs: drop every annotated label atom (actions, locations, "
                              "traffic-light colours, the ego's labels) for the rules and the baselines; boxes, tracks, "
                              "classes, lidar quantities and the ego's odometry stay")
+    parser.add_argument("--pr_keep_labels", type=str, default="",
+                        help="(2026-12-22, with --pr_no_labels) comma list of label names kept as atoms (e.g. the "
+                             "indicators IncatLft,IncatRht,HazLit or the light colours Red,Green): which annotated "
+                             "information a forecast needs (scripts/sumo_info.sh)")
     parser.add_argument("--pr_sel_diag", type=str, default="True", choices=["True", "False"],
                         help="(2026-12-16, with --pr_r_mode precise) diagnosis only: why the precise R misses onsets - "
                              "the kept rules that detect val onsets R misses, the reason each is not in R, and their "
@@ -4352,10 +4360,11 @@ def main():
                         help="multi-step reasoning: cascade_spec.json of an agent-head run (e.g. --pr_head veh:Brake): "
                              "its rules R predict per agent that it will start the label soon -> agent label "
                              "p:<label> (veh.lead:p:Brake, ...) in this run's language")
-    parser.add_argument("--pr_ego_speed", type=str, default="auto", choices=("auto", "boxes", "none"),
+    parser.add_argument("--pr_ego_speed", type=str, default="auto", choices=("auto", "boxes", "none", "odom"),
                         help="the ego's speed for the headway / object speed atoms: auto = odometry with bk: (SUMO), "
                              "else estimated from the boxes (standing vehicles' closing speed; ROAD++); boxes = always "
-                             "the estimate (the ROAD++ setting on SUMO); none = unknown")
+                             "the estimate (the ROAD++ setting on SUMO); none = unknown; odom (2026-12-22) = SUMO's "
+                             "odometry also without bk: (as ROAD++'s Waymo speed)")
     parser.add_argument("--pr_wod3d", type=str, default="",
                         help="(2026-12-15) ROAD++: folder of scripts/wod3d.py (Waymo v2 vehicle pose + lidar boxes per "
                              "video): measured depth / lateral offset / own lane / closing / TTC / object speed / ego "
@@ -4662,7 +4671,8 @@ def main():
     bk = args.pr_bk == "True" or (args.pr_bk == "auto" and (dataset / "meta" / "world").exists()
                                    and (dataset / "meta" / "maps.json").exists())
     print(f"[Prim] background knowledge bk: {'on' if bk else 'off'} (--pr_bk {args.pr_bk})", flush=True)
-    if args.pr_truth == "True" or bk:     # the truth concepts' cuts from the deciles of 300 train videos
+    if args.pr_truth == "True" or bk or (args.pr_ego_speed == "odom" and (dataset / "meta" / "world").exists()):
+        # the truth concepts' cuts from the deciles of 300 train videos (odom: only the ego's speed is read)
         from src.exp_roadpp import concept_loop
         truth = {"world_dir": str(dataset / "meta" / "world"), "dataset": str(dataset),
                  "cache_dir": str(args.output_dir.parent / "concept_truth_cache" / concept_loop.VERSION / args.exp)}
@@ -4883,7 +4893,10 @@ def main():
         print(f"[Prim] own action labels dropped (--pr_own_labels {args.pr_own_labels}, --pr_label_delay "
               f"{LABEL_DELAY}): {own_rx}", flush=True)
     if args.pr_no_labels == "True":     # (2026-12-16) perception-only inputs: every annotated label atom dropped
-        rx_nl_ = label_atom_rx(vocab, ego_labels)
+        keep_ = [x.strip() for x in args.pr_keep_labels.split(",") if x.strip()]
+        rx_nl_ = label_atom_rx(vocab, ego_labels, keep_)
+        if keep_:
+            print(f"[Prim] --pr_keep_labels: kept despite --pr_no_labels: {', '.join(keep_)}", flush=True)
         args.pr_drop_atoms = "|".join(f"(?:{x})" for x in (args.pr_drop_atoms, rx_nl_) if x)
         print(f"[Prim] --pr_no_labels: every label atom dropped (actions, locations, traffic-light colours, the ego's "
               f"labels; also inside bound atoms): {rx_nl_[:300]}", flush=True)
