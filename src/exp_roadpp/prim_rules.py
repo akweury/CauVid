@@ -585,6 +585,40 @@ def apply_main(args, src, names, neg_src, paths, initargs):
     out["frame_ap"] = {"rules_list": frame_ap([(np.where(u, 2.0, sl_), o_, ac_) for u, sl_, o_, ac_ in S["test"]],
                                               args.pr_event_lead),
                        "list": frame_ap([(sl_, o_, ac_) for u, sl_, o_, ac_ in S["test"]], args.pr_event_lead)}
+    # (2026-12-22, real to sim) chance level: the same alarm series circularly shifted by a random offset within each
+    # unit (episode count / lengths kept, alignment with the onsets destroyed); SUMO's onsets are 2-9x denser than
+    # ROAD++'s, so a random alarm hits more often there. Frame AP of a random score = the positive frame share.
+    rng_c = np.random.default_rng(0)
+
+    def chance(f_of, units, K):
+        res = []
+        for _ in range(K):
+            a = [0, 0, 0, 0, 0]
+            for u, sl_, o_, ac_ in units:
+                f = f_of(u, sl_)
+                if len(f):
+                    f = np.roll(f, int(rng_c.integers(len(f))))
+                a = [x + y for x, y in zip(a, event_counts(f, o_, ac_, args.pr_episode_gap, args.pr_event_lead))]
+            res.append((a[0] / max(a[0] + a[1], 1), a[2] / max(a[3], 1), a[1] / max(a[4] / FPS / 60, 1e-9)))
+        r_ = np.array(res)
+        return {"event_precision": float(r_[:, 0].mean()), "event_recall": float(r_[:, 1].mean()),
+                "fa_per_min": float(r_[:, 2].mean()), "q95_precision": float(np.quantile(r_[:, 0], 0.95)),
+                "q95_recall": float(np.quantile(r_[:, 1], 0.95)), "K": K}
+    pos_, tot_ = 0, 0
+    for u, sl_, o_, ac_ in S["test"]:
+        y_ = np.zeros(len(u), bool)
+        for o in o_:
+            y_[max(0, o - args.pr_event_lead):max(0, o - MIN_LEAD)] = True
+        pos_ += int(y_[~ac_].sum()); tot_ += int((~ac_).sum())
+    ch_b = []
+    for r_ in out["budgets_list"]:
+        if not r_.get("timed"):
+            continue
+        th_, tau_ = r_["theta"], np.inf if r_.get("tau") is None else float(r_["tau"])
+        ch_b.append(dict(budget=r_["budget"], **chance(
+            lambda u, sl_: (np.zeros(len(u), bool) if th_ == "none" else u) | (sl_ >= tau_), S["test"], 10)))
+    out["chance"] = {"R_test": chance(lambda u, sl_: u, S["test"], 20), "budgets": ch_b,
+                     "frame_ap_prevalence": pos_ / max(tot_, 1)}
     out["time_s"] = round(time.time() - t0, 1)
     d_ = config.sync_dir(args, "r2s_apply_" + (args.pr_tag or args.pr_head.replace(":", "_")))
     with open(d_ / "r2s_apply.json", "w") as fh:
@@ -595,6 +629,9 @@ def apply_main(args, src, names, neg_src, paths, initargs):
           f"- R test: P {Rt['event_precision']:.2f} R {Rt['event_recall']:.2f} FA/min {Rt['fa_per_min']:.2f} "
           f"({Rt['onsets']} onsets)",
           f"- frame AP R + list {out['frame_ap']['rules_list']}, list {out['frame_ap']['list']}", "",
+          f"- chance (shifted alarms): R P {out['chance']['R_test']['event_precision']:.2f} (q95 "
+          f"{out['chance']['R_test']['q95_precision']:.2f}) R {out['chance']['R_test']['event_recall']:.2f}; frame AP "
+          f"{out['chance']['frame_ap_prevalence']:.3f}", "",
           "| budget | theta | tau | test recall | test FA/min | zero-shot recall | zero-shot FA/min |", "|---|---|---|---|---|---|---|"]
     zsb = {z["budget"]: z for z in zs}
     for r_ in out["budgets_list"]:
