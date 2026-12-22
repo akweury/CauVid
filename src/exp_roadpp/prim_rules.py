@@ -389,6 +389,27 @@ def geo_cuts(samples, levels=GEO_LEVELS):
     return out
 
 
+def load_geo_cuts(path):
+    """(2026-12-22, real to sim) {ladder: cuts} of another run: a prim_rules.json ("geo_cuts"), a json dict, or a run
+    log (its last "GEO cuts (train quantiles): HW_CUTS [..]; ..." line)."""
+    txt = Path(path).read_text()
+    if path.endswith(".json"):
+        J = json.loads(txt)
+        cuts = J.get("geo_cuts", J)
+    else:
+        ln = [x for x in txt.splitlines() if "GEO cuts (train quantiles): " in x]
+        if not ln:
+            raise SystemExit(f"--pr_geo_cuts_from {path}: no 'GEO cuts (train quantiles)' line")
+        cuts = {}
+        for part in ln[-1].split("GEO cuts (train quantiles): ", 1)[1].split("; "):
+            k, _s, v = part.strip().partition(" ")
+            cuts[k] = json.loads(v)
+    bad = [k for k in cuts if k not in GEO_Q]
+    if bad or not cuts:
+        raise SystemExit(f"--pr_geo_cuts_from {path}: unknown ladders {bad} or none")
+    return {k: [float(x) for x in v] for k, v in cuts.items()}
+
+
 def families(labels):
     """{family name: member labels} of the labels that prefix other labels ("Xing*": Xing, XingFmLft, XingFmRht)."""
     out = {}
@@ -4594,6 +4615,12 @@ def main():
     parser.add_argument("--pr_min_box_h", type=float, default=0.0,
                         help="(2026-12-15) drop a road user's frames whose box is lower than this share of the image "
                              "height (far small objects; traffic lights kept); 0.03 ~ beyond ~80 m (the lidar labels)")
+    parser.add_argument("--pr_atom_rates", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-22, real to sim) store per split the rate of every atom in the positive and the "
+                             "negative rows (json atom_rates): the method-free language check across datasets")
+    parser.add_argument("--pr_geo_cuts_from", type=str, default="",
+                        help="(2026-12-22, real to sim) the metric GEO cuts of another run (its prim_rules.json, a "
+                             "json dict or its log): the same atom names on another dataset; overrides --pr_geo_cuts")
     parser.add_argument("--pr_geo_cuts", type=str, default="quantile", choices=("quantile", "fixed"),
                         help="the cuts of the metric GEO quantities (TTC, closing, object speed, headway, depth, "
                              "lateral offset / speed): quantile = the quantiles GEO_LEVELS of the train agents "
@@ -4790,6 +4817,12 @@ def main():
     if viz_spec is not None and viz_spec.get("geo_cuts"):      # the run's cuts
         set_geo_cuts(viz_spec["geo_cuts"])
         os.environ["PR_GEO_CUTS"] = json.dumps(viz_spec["geo_cuts"])
+    elif args.pr_geo_cuts_from:             # (2026-12-22, real to sim G2) another run's cuts: the same atom names
+        gcuts = load_geo_cuts(args.pr_geo_cuts_from)
+        set_geo_cuts(gcuts)
+        os.environ["PR_GEO_CUTS"] = json.dumps(gcuts)
+        print(f"[Prim] GEO cuts from {args.pr_geo_cuts_from} (--pr_geo_cuts_from): "
+              + "; ".join(f"{k} {v}" for k, v in gcuts.items()), flush=True)
     elif args.pr_geo_cuts == "quantile":       # the metric GEO cuts from the train agents (before any atom name)
         from src.exp_roadpp import concept_loop as _cl
         bk0 = args.pr_bk == "True" or (args.pr_bk == "auto" and (dataset / "meta" / "world").exists()
@@ -4816,7 +4849,7 @@ def main():
     if REFINE:                  # (2026-12-16) the coarse ladders are the search's; the fine ones the refinement's
         coarse_states = set(ladder_states())
         refine_ladders()
-        if args.pr_geo_cuts == "quantile":
+        if args.pr_geo_cuts == "quantile" and not args.pr_geo_cuts_from and viz_spec is None:
             gfine = geo_cuts(smp, FINE_LEVELS)
             set_geo_cuts(gfine)
             os.environ["PR_GEO_CUTS"] = json.dumps(gfine)
@@ -5150,6 +5183,26 @@ def main():
         print(f"[Prim] bind (--pr_bind): pass 1 {len(rules0)} candidates ({t_s0:.0f} s); {len(reqs)} bound atoms "
               f"({bind_rep['pairs']} pairs, the rest with a descriptor or 3 literals); atoms {bind_rep['atoms_before']}"
               f" -> {len(names)}; {time.time() - t_b:.0f} s", flush=True)
+    atom_rates = None
+    if args.pr_atom_rates == "True":    # (2026-12-22, real to sim) method-free: how often each atom holds per split in
+        atom_rates = {}                 # the positive rows (head window) and the negative rows (subsampled, weight w)
+        for s_, d_ in data.items():
+            X_ = d_["X"]
+            if X_.shape[1] != len(names):
+                print(f"[Prim] --pr_atom_rates: {s_} has {X_.shape[1]} columns for {len(names)} atoms, skipped",
+                      flush=True)
+                continue
+            y_ = np.array([k is not None for k in d_["keys"]], bool)
+            sp_ = X_[y_].sum(0)                         # (no copy of the negative rows: the totals minus the
+            sn_ = X_.sum(0) - sp_                       # positive rows; bool sums are buffered)
+            rp_ = sp_ / max(int(y_.sum()), 1)
+            rn_ = sn_ / max(int((~y_).sum()), 1)
+            atom_rates[s_] = {"pos_rows": int(y_.sum()), "neg_rows": int((~y_).sum()),
+                              "rates": {names[j]: [round(float(rp_[j]), 5), round(float(rn_[j]), 5)]
+                                        for j in range(len(names)) if not names[j].startswith("!")
+                                        and (rp_[j] > 0 or rn_[j] > 0)}}
+        print("[Prim] --pr_atom_rates: " + ", ".join(f"{k} {len(v['rates'])} atoms" for k, v in atom_rates.items()),
+              flush=True)
     drop_ix = _drop_ix()        # (names grew by the bound atoms)
     if drop_ix:
         diag_ix = sorted(set(diag_ix) | set(drop_ix))   # forbidden in every search, never features (int_ban below)
@@ -9419,7 +9472,7 @@ def main():
                                  for k, v in inv_rep.items() if k in ("p1", "M", "A", "B", "R")} if inv_rep else {},
                    "invented_texts": inv_rep.get("texts", {}), "gbm_events": inv_rep.get("gbm"),
                    "latent": inv_rep["latent"][1] if inv_rep.get("latent") else None,
-                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep, "int_request": int_request, "bind": bind_rep,
+                   "missed_train": inv_rep.get("missed_train"), "window": WINDOW, "hypotheses": hyp_rep, "interventional": int_rep, "int_request": int_request, "geo_cuts": {k_: list(globals()[k_]) for k_ in GEO_Q}, "atom_rates": atom_rates, "bind": bind_rep,
                    "audit": audit_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
