@@ -410,6 +410,204 @@ def load_geo_cuts(path):
     return {k: [float(x) for x in v] for k, v in cuts.items()}
 
 
+def _split_top(s, sep):
+    """s split at sep outside {...} (bound atoms hold " & " inside their braces)."""
+    out, d, cur, i = [], 0, [], 0
+    while i < len(s):
+        c = s[i]
+        d += (c == "{") - (c == "}")
+        if d == 0 and s.startswith(sep, i):
+            out.append("".join(cur))
+            cur, i = [], i + len(sep)
+            continue
+        cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    return [x.strip() for x in out if x.strip()]
+
+
+def _parse_rule_text(t):
+    """A rule as main's rule_text prints it -> {form, theta, lits: [[atom names of an OR]]}; None: a weighted rule
+    (its weights are not in the text)."""
+    if " & [" in t:
+        return None
+    m = re.search(r" & at least (\d+) of \{(.*)\}$", t)
+    if m:
+        lits = [t[:m.start()].strip()] + _split_top(m.group(2), ", ")
+        th = int(m.group(1))
+    else:
+        lits = _split_top(t, " & ")
+        th = len(lits) - 1
+    return {"form": "A", "theta": th, "lits": [_split_top(l_, " | ") for l_ in lits]}
+
+
+def load_apply_rules(path):
+    """(2026-12-22, real to sim G5, --pr_apply_from) the rules of another run's prim_rules.json: R and the ranked list
+    as atom names. "rules_export" (runs since 2026-12-22: literals as atom lists, list clusters) or else parsed from
+    the texts (invented_texts R, rule_list): no clusters there, the list score then is the best firing rule."""
+    J = json.loads(Path(path).read_text())
+    ex = J.get("rules_export")
+    if ex:
+        R = [r for r in ex.get("R") or []]
+        L = [dict(r) for r in ex.get("list") or []]
+        clusters = all(r.get("cluster") is not None for r in L)
+        how = "rules_export"
+    else:
+        R = [x for x in (_parse_rule_text(t) for t in (J.get("invented_texts") or {}).get("R") or [])]
+        L = []
+        for e in (J.get("rule_list") or {}).get("rules") or []:
+            r = _parse_rule_text(e["rule"])
+            L.append(dict(r, p=float(e["pooled_precision"])) if r is not None else None)
+        clusters = False
+        how = "texts"
+    tm = J.get("timing") or {}
+    return {"path": str(path), "tag": J.get("tag"), "head": (J.get("args") or {}).get("pr_head"), "how": how,
+            "R": R, "list": L, "clusters": clusters, "list_score": (J.get("rule_list") or {}).get("score"),
+            "atoms": sorted({a for r in R + L if r for l in r["lits"] if l for a in l}),
+            "src_budgets_list": tm.get("budgets_list"), "src_frame_ap": tm.get("frame_ap"),
+            "src_R_events": J.get("R_events")}
+
+
+def apply_main(args, src, names, neg_src, paths, initargs):
+    """(2026-12-22, real to sim G5) --pr_apply_from: the source run's rules (R, the ranked list with the source's
+    pooled precisions) on this dataset's val / test, nothing learned here: R's events; R + list at fixed FA/min budgets
+    with (theta, tau) chosen on this val (list_budgets; theta only none / R: the timing corrector is not transferred);
+    the source's own (theta, tau) zero-shot; frame AP. A rule with an atom this run lacks is left out (reported)."""
+    from concurrent.futures import ProcessPoolExecutor
+    from src.exp_roadpp import config
+    t0 = time.time()
+    pos_of = {n: i for i, n in enumerate(names)}
+    K0 = len(names) - len(neg_src)
+    rx_b = re.compile(r"^(veh|ped|cyc|tl)\.v:\{(.*)\}$")
+
+    def col_of(atom):           # -> (column in the K0 positive atoms, negated) or None
+        neg = atom.startswith("!")
+        a = atom[1:] if neg else atom
+        m = rx_b.match(a)
+        if m:
+            a = bind_name(m.group(1), [x.strip() for x in m.group(2).split("&")])
+        j = pos_of.get(a)
+        return (j, neg) if j is not None and j < K0 else None
+    miss = Counter()
+
+    def compile_(r):
+        if r is None:
+            miss["<weighted rule>"] += 1
+            return None
+        cs, bad = [], []
+        for l_ in r["lits"]:
+            c_ = [col_of(a) for a in l_]
+            bad += [a for a, c in zip(l_, c_) if c is None]
+            cs.append(c_)
+        if bad:
+            miss.update(bad)
+            return None
+        return dict(r, cols=cs)
+    Rc = [c for c in (compile_(r) for r in src["R"]) if c]
+    Lc_all = [compile_(r) for r in src["list"]]
+    Lc = [c for c in Lc_all if c]
+    need = sorted({j for r in Rc + Lc for l_ in r["cols"] for j, _n in l_})
+    loc = {j: k for k, j in enumerate(need)}
+    print(f"[Prim] --pr_apply_from {src['path']} ({src['how']}; source head {src['head']}, tag {src['tag']}): R "
+          f"{len(Rc)} of {len(src['R'])} rules, list {len(Lc)} of {len(src['list'])} rules transferable; "
+          f"{len(need)} atoms; missing atoms (rules left out): {dict(miss.most_common(8))}", flush=True)
+    if src["head"] and src["head"] != args.pr_head:
+        print(f"[Prim] --pr_apply_from: WARNING the source head {src['head']} is not {args.pr_head}", flush=True)
+
+    def fire(Xn, r):
+        L_ = []
+        for l_ in r["cols"]:
+            v = np.zeros(len(Xn), bool)
+            for j, ng in l_:
+                v |= ~Xn[:, loc[j]] if ng else Xn[:, loc[j]]
+            L_.append(v)
+        if len(L_) == 1:
+            return L_[0]
+        E = np.stack(L_[1:], 1)
+        sc = E.astype(float) @ np.asarray(r["w"]) if r.get("form") != "A" and r.get("w") is not None else E.sum(1)
+        return L_[0] & (sc >= r["theta"])
+    pL = np.array([r["p"] for r in Lc], float)
+    clL = np.array([r.get("cluster", k) for k, r in enumerate(Lc)], np.int64)
+    noisy = src["clusters"] and src.get("list_score") == "noisyor"
+    S = {}
+    with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+        for s in ("val", "test"):
+            units = []
+            for _k, Xf, _Bf, onsets, active in fmap(ex, process_full, paths[s]):
+                if Xf.shape[1] != K0:
+                    raise SystemExit(f"[Prim] --pr_apply_from: {s} rows have {Xf.shape[1]} columns, {K0} atoms")
+                units.append((Xf[:, need], list(onsets), np.asarray(active, bool)))
+            Xs = np.concatenate([u[0] for u in units]) if units else np.zeros((0, len(need)), bool)
+            uR = np.zeros(len(Xs), bool)
+            for r in Rc:
+                uR |= fire(Xs, r)
+            sl = np.full(len(Xs), -1.0)
+            if Lc:
+                F = np.stack([fire(Xs, r) for r in Lc], 1)
+                if noisy:           # as main: 1 - prod over clusters (1 - the best firing precision of the cluster)
+                    P_ = np.where(F, pL[None, :], 0.0)
+                    Pc = np.stack([P_[:, clL == c].max(1) for c in np.unique(clL)], 1)
+                    sl = np.where(F.any(1), 1.0 - np.prod(1.0 - Pc, axis=1), -1.0)
+                else:
+                    sl = np.where(F.any(1), np.where(F, pL[None, :], -1.0).max(1), -1.0)
+            off = np.cumsum([0] + [len(u[0]) for u in units])
+            S[s] = [(uR[a:b], sl[a:b], u[1], u[2]) for (a, b), u in zip(zip(off[:-1], off[1:]), units)]
+
+    def ev(f_of):
+        a = [0, 0, 0, 0, 0]
+        for k_, (u, sl_, o_, ac_) in enumerate(S_cur):
+            a = [x + y for x, y in zip(a, event_counts(f_of(u, sl_), o_, ac_, args.pr_episode_gap,
+                                                          args.pr_event_lead))]
+        return {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
+                "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9), "onsets": a[3], "detected": a[2], "false": a[1]}
+    out = {"tag": args.pr_tag, "head": args.pr_head, "source": {k: v for k, v in src.items()
+                                                                  if k not in ("R", "list", "atoms")},
+           "coverage": {"R": [len(Rc), len(src["R"])], "list": [len(Lc), len(src["list"])],
+                        "missing": dict(miss.most_common(40)), "list_score": "noisyor" if noisy else "max"},
+           "R_texts": [" & ".join(" | ".join(l_) for l_ in r["lits"]) for r in Rc]}
+    for s in ("val", "test"):
+        S_cur = S[s]
+        out.setdefault("R", {})[s] = ev(lambda u, sl_: u)
+    out["budgets_list"] = list_budgets(
+        [(np.full(len(u), -1.0), u, sl_, o_, ac_) for u, sl_, o_, ac_ in S["val"]],
+        [(np.full(len(u), -1.0), u, sl_, o_, ac_) for u, sl_, o_, ac_ in S["test"]], args)
+    zs = []                     # the source's (theta, tau) as they are (zero-shot; an R + timing theta -> R alone)
+    S_cur = S["test"]
+    for r_ in src.get("src_budgets_list") or []:
+        if "theta" not in r_:
+            continue
+        th, tau = r_["theta"], r_.get("tau")
+        th_ = th if th in ("none", "R") else "R"
+        tau_ = np.inf if tau is None else float(tau)
+        zs.append(dict(budget=r_["budget"], theta=th, theta_used=th_, tau=tau, test=ev(
+            lambda u, sl_: (np.zeros(len(u), bool) if th_ == "none" else u) | (sl_ >= tau_))))
+    out["zero_shot"] = zs
+    out["frame_ap"] = {"rules_list": frame_ap([(np.where(u, 2.0, sl_), o_, ac_) for u, sl_, o_, ac_ in S["test"]],
+                                              args.pr_event_lead),
+                       "list": frame_ap([(sl_, o_, ac_) for u, sl_, o_, ac_ in S["test"]], args.pr_event_lead)}
+    out["time_s"] = round(time.time() - t0, 1)
+    d_ = config.sync_dir(args, "r2s_apply_" + (args.pr_tag or args.pr_head.replace(":", "_")))
+    with open(d_ / "r2s_apply.json", "w") as fh:
+        json.dump(out, fh, indent=1, default=str)
+    Rt = out["R"]["test"]
+    md = [f"# real to sim: {src['tag']} ({src['head']}) applied to {args.pr_tag} ({args.pr_head})", "",
+          f"- transferable: R {len(Rc)}/{len(src['R'])}, list {len(Lc)}/{len(src['list'])} ({out['coverage']['list_score']})",
+          f"- R test: P {Rt['event_precision']:.2f} R {Rt['event_recall']:.2f} FA/min {Rt['fa_per_min']:.2f} "
+          f"({Rt['onsets']} onsets)",
+          f"- frame AP R + list {out['frame_ap']['rules_list']}, list {out['frame_ap']['list']}", "",
+          "| budget | theta | tau | test recall | test FA/min | zero-shot recall | zero-shot FA/min |", "|---|---|---|---|---|---|---|"]
+    zsb = {z["budget"]: z for z in zs}
+    for r_ in out["budgets_list"]:
+        z = zsb.get(r_["budget"])
+        tt = r_.get("timed") or {}
+        md.append(f"| {r_['budget']} | {r_.get('theta')} | {r_.get('tau')} | {tt.get('event_recall', float('nan')):.2f}"
+                  f" | {tt.get('fa_per_min', float('nan')):.2f} | "
+                  + (f"{z['test']['event_recall']:.2f} | {z['test']['fa_per_min']:.2f} |" if z else "- | - |"))
+    (d_ / "r2s_apply.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+    print(f"[Prim] {d_}/r2s_apply.json / .md ({out['time_s']:.0f} s)", flush=True)
+
+
 def families(labels):
     """{family name: member labels} of the labels that prefix other labels ("Xing*": Xing, XingFmLft, XingFmRht)."""
     out = {}
@@ -4618,6 +4816,10 @@ def main():
     parser.add_argument("--pr_atom_rates", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-22, real to sim) store per split the rate of every atom in the positive and the "
                              "negative rows (json atom_rates): the method-free language check across datasets")
+    parser.add_argument("--pr_apply_from", type=str, default="",
+                        help="(2026-12-22, real to sim G5) another run's prim_rules.json: its R and ranked list "
+                             "evaluated on this dataset's val / test (nothing learned; the run ends there). Use the "
+                             "source's GEO cuts (--pr_geo_cuts_from) and language flags")
     parser.add_argument("--pr_geo_cuts_from", type=str, default="",
                         help="(2026-12-22, real to sim) the metric GEO cuts of another run (its prim_rules.json, a "
                              "json dict or its log): the same atom names on another dataset; overrides --pr_geo_cuts")
@@ -5090,6 +5292,7 @@ def main():
     # read the bound atoms from PR_BIND, so every later pass over videos (val events, interventions, do arms, timing)
     # computes them too.
     bind_rep = None
+    apply_src = load_apply_rules(args.pr_apply_from) if args.pr_apply_from else None
     diag_ix = []                # (bound atoms of the hypotheses only: forbidden in the search, never GBM features)
     own_rx = own_label_rx(args, ah, vocab, labels_json, ego_labels)
     if own_rx:                  # (2026-12-15) the target's own action labels (detection: they state the label itself)
@@ -5125,11 +5328,12 @@ def main():
                              args.pr_bind_size)
         have_ = {bind_name(b["g"], b["lits"]) for b in reqs}
         diag_req = []               # bound atoms the hand-written hypotheses / trace / audit name: computed for the
-        for f_ in (args.pr_hyp, args.pr_trace, args.pr_audit_ref):     # diagnosis, never in the search / GBM
-            if not f_:
+        for f_ in (args.pr_hyp, args.pr_trace, args.pr_audit_ref, "<apply>" if apply_src else ""):
+            if not f_:          # (diagnosis, never in the search / GBM; <apply>: the --pr_apply_from rules' atoms)
                 continue
             p_ = Path(f_) if Path(f_).exists() else Path(__file__).resolve().parents[2] / f_
-            for m_ in re.finditer(r'"!?((veh|ped|cyc|tl)\.v:\{([^"}]*)\})"', p_.read_text()):
+            txt_ = json.dumps(apply_src["atoms"]) if f_ == "<apply>" else p_.read_text()
+            for m_ in re.finditer(r'"!?((veh|ped|cyc|tl)\.v:\{([^"}]*)\})"', txt_):
                 g_, lits_ = m_.group(2), [x.strip() for x in m_.group(3).split("&")]
                 try:
                     [bind_parse(l_, vocab.get(g_, [])) for l_ in lits_]
@@ -5204,6 +5408,11 @@ def main():
         print("[Prim] --pr_atom_rates: " + ", ".join(f"{k} {len(v['rates'])} atoms" for k, v in atom_rates.items()),
               flush=True)
     drop_ix = _drop_ix()        # (names grew by the bound atoms)
+    if apply_src is not None:   # (2026-12-22, real to sim G5) evaluate another run's rules here, learn nothing
+        apply_main(args, apply_src, names, neg_src, paths,
+                   (labels_json, vocab, ego_labels, args.pr_head, args.pr_neg_keep, names, (), extra, inv, names_prim,
+                    truth, bk, ac))
+        return
     if drop_ix:
         diag_ix = sorted(set(diag_ix) | set(drop_ix))   # forbidden in every search, never features (int_ban below)
         print(f"[Prim] --pr_drop_atoms {args.pr_drop_atoms!r}: {len(drop_ix)} atoms dropped, e.g. "
@@ -8542,6 +8751,20 @@ def main():
             print(f"[Prim] rule diagnosis failed: {type(e_).__name__}: {e_}", flush=True)
             inv_rep["rule_diag"] = None
         inv_rep["texts"] = {nm_: [rule_text(r) for r in sets[nm_]] for nm_ in ("A", "B", "M", "R")}
+        try:                    # (2026-12-22, real to sim) R and the ranked list as atom names (--pr_apply_from)
+            def _lit_atoms(l):
+                return [names[l[1]]] if l[0] == "x" else [names[a] for a in l[1]] if l[0] == "m" else None
+
+            def _exp(r):
+                return {"form": r.get("form"), "theta": r.get("theta"),
+                        "w": [float(x) for x in r["w"]] if r.get("w") is not None else None,
+                        "lits": [_lit_atoms(l) for l in [r["core"]] + list(r["ev"])]}
+            inv_rep["rules_export"] = {
+                "R": [_exp(r) for r in sets.get("R") or []],
+                "list": [dict(_exp(r_), p=float(p_), cluster=int(c_) if len(list_cl) == len(rule_list) else None)
+                         for k_, ((r_, p_), c_) in enumerate(zip(rule_list, list(list_cl) + [None] * len(rule_list)))]}
+        except Exception as e_:         # an export never stops a run
+            print(f"[Prim] rules export failed: {type(e_).__name__}: {e_}", flush=True)
         inv_rep["rules"] = {nm_: sets[nm_] for nm_ in ("A", "B", "R")}
         if ah is not None:          # the agent rules for a cascade (--pr_cascade of an ego run): rule set R by atom names
             def lit_spec(l):
@@ -9476,7 +9699,7 @@ def main():
                    "audit": audit_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
-                   "rule_list": inv_rep.get("rule_list"), "lit_test": inv_rep.get("lit_test"),
+                   "rule_list": inv_rep.get("rule_list"), "rules_export": inv_rep.get("rules_export"), "lit_test": inv_rep.get("lit_test"),
                    "abstract": inv_rep.get("abstract"),
                    "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
                    "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()
