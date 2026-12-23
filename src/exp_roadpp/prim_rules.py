@@ -2327,14 +2327,17 @@ WHY_KINDS = {"R1": "pedestrian", "R3": "lead"}      # the injected rules of the 
 
 def why_edit(data, edit):
     """(2026-12-23, --pr_why) In place on a gt json's data: ("drop", tube uid) deletes every box of that tube (the
-    person / vehicle never perceived, its labels with it); ("green", None) reads the traffic light's Red / Amber as
-    Green (the simulation's intervention; without colour labels in the language the light's colour is no input)."""
+    person / vehicle never perceived, its labels with it); ("drop_tl", None) every box of the traffic light (the signal
+    head as an object, as the other candidates; 2026-12-23: the colour-only edit changed nothing in a language without
+    colour labels while rules read the light's box, "a signal ahead"); ("green", None) reads its Red / Amber as Green
+    (the simulation's intervention, a property of the object)."""
     kind, tube = edit
-    if kind == "drop":
+    if kind in ("drop", "drop_tl"):
+        keep_ = (lambda u: u != tube) if kind == "drop" else (lambda u: not u.endswith("-__tl__"))
         for fr_ in data["frames"].values():
             an_ = fr_.get("annos")
             if an_:
-                fr_["annos"] = {k: a for k, a in an_.items() if str(a.get("tube_uid", "")) != tube}
+                fr_["annos"] = {k: a for k, a in an_.items() if keep_(str(a.get("tube_uid", "")))}
         return
     ac_ = label_names(_G["labels"], "action")
     red_ = {ac_.index(x) for x in ("Red", "Amber") if x in ac_}
@@ -4407,7 +4410,7 @@ def _paired_ci(a, b, boot=2000, seed=0):
 
 
 def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, rule_text, gbm, gbm_cols, tmr, paths,
-             initargs, neg_src, dataset):
+             initargs, neg_src, dataset, drop_ix=()):
     """(2026-12-23, --pr_why; C2 of the main line "faithful / grounded / verifiable"; a diagnosis, nothing is chosen by
     it) Does the system's explanation name the object that caused the event? SUMO only (the causes are known): the why
     dataset of the source videos (`synth/sumo/run.py --why_from`, meta/why_events.json) lists per ego brake (AV-Brake
@@ -4416,12 +4419,17 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
     lead; exact, several allowed) and `butfor` (the brake is gone in the re-simulation without the object; noisier: the
     removal also shifts timing). Attribution, the same for both reasoners (the component swap: the rules-only system of
     budgets_list_pure vs the GBM at its val threshold, the same atoms, the rest of the system unchanged): each candidate
-    taken out of the input (`why_edit`: its boxes deleted from the whole video, every atom recomputed; the red light's
-    Red / Amber read Green, no effect without colour labels in the language), the alarms in the detection window
-    [o - lead, o - min lead) compared.
+    taken out of the input (`why_edit`: its boxes deleted from the whole video, every atom recomputed; the red light:
+    the signal head's boxes, the object - the perception-only language has no colour), the alarms in the detection
+    window [o - lead, o - min lead) compared.
+      strict          (2026-12-23, the main C2 measure: the system-level but-for) per budget, the single-cause events
+                      the system detects: nec = removing the cause leaves no alarm in the window; spec = removing another
+                      candidate keeps it; top1 = the candidates whose removal leaves no alarm, |G & cause| / |G| (0 if
+                      none); random = 1 / candidates on the same events
       decision level  per budget, the events the system detects: the blamed object = the candidate whose removal
                       removes the most alarm frames (ties: the larger score drop over them); none removes any or lowers
-                      the score: no object blamed (a miss)
+                      the score: no object blamed (a miss) - graded: rewards any small dependence (a GBM's P moves
+                      with every object; with 1-2 candidates per event a free hit)
       score level     every event (the old why_eval protocol): the largest drop of the window's mean score (rules: R's
                       alarms 2, else the list score; the GBM: P)
       explanation     (rules, decision level) per alarm frame its rules (R's firing rules; else the fewest list rules,
@@ -4464,7 +4472,7 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
         evs.append({"vid": e["vid"], "o": o, "cands": cands, "truth": {"injected": inj, "butfor": bf}})
     if args.pr_why_max > 0:
         evs = evs[:args.pr_why_max]
-    out = {"file": str(wpath), "events": len(evs), "lead": L, "min_lead": MIN_LEAD}
+    out = {"file": str(wpath), "events": len(evs), "lead": L, "min_lead": MIN_LEAD, "tl_edit": "drop_tl"}
     if not evs:
         out["skipped"] = dict(skip)
         print(f"[Prim] C2 why: no events of {wpath} in the test videos ({dict(skip)})", flush=True)
@@ -4492,7 +4500,7 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
         for e in es:
             kinds.update(e["cands"])
         lo_of[vid] = lo = max(0, min(e["o"] for e in es) - L)
-        edits = [(k, ("green", None) if kinds[k] == "red_light" else ("drop", f"{vid}-{k}")) for k in sorted(kinds)]
+        edits = [(k, ("drop_tl", None) if kinds[k] == "red_light" else ("drop", f"{vid}-{k}")) for k in sorted(kinds)]
         dreq = {}
         for e in es:
             dreq.setdefault(max(0, e["o"] - 10), set()).update(e["cands"].items())
@@ -4557,7 +4565,7 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
                     break
         return [(src, j, [k for k in keys if not S[k]["FR" if src == "R" else "FL"][W][t, j]]) for src, j in got]
 
-    recs = []
+    recs, st_ = [], {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
         for vid, var, dist in ex.map(why_unit, jobs, chunksize=1):
             if "base" not in var:
@@ -4566,12 +4574,17 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
             lo = lo_of[vid]
             S = {k: scores(*v) for k, v in var.items()}
             s0 = S["base"]
+            if "use" not in st_:        # the atoms the reasoners may read (--pr_drop_atoms excluded): "in the input"
+                K0_ = s0["X"].shape[1]
+                st_["use"] = np.ones(K0_, bool)
+                st_["use"][[int(i) for i in drop_ix if int(i) < K0_]] = False
+            use = st_["use"]
             for e in by_vid[vid]:
                 W = slice(e["o"] - L - lo, e["o"] - MIN_LEAD - lo)
                 keys = [k for k in sorted(e["cands"]) if k in S]
                 rec = {"vid": vid, "o": e["o"], "cands": {k: e["cands"][k] for k in keys},
                        "truth": {t_: sorted(v_) for t_, v_ in e["truth"].items()},
-                       "moves": {k: bool((S[k]["X"][W] != s0["X"][W]).any()) for k in keys},
+                       "moves": {k: bool((S[k]["X"][W][:, use] != s0["X"][W][:, use]).any()) for k in keys},
                        "dist": {k: round(float(dist.get((max(0, e["o"] - 10), k), 1e9)), 2) for k in keys},
                        "score": {}, "dec": {}}
                 for sy in SYSS:
@@ -4626,7 +4639,7 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
         res["budgets"] = {}
         for B in ops:
             d = {"system": ops[B]["system"]}
-            hit = {}
+            hit, strict = {}, {}
             for sy in SYSS:
                 if not has(sy, ops[B]):
                     continue
@@ -4635,6 +4648,16 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
                 d[sy] = {"det": len(det), "acc": mean(list(hit[sy].values())),
                          "none": mean([not r["dec"][str(B)][sy]["top"] for _i, r in det]),
                          "lead_first": mean([base["lead_first"][i] for i, _r in det])}
+                sg = [(i, r) for i, r in det if len(tr(r)) == 1 and next(iter(tr(r))) in r["dec"][str(B)][sy]["kill"]]
+                kl = lambda r: r["dec"][str(B)][sy]["kill"]
+                gone = lambda r: [k for k, v in kl(r).items() if v >= 1.0]
+                c1 = lambda r: next(iter(tr(r)))
+                strict[sy] = {i: frac(gone(r), tr(r)) for i, r in sg}
+                d[sy]["strict"] = {"n": len(sg), "nec": mean([kl(r)[c1(r)] >= 1.0 for _i, r in sg]),
+                                   "spec": mean([v < 1.0 for _i, r in sg for k, v in kl(r).items() if k != c1(r)]),
+                                   "n_spec": sum(len(kl(r)) - 1 for _i, r in sg),
+                                   "top1": mean(list(strict[sy].values())),
+                                   "random": mean([1.0 / len(r["cands"]) for _i, r in sg])}
                 if sy == "rules" and det:   # per event the mean over its alarm frames' explanations
                     E = [r["dec"][str(B)]["rules"]["expl"] for _i, r in det]
                     d[sy]["expl_size"] = mean([np.mean([len(x) for x in fr_]) for fr_ in E])
@@ -4642,6 +4665,12 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
                     d[sy]["expl_true"] = mean([np.mean([any(set(g) & tr(r) for _s, _j, g in x) for x in fr_])
                                                for fr_, (_i, r) in zip(E, det)])         # some rule names a cause
                     d[sy]["rules_grounded"] = mean([bool(g) for fr_ in E for x in fr_ for _s, _j, g in x])
+            if "rules" in strict and "gbm" in strict:
+                b2 = sorted(set(strict["rules"]) & set(strict["gbm"]))
+                d["both_strict"] = {"n": len(b2), "rules": mean([strict["rules"][i] for i in b2]),
+                                    "gbm": mean([strict["gbm"][i] for i in b2]),
+                                    "rules_minus_gbm": _paired_ci([strict["rules"][i] for i in b2],
+                                                                  [strict["gbm"][i] for i in b2])}
             if "rules" in hit and "gbm" in hit:
                 both = sorted(set(hit["rules"]) & set(hit["gbm"]))
                 d["both"] = {"n": len(both), "rules": mean([hit["rules"][i] for i in both]),
@@ -4662,6 +4691,9 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
                 if B1 is not None:
                     dk = [r for r in Rk if (r["dec"].get(B1) or {}).get(sy) is not None]
                     e_[f"{sy}@{B1}"] = [len(dk), mean([frac(r["dec"][B1][sy]["top"], tr(r)) for r in dk])]
+                    ds = [r for r in dk if len(tr(r)) == 1 and next(iter(tr(r))) in r["dec"][B1][sy]["kill"]]
+                    e_[f"{sy}_strict@{B1}"] = [len(ds), mean([frac([k for k, v in r["dec"][B1][sy]["kill"].items()
+                                                                    if v >= 1.0], tr(r)) for r in ds])]
             res["by_kind"][kd] = e_
         return res
 
@@ -4701,7 +4733,9 @@ def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, r
                 f"{res['base']['random']}")
         for B, d in res["budgets"].items():
             line += f"; @{B} ({d.get('system')}): " + ", ".join(
-                f"{sy} det {d[sy]['det']} acc {d[sy]['acc']}" for sy in SYSS if sy in d)
+                f"{sy} det {d[sy]['det']} acc {d[sy]['acc']} strict n {d[sy]['strict']['n']} nec "
+                f"{d[sy]['strict']['nec']} spec {d[sy]['strict']['spec']} top1 {d[sy]['strict']['top1']}"
+                for sy in SYSS if sy in d)
             if "both" in d:
                 line += f", both {d['both']['n']}: {d['both']['rules']} vs {d['both']['gbm']} {d['both']['rules_minus_gbm']}"
             if "rules" in d and d["rules"].get("expl_true") is not None:
@@ -9370,7 +9404,7 @@ def main():
                             try:
                                 tmr["why"] = why_diag(args, rsR, fires, _list_score, fire_L, prec_L, list_cl,
                                                       rule_list, rule_text, gbm, gbm_cols, tmr, paths, initargs,
-                                                      neg_src, dataset)
+                                                      neg_src, dataset, drop_ix)
                             except Exception as e_:     # a diagnosis: never the run's end
                                 import traceback
                                 traceback.print_exc()
