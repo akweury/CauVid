@@ -70,6 +70,15 @@ Columns:
 
 ## Log
 
+- 2026-12-23 **Closed-loop pilot, few-shot learning** (`synth/sumo/closed_loop_learn.py`, `scripts/closed_loop_pilot.sh`).
+  Generic features of the ego + nearest vehicle ahead (speed, acc from the track, gap, closing, TTC, headway; the
+  ego's own acc excluded), candidates = onsets of `f op theta` (demo quantiles); cause = coverage / precision of the
+  onset before the ego's brake onsets, timing = median lag; drives attribute late / miss / spurious and repair.
+  Local smoke (easy, 4 draws, 50 eval seeds): rules N=1 k=0 coll .015 / near .030, N=3 .020 / .035, r3 .020 / .020,
+  GBM N=1 .005 / .005 -> 1 video already recovers onset(lead.v < 12) -> brake after ~1.4 s; easy cannot separate
+  methods. Fixes: brake-rate spurious test dropped correct rules (one drive too noisy) -> "nothing approaching" test;
+  a pending (fired, not yet executed) brake counts as late, not miss; GBM labels at the onset leaked the own brake
+  (it never braked) -> labels 0.3-0.5 s before the onset, as the rules. Full grid on the server pending.
 - 2026-12-23 **Closed-loop pilot, pure-lead env built** (`src/exp_roadpp/synth/sumo/closed_loop.py`). Pure-Python
   kinematics (no SUMO: both vehicles run on commanded speeds; frames in `query_world` format for later atoms/videos),
   straight lane, lead brakes at random (Poisson 0.08/s), lead script from the seed only (paired across policies).

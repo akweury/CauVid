@@ -12,10 +12,12 @@ the head's action and never a cause. No predicate or rule is given: candidates a
 2. Timing (demos): brake `lag` s after the onset, lag = median of the demo lags (MAE recorded).
 3. Verify (drives): drive with the current rule list on a fresh seed; observe danger (TTC < 1.5 s / collision) and
    the brake rate. Failures are attributed and repaired:
-     late      danger, an own brake in the 3 s before it          -> lag - 0.5 s
-     miss      danger, no own brake before it                     -> OR the best hypothesis that fired before the
-                                                                     danger in this drive (else the next hypothesis)
-     spurious  brakes / min > max(1.5 x demo rate, demo rate + 1) -> drop the rule that fired most (else next)
+     late      danger, a rule fired in the 3 s before it (its brake started or still pending) -> lag - 0.5 s
+     miss      danger, no rule fired before it -> OR the best hypothesis that fired before the danger in this
+               drive (else the next hypothesis)
+     spurious  no danger, but a firing with nothing approaching (closing speed <= 0.3 m/s from the firing until
+               0.5 s after its brake): a brake without a reason -> drop that rule (else the next hypothesis)
+   (A brake-rate test against the demos was tried first: one drive is too noisy for it, correct rules were dropped.)
 Baseline as a component swap: a GBM on the same features (lags 0 / 0.5 / 1 / 1.5 s) replaces the rule search, same
 brake action, threshold by F1 of its onsets on the demos (leave-one-video-out scores when N >= 2), k = 0 only.
 
@@ -23,11 +25,13 @@ brake action, threshold by F1 of its onsets on the demos (leave-one-video-out sc
 """
 import argparse
 import json
+import os
 import math
 import random
 from multiprocessing import Pool
 from pathlib import Path
 
+os.environ.setdefault("OMP_NUM_THREADS", "1")       # sklearn per process (Pool workers): threads only slowed it
 import numpy as np
 
 from src.exp_roadpp.synth.sumo import closed_loop as C
@@ -37,6 +41,7 @@ FI = {f: i for i, f in enumerate(FEATS)}
 CAP = 99.0
 W_S, MIN_LEAD_S, DANGER_LOOKBACK_S = 3.0, 0.3, 3.0
 GBM_LAGS = (0, 5, 10, 15)
+GBM_LAG_S = 0.3             # the GBM fires 0.3-0.5 s before the onset (its labels): brake 0.3 s later
 DEMO_POOL, DRIVE_BASE = 10_000, 20_000
 
 
@@ -187,14 +192,14 @@ class GBMPolicy(C.Braker):
         s = self.model.predict_proba(lagged(self.hist)[None])[0, 1] >= self.thr
         fire = s and not self.prev
         self.prev = s
-        return [t] if fire else []
+        return [t + GBM_LAG_S] if fire else []
 
 
 def gbm_rows(d):
     X = np.array([lagged(list(d["F"][max(0, k - max(GBM_LAGS)):k + 1])) for k in range(d["T"])])
     y = np.zeros(d["T"], int)
-    for o in d["onsets"]:
-        y[max(0, o - 2):o + 1] = 1
+    for o in d["onsets"]:       # 0.3-0.5 s before the onset, as the rules' MIN_LEAD_S: the own brake not yet in
+        y[max(0, o - 5):max(0, o - 2)] = 1
     keep = (d["moving"] & ~d["braking"]) | (y == 1)
     return X, y, keep
 
@@ -206,7 +211,7 @@ def onset_f1(scores_list, demos, thr):
         ev = np.flatnonzero(s & ~np.r_[False, s[:-1]])
         n_ev += len(ev)
         n_on += len(d["onsets"])
-        tp += sum(bool(((ev >= o - 5) & (ev <= o + 2)).any()) for o in d["onsets"])
+        tp += sum(bool(((ev >= o - 8) & (ev <= o - 2)).any()) for o in d["onsets"])
     p, c = tp / max(n_ev, 1), tp / max(n_on, 1)
     return 2 * p * c / (p + c) if p + c else 0.0
 
@@ -242,7 +247,7 @@ def drive(rules, seed, env, demo_rate, H):
     new = [dict(r) for r in rules]
     if danger is not None:
         td = frames[danger]["t"]
-        own = [t for t in res["ego_brakes"] if td - DANGER_LOOKBACK_S <= t <= td]
+        own = [t for t, _ in pol.fired if td - DANGER_LOOKBACK_S <= t <= td]
         if own:
             log["failure"] = "late"
             new = [dict(r, lag=round(max(0.0, r["lag"] - 0.5), 2)) for r in new]
@@ -260,17 +265,31 @@ def drive(rules, seed, env, demo_rate, H):
                 new.append(dict(fired[0]))
             else:
                 new = _next(H, new)
-    elif rate > max(1.5 * demo_rate, demo_rate + 1.0):
+    elif _spurious(pol, frames, rules):
+        bad = _spurious(pol, frames, rules)
         log["failure"] = "spurious"
-        counts = np.bincount([i for _, i in pol.fired], minlength=len(rules))
-        if len(new) > 1:
-            new.pop(int(np.argmax(counts)))
+        log["spurious_rules"] = [rule_text(rules[i]) for i in sorted(bad)]
+        if len(new) > len(bad):
+            new = [r for i, r in enumerate(new) if i not in bad]
         else:
             new = _next(H, new)
     else:
         log["failure"] = None
     log["rules_after"] = [rule_text(r) for r in new]
     return new, log
+
+
+def _spurious(pol, frames, rules, closing_min=0.3):
+    """Rules (indices) with a firing after which nothing approached the ego until 0.5 s after its brake."""
+    t0 = frames[0]["t"]
+    closing = [w["veh"]["ego"]["speed"] - w["veh"]["lead"]["speed"] if "lead" in w["veh"] else 0.0 for w in frames]
+    bad = set()
+    for t, i in pol.fired:
+        a = int(round((t - t0) / C.DT))
+        b = min(len(frames), int(round((t + rules[i]["lag"] + 0.5 - t0) / C.DT)) + 1)
+        if b - a >= 3 and max(closing[a:b]) <= closing_min:
+            bad.add(i)
+    return bad
 
 
 def _same(a, b):
