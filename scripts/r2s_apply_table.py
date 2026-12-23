@@ -60,10 +60,12 @@ def main():
     hdr += ["AP ROAD++", "AP transfer", "AP native", "AP chance"]
     md += ["| " + " | ".join(hdr) + " |", "|" + "---|" * len(hdr)]
     miss = {}
+    gtab = []
     for H in HEADS:
         T = H.replace(":", "_")
         tr = newest(sumo, f"r2sa_{a.exp}_{T}")
-        src = newest(full, a.src_prefix + T)
+        src = newest(full, ((tr or {}).get("source") or {}).get("tag") or a.src_prefix + T)    # (the run's own source)
+        gtab.append((H, tr, src, newest(sumo, f"r2s_{a.exp}_{T}"), newest(sumo, f"r2sg_{a.exp}_{T}")))
         nat = newest(sumo, f"r2s_{a.exp}_{T}")
         if tr is None and src is None and nat is None:
             continue
@@ -87,6 +89,36 @@ def main():
                 f2((ntm.get("frame_ap") or {}).get("rules_list")),
                 f2(((tr or {}).get("chance") or {}).get("frame_ap_prevalence"))]
         md.append("| " + " | ".join(row) + " |")
+    # (2026-12-23) rules vs GBM, each learned on ROAD++ and transferred the same way; native = learned on SUMO
+    if any(t and t.get("gbm") for _h, t, *_r in gtab):
+        md += ["", "## Rules vs GBM: learned on ROAD++, applied to SUMO", "",
+               "Event recall / FA per min on test at the budget, thresholds on that dataset's val. Rules: ROAD++ and "
+               "native R + timing + list, transfer R + list; GBM: its val thresholds (timed_budgets). Kept = transfer "
+               "AP / native AP.", ""]
+        hd = ["head"]
+        for B in Bs:
+            hd += [f"rules ROAD++ @{B:g}", f"rules transfer @{B:g}", f"GBM ROAD++ @{B:g}", f"GBM transfer @{B:g}",
+                   f"GBM native @{B:g}"]
+        hd += ["AP rules ROAD++ / transfer / native (kept)", "AP GBM ROAD++ / transfer / native (kept)",
+               "GBM features here"]
+        md += ["| " + " | ".join(hd) + " |", "|" + "---|" * len(hd)]
+        for H, tr, src, nat, natg in gtab:
+            if not tr or not tr.get("gbm"):
+                continue
+            g, stm = tr["gbm"], (src or {}).get("timing") or {}
+            gtm = (natg or {}).get("timing") or {}
+            row = [H]
+            for B in Bs:
+                row += [at(stm.get("budgets_list"), B), at(tr.get("budgets_list"), B),
+                        at(stm.get("budgets"), B, "gbm_val"), at(g.get("budgets"), B, "gbm_val"),
+                        at(gtm.get("budgets"), B, "gbm_val")]
+            ra = [(stm.get("frame_ap") or {}).get("rules_list"), (tr.get("frame_ap") or {}).get("rules_list"),
+                  (((nat or {}).get("timing") or {}).get("frame_ap") or {}).get("rules_list")]
+            ga = [(stm.get("frame_ap") or {}).get("base"), g.get("frame_ap"), (gtm.get("frame_ap") or {}).get("base")]
+            kept = lambda v: f" ({v[1] / v[2]:.2f})" if v[1] is not None and v[2] else ""
+            row += [" / ".join(f2(x) for x in ra) + kept(ra), " / ".join(f2(x) for x in ga) + kept(ga),
+                    f"{g['features'][0]}/{g['features'][1]}"]
+            md.append("| " + " | ".join(row) + " |")
     # (CROSS=1 runs) wrong-head control: rows = target head, columns = the head whose ROAD++ rules are applied
     cross = {}
     for H in HEADS:

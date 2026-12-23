@@ -12,6 +12,9 @@
 set -u
 cd "$(dirname "$0")/.."
 EXP=${EXP:-sumo_ped_l2}; WORKERS=${WORKERS:-24}; PAR=${PAR:-8}   # CPU only (no GPU step)
+# GBM=1 (2026-12-23): the same runs WITH the GBM baseline (tag r2sg_<exp>_<head>): the SUMO-native GBM, the reference of
+# the GBM transfer (scripts/r2s_apply.sh); the 3D npz / cuts steps are skipped when present
+GBM=${GBM:-}
 HEADS=${HEADS:-"AV-Stop AV-Mov Car:Stop Car:MovAway Car:MovTow Car:TurRht Car:TurLft Car:Brake"}
 DATA=/storage-01/ml-jsha/CauVid_Data/synthetic/$EXP
 W=${W:-$DATA/meta/wod3d}
@@ -48,10 +51,12 @@ job() {   # job <head>
 --pr_rule_list True --pr_wod3d $W --pr_label_delay 20 --pr_heading True --pr_no_labels True --pr_two_sided True \
 --pr_states $STATES --pr_st_order True --pr_list_max 0 --pr_list_min_prec 0.05 --pr_list_videos 1 --pr_calib_frac 0.5 \
 --pr_list_score noisyor --pr_list_tau_log True --pr_bk False --pr_abk False --pr_geo_cuts_from $CUTS \
---pr_atom_rates True --pr_baseline False --pr_sel_diag False"
-  local L=logs/r2s_${EXP}_$T.log
-  log "start $H"
-  ./run_roadpp_docker.sh --gpu none --prim_rules -- $X --pr_tag "r2s_${EXP}_$T" > "$L" 2>&1 \
+--pr_atom_rates True --pr_sel_diag False"
+  local TAG=r2s_${EXP}_$T
+  if [ -n "$GBM" ]; then TAG=r2sg_${EXP}_$T; else X="$X --pr_baseline False"; fi
+  local L=logs/$TAG.log
+  log "start $H ($TAG)"
+  ./run_roadpp_docker.sh --gpu none --prim_rules -- $X --pr_tag "$TAG" > "$L" 2>&1 \
     && log "done  $H" || log "FAILED $H ($L)"
 }
 for H in $HEADS; do

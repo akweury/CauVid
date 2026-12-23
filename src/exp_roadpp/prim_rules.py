@@ -461,9 +461,12 @@ def load_apply_rules(path):
         clusters = False
         how = "texts"
     tm = J.get("timing") or {}
+    gx = J.get("gbm_export")
     return {"path": str(path), "tag": J.get("tag"), "head": (J.get("args") or {}).get("pr_head"), "how": how,
             "R": R, "list": L, "clusters": clusters, "list_score": (J.get("rule_list") or {}).get("score"),
-            "atoms": sorted({a for r in R + L if r for l in r["lits"] if l for a in l}),
+            "gbm": gx, "src_budgets": tm.get("budgets"),
+            "atoms": sorted({a for r in R + L if r for l in r["lits"] if l for a in l}
+                            | set((gx or {}).get("features") or [])),
             "src_budgets_list": tm.get("budgets_list"), "src_frame_ap": tm.get("frame_ap"),
             "src_R_events": J.get("R_events")}
 
@@ -506,7 +509,17 @@ def apply_main(args, src, names, neg_src, paths, initargs):
     Rc = [c for c in (compile_(r) for r in src["R"]) if c]
     Lc_all = [compile_(r) for r in src["list"]]
     Lc = [c for c in Lc_all if c]
-    need = sorted({j for r in Rc + Lc for l_ in r["cols"] for j, _n in l_})
+    gsrc, gF, g_miss, gm = src.get("gbm"), None, [], None
+    if gsrc:                    # (2026-12-23) the source's GBM: its feature atoms here; an atom this run lacks = 0
+        import pickle
+        with open(gsrc["pkl"], "rb") as fh:
+            gm = pickle.load(fh)
+        gF = [col_of(a) for a in gsrc["features"]]
+        g_miss = [a for a, c in zip(gsrc["features"], gF) if c is None]
+        print(f"[Prim] --pr_apply_from: the source GBM {gsrc['pkl']}: {len(gF) - len(g_miss)} of {len(gF)} feature "
+              f"atoms here (missing as 0: {g_miss[:6]})", flush=True)
+    need = sorted({j for r in Rc + Lc for l_ in r["cols"] for j, _n in l_}
+                  | {c[0] for c in (gF or []) if c is not None})
     loc = {j: k for k, j in enumerate(need)}
     print(f"[Prim] --pr_apply_from {src['path']} ({src['how']}; source head {src['head']}, tag {src['tag']}): R "
           f"{len(Rc)} of {len(src['R'])} rules, list {len(Lc)} of {len(src['list'])} rules transferable; "
@@ -529,7 +542,7 @@ def apply_main(args, src, names, neg_src, paths, initargs):
     pL = np.array([r["p"] for r in Lc], float)
     clL = np.array([r.get("cluster", k) for k, r in enumerate(Lc)], np.int64)
     noisy = src["clusters"] and src.get("list_score") == "noisyor"
-    S = {}
+    S, Sg = {}, {}
     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
         for s in ("val", "test"):
             units = []
@@ -552,6 +565,16 @@ def apply_main(args, src, names, neg_src, paths, initargs):
                     sl = np.where(F.any(1), np.where(F, pL[None, :], -1.0).max(1), -1.0)
             off = np.cumsum([0] + [len(u[0]) for u in units])
             S[s] = [(uR[a:b], sl[a:b], u[1], u[2]) for (a, b), u in zip(zip(off[:-1], off[1:]), units)]
+            if gm is not None:      # the GBM's probability per frame, in chunks (features as the source's uint8)
+                gp = np.zeros(len(Xs))
+                for a in range(0, len(Xs), 50000):
+                    Xc = Xs[a:a + 50000]
+                    G = np.zeros((len(Xc), len(gF)), np.uint8)
+                    for k, c in enumerate(gF):
+                        if c is not None:
+                            G[:, k] = Xc[:, loc[c[0]]] ^ c[1]
+                    gp[a:a + len(Xc)] = gm.predict_proba(G)[:, 1]
+                Sg[s] = [(gp[a:b], u[1], u[2]) for (a, b), u in zip(zip(off[:-1], off[1:]), units)]
 
     def ev(f_of):
         a = [0, 0, 0, 0, 0]
@@ -560,8 +583,9 @@ def apply_main(args, src, names, neg_src, paths, initargs):
                                                           args.pr_event_lead))]
         return {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
                 "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9), "onsets": a[3], "detected": a[2], "false": a[1]}
-    out = {"tag": args.pr_tag, "head": args.pr_head, "source": {k: v for k, v in src.items()
-                                                                  if k not in ("R", "list", "atoms")},
+    out = {"tag": args.pr_tag, "head": args.pr_head,
+           "source": dict({k: v for k, v in src.items() if k not in ("R", "list", "atoms", "gbm", "src_budgets")},
+                          gbm_pkl=(gsrc or {}).get("pkl")),
            "coverage": {"R": [len(Rc), len(src["R"])], "list": [len(Lc), len(src["list"])],
                         "missing": dict(miss.most_common(40)), "list_score": "noisyor" if noisy else "max"},
            "R_texts": [" & ".join(" | ".join(l_) for l_ in r["lits"]) for r in Rc]}
@@ -619,6 +643,22 @@ def apply_main(args, src, names, neg_src, paths, initargs):
             lambda u, sl_: (np.zeros(len(u), bool) if th_ == "none" else u) | (sl_ >= tau_), S["test"], 10)))
     out["chance"] = {"R_test": chance(lambda u, sl_: u, S["test"], 20), "budgets": ch_b,
                      "frame_ap_prevalence": pos_ / max(tot_, 1)}
+    if gm is not None:          # (2026-12-23) the GBM transferred the same way: thresholds on this val (timed_budgets,
+        def ev_g(th):           # the native protocol), the source's own val thresholds zero-shot, frame AP
+            a = [0, 0, 0, 0, 0]
+            for sc, o_, ac_ in Sg["test"]:
+                a = [x + y for x, y in zip(a, event_counts(sc >= th, o_, ac_, args.pr_episode_gap, args.pr_event_lead))]
+            return {"event_precision": a[0] / max(a[0] + a[1], 1), "event_recall": a[2] / max(a[3], 1),
+                    "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
+        gb = timed_budgets([], [], Sg["val"], Sg["test"], args)
+        gz = [dict(budget=r_["budget"], theta=r_["gbm_val"]["theta"], test=ev_g(r_["gbm_val"]["theta"]))
+              for r_ in src.get("src_budgets") or [] if r_.get("gbm_val")]
+        out["gbm"] = {"pkl": gsrc["pkl"], "features": [len(gF) - len(g_miss), len(gF)], "missing": g_miss[:40],
+                      "budgets": [{k: v for k, v in r_.items() if k in ("budget", "gbm_val", "gbm_test")} for r_ in gb],
+                      "zero_shot": gz, "frame_ap": frame_ap(Sg["test"], args.pr_event_lead)}
+        print(f"[Prim] transferred GBM: frame AP {out['gbm']['frame_ap']}; budgets " + "; ".join(
+            f"{r_['budget']:g}: {r_['gbm_val']['event_recall']:.2f} / {r_['gbm_val']['fa_per_min']:.2f}"
+            for r_ in gb if r_.get("gbm_val")), flush=True)
     out["time_s"] = round(time.time() - t0, 1)
     d_ = config.sync_dir(args, "r2s_apply_" + (args.pr_tag or args.pr_head.replace(":", "_")))
     with open(d_ / "r2s_apply.json", "w") as fh:
@@ -4853,6 +4893,9 @@ def main():
     parser.add_argument("--pr_atom_rates", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-22, real to sim) store per split the rate of every atom in the positive and the "
                              "negative rows (json atom_rates): the method-free language check across datasets")
+    parser.add_argument("--pr_gbm_export", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-23, real to sim) pickle the GBM baseline to <output_dir>/models and record it "
+                             "with its feature atoms (json gbm_export): --pr_apply_from then also transfers the GBM")
     parser.add_argument("--pr_apply_from", type=str, default="",
                         help="(2026-12-22, real to sim G5) another run's prim_rules.json: its R and ranked list "
                              "evaluated on this dataset's val / test (nothing learned; the run ends there). Use the "
@@ -6613,6 +6656,7 @@ def main():
     prec_rules = float((score[y_t == 1] > 0).sum() / max((score[y_t == 1] > 0).sum() + w * (score[y_t == 0] > 0).sum(), 1e-9))
     ap_gbm = float("nan")
     gbm, gbm_cols, gbm_top = None, None, None
+    gbm_export = None
     mined_all_ = []                 # (--pr_cov_diag) set where the mined rules become the val-kept set p1
     gbm_int_info = {"variant": args.pr_gbm_int, "int_rows": 0, "int_pos": 0, "int_weight": 0.0, "banned": 0}
     if args.pr_baseline == "True":
@@ -6650,6 +6694,15 @@ def main():
             m = HistGradientBoostingClassifier(max_iter=200, random_state=0)
             m.fit(Xg_[:, keep_cols].astype(np.uint8), ytr, sample_weight=sw_)
         gbm, gbm_cols = m, keep_cols
+        if args.pr_gbm_export == "True" and args.pr_baseline_model == "hgb":    # (2026-12-23, real to sim)
+            import pickle
+            md_ = Path(args.output_dir) / "models"
+            md_.mkdir(parents=True, exist_ok=True)
+            pk_ = md_ / f"gbm_{args.pr_tag or args.pr_head.replace(':', '_')}_{time.strftime('%Y%m%d-%H%M%S')}.pkl"
+            with open(pk_, "wb") as fh:
+                pickle.dump(m, fh)
+            gbm_export = {"pkl": str(pk_), "features": [names[c] for c in keep_cols]}
+            print(f"[Prim] GBM exported (--pr_gbm_export): {pk_}, {len(keep_cols)} feature atoms", flush=True)
         gbm_top = gbm_atoms(m, keep_cols, names, Xg_, ytr, sw_)
         if gbm_top:
             print("[Prim] GBM atoms by split gain: " + "; ".join(
@@ -9736,7 +9789,7 @@ def main():
                    "audit": audit_rep, "trace": tr_rows,
                    "scorecards": {str(k): v for k, v in ((inv_rep.get("scorecards") or {}).get("cards") or {}).items()},
                    "onset_cases": inv_rep.get("onset_cases"), "timing": inv_rep.get("timing"),
-                   "rule_list": inv_rep.get("rule_list"), "rules_export": inv_rep.get("rules_export"), "lit_test": inv_rep.get("lit_test"),
+                   "rule_list": inv_rep.get("rule_list"), "rules_export": inv_rep.get("rules_export"), "gbm_export": gbm_export, "lit_test": inv_rep.get("lit_test"),
                    "abstract": inv_rep.get("abstract"),
                    "video_events": {k: v for k, v in (inv_rep.get("video_events") or {}).items()},
                    "ext": inv_rep.get("ext"), "R_events": {k: v for k, v in (inv_rep.get("R") or {}).items()

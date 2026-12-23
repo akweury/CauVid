@@ -21,7 +21,9 @@ DATA=$ROOT/CauVid_Data/synthetic/$EXP
 W=${W:-$DATA/meta/wod3d}
 STATES=${STATES:-$ROOT/CauVid_Data/roadpp/state_detect/split_211_f0_s2/spec.json}
 SRC_DIR=${SRC_DIR:-$ROOT/CauVid_output/roadpp/full/sync}
-SRC_PREFIX=${SRC_PREFIX:-rph_d3hpssofcnlrq-s211f0_}
+# (2026-12-23) default source: d3hpssofcnlrg (rules_export + the exported GBM -> noisy-OR list and the GBM transfer);
+# the older QUICK references: SRC_PREFIX=rph_d3hpssofcnlrq-s211f0_
+SRC_PREFIX=${SRC_PREFIX:-rph_d3hpssofcnlrg-s211f0_}
 CUTS=$DATA/meta/r2s_geo_cuts.json
 mkdir -p logs
 log() { echo "[r2sa] $* ($(date '+%F %T'))"; }
