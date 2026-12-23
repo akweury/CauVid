@@ -2260,6 +2260,8 @@ def _video_rows(path):
         if te:
             _G["truth"].update(te)
     data = json.loads(Path(path).read_text())["data"]
+    if _WHY_EDIT[0] is not None:    # (2026-12-23, --pr_why, C2) one candidate object taken out of the input
+        why_edit(data, _WHY_EDIT[0])
     drop_ = os.environ.get("PR_OBJ_DROP", "")
     if drop_:                       # --pr_obj_drop (2026-12-10, B1): an agent missed by perception for a whole video
         src_ = re.sub(r"__ped[01]$", "", vid)           # (do-pair arms: the source's draw, the same detector error)
@@ -2317,6 +2319,75 @@ def _video_rows(path):
 
 def _abk_of(vid, T):
     return agent_bk(vid, T) if (_G.get("truth") or {}).get("abk_cuts") is not None else None
+
+
+_WHY_EDIT = [None]          # (2026-12-23, --pr_why) the edit `_video_rows` applies: ("drop", tube uid) / ("green", None)
+WHY_KINDS = {"R1": "pedestrian", "R3": "lead"}      # the injected rules of the SUMO generator -> the body agent's kind
+
+
+def why_edit(data, edit):
+    """(2026-12-23, --pr_why) In place on a gt json's data: ("drop", tube uid) deletes every box of that tube (the
+    person / vehicle never perceived, its labels with it); ("green", None) reads the traffic light's Red / Amber as
+    Green (the simulation's intervention; without colour labels in the language the light's colour is no input)."""
+    kind, tube = edit
+    if kind == "drop":
+        for fr_ in data["frames"].values():
+            an_ = fr_.get("annos")
+            if an_:
+                fr_["annos"] = {k: a for k, a in an_.items() if str(a.get("tube_uid", "")) != tube}
+        return
+    ac_ = label_names(_G["labels"], "action")
+    red_ = {ac_.index(x) for x in ("Red", "Amber") if x in ac_}
+    if red_ and "Green" in ac_:
+        g_ = ac_.index("Green")
+        for fr_ in data["frames"].values():
+            for a_ in (fr_.get("annos") or {}).values():
+                if str(a_.get("tube_uid", "")).endswith("-__tl__"):
+                    a_["action_ids"] = [g_ if i_ in red_ else i_ for i_ in a_.get("action_ids") or []]
+
+
+def why_unit(job):
+    """--pr_why worker (C2): the ego unit of one test video as it is and with each candidate taken out (`why_edit`,
+    every atom recomputed), frames [lo, hi) only; the candidates' distances to the ego in the simulator's world 1 s
+    before each onset (the nearest baseline). job = (gt path, lo, hi, [(key, edit)], world file, {frame: [(key, kind)]})
+    -> (vid, {key: (X, B, active)}, {(frame, key): metres})."""
+    path, lo, hi, edits, wfile, dreq = job
+    vid = Path(path).name[:-len("_gt.json")]
+    out = {}
+    for key, edit in [("base", None)] + list(edits):
+        _WHY_EDIT[0] = edit
+        try:
+            units = process_full(path)
+        except Exception as e_:     # one video's failure is counted (no_unit), never the diagnosis' end
+            print(f"[Prim] C2 why: {vid} ({key}) FAILED: {e_!r}", flush=True)
+            return vid, {}, {}
+        finally:
+            _WHY_EDIT[0] = None
+        if not units:
+            return vid, {}, {}
+        _v, X, B, _o, act = units[0]
+        out[key] = (X[lo:hi], B[lo:hi], np.asarray(act, bool)[lo:hi])
+    dist = {}
+    if dreq and wfile and Path(wfile).exists():
+        import gzip
+        try:
+            with gzip.open(wfile, "rt") as fh:
+                world = json.load(fh)
+            for f, req in dreq.items():
+                fr = world[min(max(0, int(f)), len(world) - 1)]
+                ego = (fr.get("veh") or {}).get("ego")
+                for key, kind in req:
+                    a = (fr.get("veh") or {}).get(key) or (fr.get("ped") or {}).get(key)
+                    if kind == "red_light":
+                        d = float((fr.get("tl") or {}).get("dist", 1e9))
+                    elif a is None or ego is None:
+                        d = 1e9
+                    else:
+                        d = math.hypot(a["x"] - ego["x"], a["y"] - ego["y"])
+                    dist[(int(f), key)] = d
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            dist = {}
+    return vid, out, dist
 
 
 _FULL_CACHE = {}            # (2026-12-17, faster runs) (initargs hash, path) -> process_full's units, read-only
@@ -4324,6 +4395,322 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
     return out
 
 
+def _paired_ci(a, b, boot=2000, seed=0):
+    """mean(a - b) of two paired score lists (0 / 1 or fractional hits) and its 95 % bootstrap interval (events
+    resampled); None without events."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if not len(a):
+        return None
+    d = a - b
+    m = d[np.random.default_rng(seed).integers(0, len(d), (boot, len(d)))].mean(1)
+    return [round(float(d.mean()), 4), round(float(np.quantile(m, 0.025)), 4), round(float(np.quantile(m, 0.975)), 4)]
+
+
+def why_diag(args, rsR, fires, list_score, fire_L, prec_L, list_cl, rule_list, rule_text, gbm, gbm_cols, tmr, paths,
+             initargs, neg_src, dataset):
+    """(2026-12-23, --pr_why; C2 of the main line "faithful / grounded / verifiable"; a diagnosis, nothing is chosen by
+    it) Does the system's explanation name the object that caused the event? SUMO only (the causes are known): the why
+    dataset of the source videos (`synth/sumo/run.py --why_from`, meta/why_events.json) lists per ego brake (AV-Brake
+    onset of a test video) the candidate objects (the lead, a junction vehicle, pedestrians, the scripted vehicles, the
+    red light) and two truths: `injected` (the agents whose injected rule fired toward the brake, R1 pedestrian / R3
+    lead; exact, several allowed) and `butfor` (the brake is gone in the re-simulation without the object; noisier: the
+    removal also shifts timing). Attribution, the same for both reasoners (the component swap: the rules-only system of
+    budgets_list_pure vs the GBM at its val threshold, the same atoms, the rest of the system unchanged): each candidate
+    taken out of the input (`why_edit`: its boxes deleted from the whole video, every atom recomputed; the red light's
+    Red / Amber read Green, no effect without colour labels in the language), the alarms in the detection window
+    [o - lead, o - min lead) compared.
+      decision level  per budget, the events the system detects: the blamed object = the candidate whose removal
+                      removes the most alarm frames (ties: the larger score drop over them); none removes any or lowers
+                      the score: no object blamed (a miss)
+      score level     every event (the old why_eval protocol): the largest drop of the window's mean score (rules: R's
+                      alarms 2, else the list score; the GBM: P)
+      explanation     (rules, decision level) per alarm frame its rules (R's firing rules; else the fewest list rules,
+                      most precise first, reaching tau) and per rule the candidates whose removal stops it there; per
+                      event the share of its alarm frames whose explanation has a rule stopped by a cause
+    Ties among the top candidates count fractionally (|top & causes| / |top|); with several causes a hit is any of them.
+    Baselines: the lead first (else the nearest), the nearest (world, 1 s before the onset), random (1 / candidates)."""
+    from concurrent.futures import ProcessPoolExecutor
+    t0 = time.time()
+    L = args.pr_event_lead
+    wpath = Path(args.pr_why)
+    if wpath.suffix != ".json":
+        wpath = Path(dataset).parent / args.pr_why / "meta" / "why_events.json"
+    why = json.loads(wpath.read_text())
+    if args.pr_head != "AV-Brake":
+        print(f"[Prim] C2 why: the why events are AV-Brake onsets, the head is {args.pr_head}", flush=True)
+    test_v = {Path(p_).name[:-len("_gt.json")]: p_ for p_ in paths["test"]}
+    evs, skip = [], Counter()
+    for e in why.get("events") or []:
+        if e.get("status") != "ok":
+            skip["status"] += 1
+            continue
+        if e["vid"] not in test_v:
+            skip["not_test"] += 1
+            continue
+        o = int(e["t_brake"]) - 1               # the brake onset: 1-based -> 0-based frame (head_onsets)
+        if o - L < 0:
+            skip["early"] += 1
+            continue
+        cands = {str(c["id"]): c["kind"] for c in e.get("candidates") or []}
+        inj = set()
+        for i in e.get("injected") or []:       # a body agent outside the candidates joins them
+            inj.add(str(i["body_agent"]))
+            cands.setdefault(str(i["body_agent"]), WHY_KINDS.get(i.get("rule"), "other"))
+        bf = ({str(c["id"]) for c in e.get("candidates") or [] if c.get("cause")}
+              if e.get("label") in ("single", "several") else set())
+        if not (inj or bf):
+            skip["no_cause"] += 1
+            continue
+        evs.append({"vid": e["vid"], "o": o, "cands": cands, "truth": {"injected": inj, "butfor": bf}})
+    if args.pr_why_max > 0:
+        evs = evs[:args.pr_why_max]
+    out = {"file": str(wpath), "events": len(evs), "lead": L, "min_lead": MIN_LEAD}
+    if not evs:
+        out["skipped"] = dict(skip)
+        print(f"[Prim] C2 why: no events of {wpath} in the test videos ({dict(skip)})", flush=True)
+        return out
+    rows_G = {round(float(r_["budget"]), 4): r_ for r_ in tmr.get("budgets") or []}
+    rows_P = {round(float(r_["budget"]), 4): r_ for r_ in tmr.get("budgets_list_pure") or []}
+    ops = {}
+    for B in [round(float(b), 4) for b in str(args.pr_why_budgets).split(",") if b.strip()]:
+        rP = rows_P.get(B) or {}
+        th, tau = (rP.get("theta"), rP.get("tau")) if rP.get("timed") else (None, None)
+        ops[B] = {"useR": th == "R" and bool(rsR), "tau": tau if fire_L is not None else None,
+                  "system": (rP.get("timed") or {}).get("system"),
+                  "thG": ((rows_G.get(B) or {}).get("gbm_val") or {}).get("theta") if gbm is not None else None}
+    out["ops"] = {str(B): op for B, op in ops.items()}
+    SYSS = ("rules", "gbm") if gbm is not None else ("rules",)
+    has = lambda sy, op: (op["thG"] is not None) if sy == "gbm" else (op["useR"] or op["tau"] is not None)
+    gcol = np.asarray(gbm_cols) if gbm is not None else None
+    noisy = len(list_cl) == len(prec_L)
+    by_vid = defaultdict(list)
+    for e in evs:
+        by_vid[e["vid"]].append(e)
+    jobs, lo_of = [], {}
+    for vid, es in sorted(by_vid.items()):
+        kinds = {}
+        for e in es:
+            kinds.update(e["cands"])
+        lo_of[vid] = lo = max(0, min(e["o"] for e in es) - L)
+        edits = [(k, ("green", None) if kinds[k] == "red_light" else ("drop", f"{vid}-{k}")) for k in sorted(kinds)]
+        dreq = {}
+        for e in es:
+            dreq.setdefault(max(0, e["o"] - 10), set()).update(e["cands"].items())
+        jobs.append((test_v[vid], lo, max(e["o"] for e in es), edits,
+                     str(Path(dataset) / "meta" / "world" / f"{vid}.json.gz"), {f: sorted(r) for f, r in dreq.items()}))
+
+    def scores(X, Bw, act):     # the per-frame firing / scores of one variant (alarms masked on head-active frames)
+        Xf = np.concatenate([X, ~X[:, neg_src]], axis=1)
+        T_ = len(Xf)
+        FR = (np.stack([fires(r, "test", Xf, Bw) for r in rsR], 1) if rsR else np.zeros((T_, 0), bool)) & ~act[:, None]
+        FL = (fire_L(Xf) if fire_L is not None else np.zeros((T_, 0), bool)) & ~act[:, None]
+        sl = np.where(act, -1.0, list_score(Xf)) if fire_L is not None else np.full(T_, -1.0)
+        pg = np.where(act, 0.0, gbm.predict_proba(Xf[:, gcol].astype(np.uint8))[:, 1]) if gbm is not None else None
+        return {"X": X, "FR": FR, "FL": FL, "sl": sl, "pg": pg}
+
+    def alarm(s, sy, op):
+        if sy == "gbm":
+            return s["pg"] >= op["thG"]
+        a = np.zeros(len(s["sl"]), bool)
+        if op["useR"]:
+            a |= s["FR"].any(1)
+        if op["tau"] is not None:
+            a |= s["sl"] >= op["tau"]
+        return a
+
+    def score(s, sy, op=None):  # op None: the system's full score (R's alarms 2, else the list score; the GBM: P)
+        if sy == "gbm":
+            return s["pg"]
+        sc = np.zeros(len(s["sl"]))
+        if op is None or op["tau"] is not None:
+            sc = np.maximum(sc, s["sl"])
+        if op is None or op["useR"]:
+            sc = np.maximum(sc, 2.0 * s["FR"].any(1))
+        return sc
+
+    def top_sc(drops):
+        m = max(drops.values(), default=0.0)
+        return sorted(k for k, v in drops.items() if v >= m - 1e-12) if m > 1e-9 else []
+
+    def top_dec(vals):
+        el = {k: v for k, v in vals.items() if v[0] > 0 or v[1] > 1e-9}
+        if not el:
+            return []
+        m = max(el.values())
+        return sorted(k for k, v in el.items() if v == m)
+
+    def expl(s0, S, keys, W, t, op):    # the rules of alarm frame t, each with the candidates that stop it there
+        FRt, FLt = s0["FR"][W][t], s0["FL"][W][t]
+        if op["useR"] and FRt.any():
+            got = [("R", int(j)) for j in np.nonzero(FRt)[0]]
+        else:
+            js = sorted((int(j) for j in np.nonzero(FLt)[0]), key=lambda j: -float(prec_L[j]))
+            got, used, q = [], set(), 1.0
+            for j in js:
+                c = int(list_cl[j]) if noisy else j
+                if c in used:
+                    continue
+                used.add(c)
+                got.append(("L", j))
+                q *= 1.0 - float(prec_L[j])
+                if op["tau"] is None or 1.0 - q >= op["tau"] - 1e-12:
+                    break
+        return [(src, j, [k for k in keys if not S[k]["FR" if src == "R" else "FL"][W][t, j]]) for src, j in got]
+
+    recs = []
+    with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+        for vid, var, dist in ex.map(why_unit, jobs, chunksize=1):
+            if "base" not in var:
+                skip["no_unit"] += len(by_vid.get(vid, []))
+                continue
+            lo = lo_of[vid]
+            S = {k: scores(*v) for k, v in var.items()}
+            s0 = S["base"]
+            for e in by_vid[vid]:
+                W = slice(e["o"] - L - lo, e["o"] - MIN_LEAD - lo)
+                keys = [k for k in sorted(e["cands"]) if k in S]
+                rec = {"vid": vid, "o": e["o"], "cands": {k: e["cands"][k] for k in keys},
+                       "truth": {t_: sorted(v_) for t_, v_ in e["truth"].items()},
+                       "moves": {k: bool((S[k]["X"][W] != s0["X"][W]).any()) for k in keys},
+                       "dist": {k: round(float(dist.get((max(0, e["o"] - 10), k), 1e9)), 2) for k in keys},
+                       "score": {}, "dec": {}}
+                for sy in SYSS:
+                    b_ = float(score(s0, sy)[W].mean())
+                    rec["score"][sy] = {"top": top_sc({k: b_ - float(score(S[k], sy)[W].mean()) for k in keys}),
+                                        "base": round(b_, 4), "max": round(float(score(s0, sy)[W].max()), 4)}
+                for B, op in ops.items():
+                    d_ = {}
+                    for sy in SYSS:
+                        if not has(sy, op):
+                            continue
+                        A = alarm(s0, sy, op)[W]
+                        if not A.any():
+                            d_[sy] = None
+                            continue
+                        sc0 = score(s0, sy, op)[W]
+                        vals = {}
+                        for k in keys:
+                            Ak = alarm(S[k], sy, op)[W]
+                            vals[k] = (round(float((A & ~Ak).sum() / A.sum()), 6),
+                                       round(float((sc0 - score(S[k], sy, op)[W])[A].mean()), 6))
+                        d_[sy] = {"top": top_dec(vals), "kill": {k: v[0] for k, v in vals.items()}}
+                        if sy == "rules":       # per alarm frame of the window
+                            d_[sy]["expl"] = [expl(s0, S, keys, W, int(t), op) for t in np.nonzero(A)[0]]
+                    rec["dec"][str(B)] = d_
+                recs.append(rec)
+    out["skipped"] = dict(skip)
+    mean = lambda v: round(float(np.mean(v)), 4) if len(v) else None
+    frac = lambda top, tr: len(set(top) & tr) / len(top) if top else 0.0
+
+    def nearest(r):
+        m = min(r["dist"].values(), default=1e9)
+        return sorted(k for k, d in r["dist"].items() if d == m) if m < 1e9 else sorted(r["cands"])
+
+    def lead_first(r):
+        return sorted(k for k, kd in r["cands"].items() if kd == "lead") or nearest(r)
+
+    def agg(R, tk):             # one truth over the records R
+        tr = lambda r: set(r["truth"][tk])
+        res = {"n": len(R), "n_single": sum(len(tr(r)) == 1 for r in R), "cands": mean([len(r["cands"]) for r in R]),
+               "in_input": mean([r["moves"][k] for r in R for k in tr(r) if k in r["moves"]]),
+               "moves_all": mean([v for r in R for v in r["moves"].values()])}
+        base = {"lead_first": [frac(lead_first(r), tr(r)) for r in R], "nearest": [frac(nearest(r), tr(r)) for r in R],
+                "random": [len(set(r["cands"]) & tr(r)) / max(len(r["cands"]), 1) for r in R]}
+        res["base"] = {k: mean(v) for k, v in base.items()}
+        sc = {sy: [frac(r["score"][sy]["top"], tr(r)) for r in R] for sy in SYSS}
+        res["score"] = {sy: {"acc": mean(v), "none": mean([not r["score"][sy]["top"] for r in R])}
+                        for sy, v in sc.items()}
+        res["score"]["vs_lead_first"] = {sy: _paired_ci(v, base["lead_first"]) for sy, v in sc.items()}
+        if "gbm" in sc:
+            res["score"]["rules_minus_gbm"] = _paired_ci(sc["rules"], sc["gbm"])
+        res["budgets"] = {}
+        for B in ops:
+            d = {"system": ops[B]["system"]}
+            hit = {}
+            for sy in SYSS:
+                if not has(sy, ops[B]):
+                    continue
+                det = [(i, r) for i, r in enumerate(R) if (r["dec"].get(str(B)) or {}).get(sy) is not None]
+                hit[sy] = {i: frac(r["dec"][str(B)][sy]["top"], tr(r)) for i, r in det}
+                d[sy] = {"det": len(det), "acc": mean(list(hit[sy].values())),
+                         "none": mean([not r["dec"][str(B)][sy]["top"] for _i, r in det]),
+                         "lead_first": mean([base["lead_first"][i] for i, _r in det])}
+                if sy == "rules" and det:   # per event the mean over its alarm frames' explanations
+                    E = [r["dec"][str(B)]["rules"]["expl"] for _i, r in det]
+                    d[sy]["expl_size"] = mean([np.mean([len(x) for x in fr_]) for fr_ in E])
+                    d[sy]["expl_grounded"] = mean([np.mean([any(g for _s, _j, g in x) for x in fr_]) for fr_ in E])
+                    d[sy]["expl_true"] = mean([np.mean([any(set(g) & tr(r) for _s, _j, g in x) for x in fr_])
+                                               for fr_, (_i, r) in zip(E, det)])         # some rule names a cause
+                    d[sy]["rules_grounded"] = mean([bool(g) for fr_ in E for x in fr_ for _s, _j, g in x])
+            if "rules" in hit and "gbm" in hit:
+                both = sorted(set(hit["rules"]) & set(hit["gbm"]))
+                d["both"] = {"n": len(both), "rules": mean([hit["rules"][i] for i in both]),
+                             "gbm": mean([hit["gbm"][i] for i in both]),
+                             "rules_minus_gbm": _paired_ci([hit["rules"][i] for i in both],
+                                                           [hit["gbm"][i] for i in both])}
+            res["budgets"][str(B)] = d
+        kinds = sorted({r["cands"].get(k, "?") for r in R for k in tr(r)})
+        B1 = str(next(iter(ops))) if ops else None
+        res["by_kind"] = {}
+        for kd in kinds:
+            Rk = [r for r in R if any(r["cands"].get(k) == kd for k in tr(r))]
+            e_ = {"n": len(Rk), "in_input": mean([r["moves"][k] for r in Rk for k in tr(r)
+                                                   if r["cands"].get(k) == kd and k in r["moves"]]),
+                  "lead_first": mean([frac(lead_first(r), tr(r)) for r in Rk])}
+            for sy in SYSS:
+                e_[f"score_{sy}"] = mean([frac(r["score"][sy]["top"], tr(r)) for r in Rk])
+                if B1 is not None:
+                    dk = [r for r in Rk if (r["dec"].get(B1) or {}).get(sy) is not None]
+                    e_[f"{sy}@{B1}"] = [len(dk), mean([frac(r["dec"][B1][sy]["top"], tr(r)) for r in dk])]
+            res["by_kind"][kd] = e_
+        return res
+
+    out["truth"] = {}
+    for tk in ("injected", "butfor"):
+        R = [r for r in recs if r["truth"][tk]]
+        out["truth"][tk] = agg(R, tk) if R else {"n": 0}
+    lab = lambda r, k: f"{r['cands'].get(k, '?')}:{k}"
+    txt = lambda src, j: rule_text(rsR[j]) if src == "R" else rule_text(rule_list[j][0])
+    B1 = str(next(iter(ops))) if ops else None
+    ex_ = []
+    for r in recs:
+        d_ = (r["dec"].get(B1) or {}).get("rules") if B1 else None
+        if d_ is None or len(ex_) >= 12:
+            continue
+        fr_ = next((x for x in d_["expl"] if any(g for _s, _j, g in x)), d_["expl"][0])     # a grounded frame first
+        ex_.append({"vid": r["vid"], "o": r["o"], "truth": {t_: [lab(r, k) for k in v_] for t_, v_ in r["truth"].items()},
+                    "rules_blame": [lab(r, k) for k in d_["top"]],
+                    "gbm_blame": [lab(r, k) for k in ((r["dec"][B1].get("gbm") or {}).get("top") or [])],
+                    "alarm_frames": len(d_["expl"]),
+                    "expl": [[txt(s_, j_), [lab(r, k) for k in g_]] for s_, j_, g_ in fr_]})
+    out["examples"] = ex_
+    for r in recs:                  # compact records (a later report without recomputing); explanations as indices
+        for d_ in r["dec"].values():
+            if (d_.get("rules") or {}).get("expl") is not None:
+                d_["rules"]["expl"] = [[[s_, int(j_), g_] for s_, j_, g_ in x] for x in d_["rules"]["expl"]]
+    out["records"] = recs
+    out["time_s"] = round(time.time() - t0)
+    for tk, res in out["truth"].items():
+        if not res.get("n"):
+            continue
+        sc_ = res["score"]
+        line = (f"[Prim] C2 why ({tk}): {res['n']} events ({res['n_single']} single), causes in the input "
+                f"{res['in_input']}; score level rules {sc_['rules']['acc']} (none {sc_['rules']['none']})"
+                + (f", GBM {sc_['gbm']['acc']}, rules - GBM {sc_.get('rules_minus_gbm')}" if "gbm" in sc_ else "")
+                + f"; lead first {res['base']['lead_first']}, nearest {res['base']['nearest']}, random "
+                f"{res['base']['random']}")
+        for B, d in res["budgets"].items():
+            line += f"; @{B} ({d.get('system')}): " + ", ".join(
+                f"{sy} det {d[sy]['det']} acc {d[sy]['acc']}" for sy in SYSS if sy in d)
+            if "both" in d:
+                line += f", both {d['both']['n']}: {d['both']['rules']} vs {d['both']['gbm']} {d['both']['rules_minus_gbm']}"
+            if "rules" in d and d["rules"].get("expl_true") is not None:
+                line += f", expl names a cause {d['rules']['expl_true']}"
+        print(line, flush=True)
+    print(f"[Prim] C2 why: {len(recs)} events, {time.time() - t0:.0f} s (skipped {dict(skip)})", flush=True)
+    return out
+
+
 def timing_rules(args, rsR, tm_feats, tm_cols, names, initargs, neg_src, paths, cause, rule_text):
     """Rules say WHEN (--pr_tm_rules), as the GBM corrector does it: keep R's alarms, hold back the premature ones,
     alarm again at a better moment. Over the timing corrector's features as binary atoms (frames armed by an R alarm
@@ -5098,6 +5485,14 @@ def main():
     parser.add_argument("--pr_faith_n", type=int, default=200, help="(--pr_faith) alarm decisions per system, budget")
     parser.add_argument("--pr_faith_ctx", type=int, default=20, help="(--pr_faith) non-alarm contexts (suff_ctx)")
     parser.add_argument("--pr_faith_kmax", type=int, default=30, help="(--pr_faith) cap of the greedy sizes")
+    parser.add_argument("--pr_why", type=str, default="",
+                        help="(2026-12-23, diagnosis only; C2 grounding, SUMO, head AV-Brake) a why dataset (its name "
+                             "next to the dataset, e.g. sumo_maps_v8_why, or a why_events.json): per ego brake of the "
+                             "test videos, which candidate object the rules-only system's alarms depend on (object "
+                             "taken out of the input, atoms recomputed) vs the injected / but-for causes; the GBM on "
+                             "the same atoms as the component swap; lead-first / nearest / random (why_diag)")
+    parser.add_argument("--pr_why_budgets", type=str, default="1,0.25", help="(--pr_why) FA/min budgets")
+    parser.add_argument("--pr_why_max", type=int, default=0, help="(--pr_why) at most this many events (0: all)")
     parser.add_argument("--pr_cov_diag", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-18, diagnosis only) why the rule list never reaches test onsets the GBM detects: "
                              "per test onset that R and every list rule miss, the first stage that loses it - no "
@@ -8971,6 +9366,16 @@ def main():
                                 traceback.print_exc()
                                 print(f"[Prim] faithfulness test FAILED: {e_!r}", flush=True)
                                 tmr["faith"] = {"error": repr(e_)}
+                        if args.pr_why:     # (2026-12-23) C2: do the explanations name the causing object (SUMO)
+                            try:
+                                tmr["why"] = why_diag(args, rsR, fires, _list_score, fire_L, prec_L, list_cl,
+                                                      rule_list, rule_text, gbm, gbm_cols, tmr, paths, initargs,
+                                                      neg_src, dataset)
+                            except Exception as e_:     # a diagnosis: never the run's end
+                                import traceback
+                                traceback.print_exc()
+                                print(f"[Prim] C2 why FAILED: {e_!r}", flush=True)
+                                tmr["why"] = {"error": repr(e_)}
                         print(f"[Prim] R + timing + ranked list ({len(rule_list)} rules): frame AP "
                               f"{tmr['frame_ap']['rules_list']}; budgets " + "; ".join(
                                   f"{r_['budget']:g}: {r_['timed']['event_recall']:.2f} / {r_['timed']['fa_per_min']:.2f}"

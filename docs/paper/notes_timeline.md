@@ -9,10 +9,12 @@ Accuracy is not the claim; the three properties are. Deadlines unchanged (abstra
 
 | week | dates | C1 faithful | C2 grounded | C3 verifiable | writing |
 |---|---|---|---|---|---|
-| 1 | 12-23 .. 12-29 | deletion test (comprehensiveness / sufficiency vs explanation size): firing rules vs GBM occlusion attribution, ROAD++ 8 heads | GBM threshold grid check (strict budgets); port why_eval to the current model (R + T + list vs GBM) on a why dataset; rule_viz renders of ~50 ROAD++ alarms for the human check | (done: real to sim G1-G5, controls, GBM transfer) | intro + positioning draft from sec. 25 |
+| 1 | 12-23 .. 12-29 | deletion test (comprehensiveness / sufficiency vs explanation size): firing rules vs GBM occlusion attribution, ROAD++ 8 heads | GBM threshold grid check (strict budgets); why_eval: our system vs injected / but-for truth; component swap reasoner = GBM (+ post-hoc object attribution) as a second row (user 2026-12-23, notes 25b) - code done 12-23 (why_diag, scripts/why_c2.sh, notes 25d), run pending; rule_viz renders of ~50 ROAD++ alarms for the human check | (done: real to sim G1-G5, controls, GBM transfer) | intro + positioning draft from sec. 25 |
 | 2 | 12-30 .. 01-05 | rerun with fixed grid if needed | human check of the renders (user); cause-object table | counterfactual check of every transferred rule in SUMO (do the cause / remove it); repair of failing rules; shortcut removal k = 2 summary table | method section |
 | 3 | 01-06 .. 01-10 | main table | main table | main table | results section; **freeze 01-10** |
 | 4-5 | 01-11 .. 01-22 | reruns only | reruns only | reruns only | abstract 01-14, full draft 01-18, submit 01-21 |
+
+Evaluation structure (user 2026-12-23, notes 25b): one system for a new problem (reasoning on video); per component its function and alternative implementations with their effects (reasoner rules / GBM, timing T / none, language ladder), rest of the system unchanged; never 'all our design on another model -> it is better'.
 
 Cut (future work): V4, M1, predicate invention v3, closed loop. Optional, in this order: learning curves (rules vs GBM vs train size), hybrid (notes 24d), pixel / VLM baseline.
 
