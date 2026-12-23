@@ -55,7 +55,7 @@ cd "$(dirname "$0")/.."
 MIN_TRAIN=${MIN_TRAIN:-50}; MIN_TEST=${MIN_TEST:-20}; SETS=${SETS:-"d3hpssofcnl"}; PAR=${PAR:-8}
 # (2026-12-18) default setting: semantic states + order, the uncapped rule list, budget thresholds on a held-out
 # calibration half of val (d3hpssofc: mean area .570 vs GBM .548 on the 8 main heads; test FA within the budgets)
-VIZ=${VIZ:-}; VIZ_TP=${VIZ_TP:-}; QUICK=${QUICK:-}; COV=${COV:-}; CTX=${CTX:-}; WORKERS=${WORKERS:-24}; SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
+VIZ=${VIZ:-}; VIZ_TP=${VIZ_TP:-}; QUICK=${QUICK:-}; COV=${COV:-}; CTX=${CTX:-}; FAITH=${FAITH:-}; FAITH_N=${FAITH_N:-}; WORKERS=${WORKERS:-24}; SKIP=${SKIP:-""}; MODEL=${MODEL:-hgb}; GPUS=${GPUS:-"0"}; SPLIT=${SPLIT:-}; SPLIT_TAG=${SPLIT_TAG:-}
 # (2026-12-16, the user) the default split: 2:1:1, fold FOLD (0-3; scripts/make_split.py --ratio 2:1:1);
 # SPLIT=main: the old 556 / 119 / 119 split (no --pr_split_file, no tag)
 META=/storage-01/ml-jsha/CauVid_output/roadpp/full/meta; FOLD=${FOLD:-0}
@@ -183,6 +183,9 @@ job() {   # job <setting> <head>
   [ -n "$COV" ] && { X="$X --pr_cov_diag True"; s=${s}d; }
   # (2026-12-19) CTX=1: the context (shortcut) audit (--pr_ctx_audit; diagnosis only), tag suffix x
   [ -n "$CTX" ] && { X="$X --pr_ctx_audit True"; s=${s}x; }
+  # (2026-12-23) FAITH=1: the faithfulness test C1 (--pr_faith; diagnosis only; needs the GBM: not with QUICK), tag
+  # suffix f; FAITH_N alarms per system and budget (default 200)
+  [ -n "$FAITH" ] && { X="$X --pr_faith True --pr_faith_n ${FAITH_N:-200}"; s=${s}f; }
   local V=""
   [ -n "$VIZ" ] && { X="$X --pr_viz_spec auto --pr_viz_num $VIZ --pr_viz_tp ${VIZ_TP:-4}"; V=_viz; }
   local G=none M=""
@@ -201,7 +204,7 @@ job() {   # job <setting> <head>
   [ "$G" != none ] && rmdir logs/.rph_gpu$G
   return 0
 }
-export -f job; export W STATES ENVMAP MODEL GPUS SPLIT SPLIT_TAG VIZ VIZ_TP QUICK COV CTX WORKERS
+export -f job; export W STATES ENVMAP MODEL GPUS SPLIT SPLIT_TAG VIZ VIZ_TP QUICK COV CTX WORKERS FAITH FAITH_N
 
 JOBS=()
 for s in $SETS; do for H in $HEADS; do     # setting-major: the first setting finishes first on every head

@@ -3611,7 +3611,13 @@ def timed_budgets(val_s, test_s, gval_s, gtest_s, args, budgets=BUDGETS, cause=N
 
     def grid(S):
         v = np.concatenate([sc[sc >= 0] for sc, *_r in S]) if S else np.zeros(0)
-        return np.unique(np.r_[0.0, np.quantile(v, np.linspace(0.0, 0.9995, 120))]) if len(v) else np.zeros(0)
+        if not len(v):
+            return np.zeros(0)
+        # (2026-12-23) fine in the top 10 % too: a strict budget's threshold lies in the top 1 % of the frames, where
+        # the 120 linear quantiles stepped ~0.8 % of the frames (two candidates above the 0.99 quantile); + 80
+        # log-spaced tail quantiles (1 - 1e-5 .. 0.9) and the 50 largest distinct scores
+        tail = np.quantile(v, 1.0 - np.logspace(-5, -1, 80))
+        return np.unique(np.r_[0.0, np.quantile(v, np.linspace(0.0, 0.9995, 120)), tail, np.unique(v)[-50:]])
 
     def curve(S):
         return [(th, acc_at(S, th)) for th in grid(S)]
@@ -3808,6 +3814,489 @@ def cov_diag(args, rsR, rule_list, kept_rules, mined, gbm, gbm_cols, budgets, pa
           f"not kept {len(mined_x)}; GBM theta at budget 1 {thg}): " + "; ".join(
               f"{k} {v['onsets']} (GBM detects {v['gbm_detects']})" for k, v in out["stages"].items())
           + f"; {out['time_s']} s", flush=True)
+    return out
+
+
+FAITH_K = (1, 2, 3, 5, 8, 13, 21)
+
+
+def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec_L, list_cl, rule_list, rule_text,
+               gbm, gbm_cols, tmr, paths, initargs, neg_src, names):
+    """(2026-12-23, --pr_faith; C1 of the main line "faithful / grounded / verifiable"; a diagnosis, nothing is chosen
+    by it) Is the explanation the decision? Per system at its val operating point of each budget in --pr_faith_budgets
+    (R + T + list: theta / tau of budgets_list; the GBM: its gbm_val threshold) up to --pr_faith_n alarm decisions (the
+    first frame t of an alarm episode on the test units; uniform sample, fixed seed), the system's explanation of the
+    alarm and tests on it. Unit: an atom; a literal is falsified by setting its atom to the other value (its negation
+    column follows); the empty scene: every atom 0. Over the window [t - H, t] for the rules (R arms the corrector
+    there), at t for the GBM (it reads one frame).
+      suff_null  the explanation's atoms (their values) in the empty scene raise the alarm
+      suff_ctx   the same inserted into --pr_faith_ctx contexts in which the system does not alarm (test frames /
+                 windows of other units): the explanation is the reason whatever else holds (share of contexts)
+      comp       falsifying the explanation's atoms in the original removes the alarm
+      min_comp   the fewest atoms whose falsification removes the alarm (greedy; rules: the atom of most firing rules
+                 first; GBM: the largest score drop first, over the top-100 occlusion atoms; capped at --pr_faith_kmax)
+    Explanations. Rules: the list rules firing at t, the fewest (largest score gain first) whose list score reaches tau
+    (their literals true at t); else (an R / R + T alarm) the R rules that fired in [t - H, t] (the corrector only times
+    them); `all`: every firing rule (every route). GBM: `greedy`: the fewest atoms true at t that raise the alarm in the
+    empty scene (forward selection, capped; the most favourable post-hoc explanation); `loo@k`: the top k atoms of
+    leave-one-out occlusion (the usual attribution). Control `rand`: random atoms of the model's vocabulary, same size.
+    A list alarm's explanation is sufficient in every context by construction (a firing rule fires whatever else
+    holds, and the list score only grows with more firing rules); the test measures it for the R + T alarms (the
+    corrector reads the context) and for the GBM."""
+    import heapq
+    from concurrent.futures import ProcessPoolExecutor
+    t0 = time.time()
+    H = args.pr_tm_hold
+    n_al, n_ctx, k_max = args.pr_faith_n, args.pr_faith_ctx, args.pr_faith_kmax
+    rng = np.random.default_rng(0)
+    rows_L = {round(float(r_["budget"]), 4): r_ for r_ in tmr.get("budgets_list") or []}
+    rows_G = {round(float(r_["budget"]), 4): r_ for r_ in tmr.get("budgets") or []}
+    ops = {}
+    for B in [round(float(b), 4) for b in str(args.pr_faith_budgets).split(",") if b.strip()]:
+        rL, rG = rows_L.get(B) or {}, rows_G.get(B) or {}
+        ops[B] = {"theta": rL.get("theta") if rL.get("timed") else None, "tau": rL.get("tau") if rL.get("timed") else None,
+                  "thG": (rG.get("gbm_val") or {}).get("theta") if gbm is not None else None}
+    is_num = lambda th: th is not None and not isinstance(th, str)
+    has_R = lambda op: bool(rsR) and (op["theta"] == "R" or is_num(op["theta"]))
+    has_rules = lambda op: has_R(op) or (op["tau"] is not None and fire_L is not None)
+    noisy = args.pr_list_score == "noisyor" and len(list_cl) == len(prec_L)
+    st = {"K0": None}
+    gcol = np.asarray(gbm_cols) if gbm is not None else None
+
+    def g_score(Xr):
+        return gbm.predict_proba(Xr[:, gcol].astype(np.uint8))[:, 1]
+
+    def lit_cols(l):            # -> [(atom, its false value)], [bound columns]
+        if l[0] == "b":
+            return [], [int(l[1])]
+        cols = [int(l[1])] if l[0] == "x" else [int(c) for c in l[1]]
+        K0 = st["K0"]
+        return [(c, False) if c < K0 else (int(neg_src[c - K0]), True) for c in cols], []
+
+    def atoms_of(r, x=None, b=None):    # a rule's atoms {atom: false value} + bound columns; with a frame (x, b) of a
+        A, J = {}, set()                # firing "A" rule only its literals true there (enough to fire)
+        at_t = x is not None and r.get("form") == "A"
+        for l in [r["core"]] + list(r["ev"]):
+            if l[0] == "b":
+                if not at_t or b[int(l[1])]:
+                    J.add(int(l[1]))
+                continue
+            cols = [int(l[1])] if l[0] == "x" else [int(c) for c in l[1]]
+            for c in cols:
+                if at_t and not x[c]:
+                    continue
+                a_, fv = lit_cols(("x", c))[0][0]
+                A.setdefault(a_, fv)
+        return A, J
+
+    def atoms_R(j, Xw, Bw, F):  # an R rule's atoms over its firing frames in a window (literals true there)
+        return union(*[atoms_of(rsR[j], Xw[f], Bw[f]) for f in np.nonzero(F[:, j])[0]])
+
+    def fix_neg(Xb, A):
+        nc = st["negcol"][A]
+        m = nc >= 0
+        if m.any():
+            Xb[:, nc[m]] = ~Xb[:, A[m]]
+
+    def keep(base, baseB, orig, origB, E):  # base with E's atoms / bound columns as in orig
+        A, J = np.fromiter(E[0], np.int64, len(E[0])), sorted(E[1])
+        Xn, Bn = base.copy(), baseB.copy()
+        if len(A):
+            Xn[:, A] = orig[:, A]
+            fix_neg(Xn, A)
+        if J:
+            Bn[:, J] = origB[:, J]
+        return Xn, Bn
+
+    def falsify(orig, origB, E):
+        A = np.fromiter(E[0], np.int64, len(E[0]))
+        Xn, Bn = orig.copy(), origB.copy()
+        if len(A):
+            Xn[:, A] = np.array([E[0][a] for a in A], bool)[None, :]
+            fix_neg(Xn, A)
+        if E[1]:
+            Bn[:, sorted(E[1])] = False
+        return Xn, Bn
+
+    def union(*Es):
+        A, J = {}, set()
+        for a_, j_ in Es:
+            for k, v in a_.items():
+                A.setdefault(k, v)
+            J |= set(j_)
+        return A, J
+
+    def subset_score(Js):       # the list score of these list rules alone (monotone in the set)
+        if not Js:
+            return -1.0
+        if noisy:
+            best = {}
+            for j in Js:
+                c = int(list_cl[j])
+                best[c] = max(best.get(c, 0.0), float(prec_L[j]))
+            return 1.0 - float(np.prod([1.0 - p for p in best.values()]))
+        return float(max(prec_L[j] for j in Js))
+
+    def r_fire(Xw, Bw, aw):     # (H + 1, R) firing of the R rules in a window, head-active frames masked
+        return np.stack([fires(r, "test", Xw, Bw) for r in rsR], 1) & ~aw[:, None]
+
+    def rules_dec(vs, op, route=None):  # decisions at the window's last frame; vs: [(Xw, Bw, aw, u_pre, pre_len)]
+        d = np.zeros(len(vs), bool)
+        if route != "R" and op["tau"] is not None and fire_L is not None and vs:
+            d |= list_score(np.stack([v[0][-1] for v in vs])) >= op["tau"]
+        if route != "list" and has_R(op):
+            rows, idx = [], []
+            for i, (Xw, Bw, aw, up, pl) in enumerate(vs):
+                F = r_fire(Xw, Bw, aw)
+                uw = F.any(1)
+                if op["theta"] == "R":
+                    d[i] |= bool(uw[-1])
+                    continue
+                cs = np.r_[0, np.cumsum(np.r_[up, uw])]
+                i_ = np.arange(H + 1)
+                arm = ((cs[i_ + H + 1] - cs[i_]) > 0) & ~aw
+                if not arm[-1]:
+                    continue
+                j = H
+                while j > 0 and arm[j - 1]:
+                    j -= 1
+                first = H + pl if (j == 0 and pl) else H - j
+                last = H - int(np.nonzero(uw)[0][-1])
+                rows.append(np.r_[Xw[-1, tm_cols].astype(np.float32), F.any(0).astype(np.float32),
+                                  np.float32(last), np.float32(first), np.float32(uw[-1])])
+                idx.append(i)
+            if rows:
+                d[np.array(idx)] |= tm.predict_proba(np.stack(rows).astype(np.float32))[:, 1] >= op["theta"]
+        return d & np.array([not v[2][-1] for v in vs], bool)
+
+    def push(heap, make, cap):  # uniform sample without replacement: keep the cap smallest random keys (the item
+        k = float(rng.random())  # is built only when kept)
+        if len(heap) < cap:
+            item = make()
+            heapq.heappush(heap, (-k, id(item), item))
+        elif -heap[0][0] > k:
+            item = make()
+            heapq.heapreplace(heap, (-k, id(item), item))
+
+    S_R = {B: [] for B in ops}      # alarms: (vid, t, true, block)
+    S_G = {B: [] for B in ops}
+    C_R = {B: [] for B in ops}      # contexts: block / frame
+    C_G = {B: [] for B in ops}
+    voc = {}                        # the rule model's vocabulary (atoms), the random control
+    with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
+        for vid, Xr, Bf, onsets, active in fmap(ex, process_full, paths["test"]):
+            if st["K0"] is None:
+                K0 = st["K0"] = Xr.shape[1]
+                Kf = K0 + len(neg_src)
+                st["negcol"] = np.full(K0, -1, np.int64)
+                st["negcol"][np.asarray(neg_src, np.int64)] = K0 + np.arange(len(neg_src))
+                st["nullX"] = np.zeros((H + 1, Kf), bool)
+                st["nullX"][:, K0:] = True
+                st["nb"] = Bf.shape[1]
+                for r in list(rsR) + [r_ for r_, _p in rule_list]:
+                    voc.update(atoms_of(r)[0])
+                st["gatoms"] = (np.unique([c if c < K0 else int(neg_src[c - K0]) for c in gcol])
+                                if gcol is not None else np.zeros(0, np.int64))
+            K0 = st["K0"]
+            Xf = np.concatenate([Xr, ~Xr[:, neg_src]], axis=1)
+            act = np.asarray(active, bool)
+            T = len(Xf)
+            nullB = np.zeros((H + 1, Bf.shape[1]), bool)
+            u = armed = pT = run_len = None
+            if rsR and any(has_R(op) for op in ops.values()):
+                armed, X_, _y, u = tm_feats(Xf, Bf, act, onsets)
+                pT = np.zeros(T)
+                if tm is not None and armed.any():
+                    pT[armed] = tm.predict_proba(X_[armed])[:, 1]
+                ix_ = np.arange(T)
+                rs_ = np.maximum.accumulate(np.where(armed & ~np.r_[False, armed[:-1]], ix_, -1))
+                run_len = np.where(armed, ix_ - rs_ + 1, 0)
+            sl = list_score(Xf) if fire_L is not None else None
+            gs = g_score(Xf) if gbm is not None else None
+
+            def block(t):           # the window [t - H, t] (padded: empty, head active) + R's state before it
+                lo = t - H
+                pad = max(0, -lo)
+                Xw = np.concatenate([st["nullX"][:pad], Xf[max(lo, 0):t + 1]])
+                Bw = np.concatenate([nullB[:pad], Bf[max(lo, 0):t + 1]])
+                aw = np.r_[np.ones(pad, bool), act[max(lo, 0):t + 1]]
+                up = np.zeros(H, bool)
+                pl = 0
+                if u is not None:
+                    a0 = t - 2 * H
+                    seg = u[max(a0, 0):max(lo, 0)]
+                    up[H - len(seg):] = seg
+                    pl = int(run_len[lo - 1]) if lo - 1 >= 0 else 0
+                return Xw, Bw, aw, up, pl
+            for B, op in ops.items():
+                if has_rules(op):
+                    fR = np.zeros(T, bool)
+                    if op["theta"] == "R":
+                        fR |= u
+                    elif is_num(op["theta"]):
+                        fR |= armed & (pT >= op["theta"])
+                    if op["tau"] is not None and sl is not None:
+                        fR |= sl >= op["tau"]
+                    fR &= ~act
+                    _d, fe_, te_ = event_detail(fR, onsets, act, args.pr_episode_gap, args.pr_event_lead)
+                    for (a, _b), tr in [(e, False) for e in fe_] + [(e, True) for e in te_]:
+                        push(S_R[B], lambda a=a, tr=tr: (str(vid), int(a), tr, block(int(a))), n_al)
+                    cand = np.nonzero(~fR & ~act)[0]
+                    for t in rng.choice(cand, min(2, len(cand)), replace=False) if len(cand) else []:
+                        push(C_R[B], lambda t=t: block(int(t)), 2 * n_ctx)
+                if op["thG"] is not None and gs is not None:
+                    fG = (gs >= op["thG"]) & ~act
+                    _d, fe_, te_ = event_detail(fG, onsets, act, args.pr_episode_gap, args.pr_event_lead)
+                    for (a, _b), tr in [(e, False) for e in fe_] + [(e, True) for e in te_]:
+                        push(S_G[B], lambda a=a, tr=tr: (str(vid), int(a), tr, Xf[int(a)].copy()), n_al)
+                    cand = np.nonzero(~fG & ~act)[0]
+                    for t in rng.choice(cand, min(2, len(cand)), replace=False) if len(cand) else []:
+                        push(C_G[B], lambda t=t: Xf[int(t)].copy(), 2 * n_ctx)
+    if st["K0"] is None:
+        return {"error": "no test unit"}
+    voc_a = np.array(sorted(voc), np.int64)
+
+    def stats(v):
+        v = [x for x in v if x is not None]
+        return ({"n": len(v), "mean": round(float(np.mean(v)), 2), "median": float(np.median(v)),
+                 "p90": float(np.quantile(v, 0.9))} if v else {"n": 0})
+
+    def mean(v):
+        v = [float(x) for x in v if x is not None]
+        return round(float(np.mean(v)), 3) if v else None
+
+    out = {"H": H, "n_alarms": n_al, "n_ctx": n_ctx, "k_max": k_max, "list_score": args.pr_list_score, "budgets": {}}
+    for B, op in ops.items():
+        res = {"theta": op["theta"], "tau": op["tau"], "thG": op["thG"]}
+        # ---- rules
+        al = [it for _k, _i, it in S_R[B]]
+        ctx = [c for _k, _i, c in sorted(C_R[B], key=lambda e_: e_[0])][1::2]    # the held-out half
+        if al:
+            recs, ex_r, mm = [], [], 0
+            for vid, t, tr, (Xw, Bw, aw, up, pl) in al:
+                v0 = (Xw, Bw, aw, up, pl)
+                if not rules_dec([v0], op)[0]:
+                    mm += 1             # the window recomputation does not reproduce the alarm (should not happen)
+                    continue
+                on_list = op["tau"] is not None and fire_L is not None and bool(rules_dec([v0], op, "list")[0])
+                on_R = has_R(op) and bool(rules_dec([v0], op, "R")[0])
+                FLt = np.nonzero(fire_L(Xw[-1:])[0])[0] if fire_L is not None else np.zeros(0, np.int64)
+                F0 = r_fire(Xw, Bw, aw) if rsR else np.zeros((len(Xw), 0), bool)
+                FR = np.nonzero(F0.any(0))[0]
+                if on_list:             # the fewest list rules whose score reaches tau, largest gain first
+                    Js, left = [], list(FLt)
+                    while left and subset_score(Js) < op["tau"]:
+                        j = max(left, key=lambda j_: (subset_score(Js + [j_]),
+                                                      -len(atoms_of(rule_list[j_][0], Xw[-1], Bw[-1])[0])))
+                        Js.append(j)
+                        left.remove(j)
+                    E = union(*[atoms_of(rule_list[j][0], Xw[-1], Bw[-1]) for j in Js])
+                    why = [rule_text(rule_list[j][0]) for j in Js]
+                    route = "list"
+                elif op["theta"] == "R":    # R alone: one rule firing at t suffices, the smallest
+                    Ej = [(atoms_of(rsR[j], Xw[-1], Bw[-1]), j) for j in np.nonzero(F0[-1])[0]]
+                    E, j = min(Ej, key=lambda e_: len(e_[0][0]) + len(e_[0][1]))
+                    why = [rule_text(rsR[j])]
+                    route = "R"
+                else:                       # R + T: the R rules that armed the corrector in [t - H, t]
+                    E = union(*[atoms_R(j, Xw, Bw, F0) for j in FR])
+                    why = [rule_text(rsR[j]) for j in FR]
+                    route = "R+T"
+                E_all = union(*([atoms_of(rule_list[j][0], Xw[-1], Bw[-1]) for j in FLt] +
+                                [atoms_R(j, Xw, Bw, F0) for j in FR]))
+                n_E = len(E[0]) + len(E[1])
+                rec = {"true": tr, "route": route, "both": bool(on_list and on_R), "size": n_E, "rules": len(why),
+                       "size_all": len(E_all[0]) + len(E_all[1])}
+                up0 = np.zeros_like(up)     # the empty scene: no R alarm before the window either
+                rec["suff_null"] = bool(rules_dec([keep(st["nullX"], np.zeros_like(Bw), Xw, Bw, E) + (aw, up0, 0)],
+                                                  op)[0])
+                if ctx:
+                    rec["suff_ctx"] = float(rules_dec([keep(c[0], c[1], Xw, Bw, E) + c[2:] for c in ctx], op).mean())
+                rec["comp"] = not rules_dec([falsify(Xw, Bw, E) + (aw, up, pl)], op)[0]
+                rec["comp_all"] = not rules_dec([falsify(Xw, Bw, E_all) + (aw, up, pl)], op)[0]
+                cur, D = (Xw, Bw), ({}, set())          # greedy minimal deletion
+                for _s in range(k_max):
+                    if not rules_dec([cur + (aw, up, pl)], op)[0]:
+                        break
+                    cnt = Counter()
+                    fv_ = {}
+                    for j in (np.nonzero(fire_L(cur[0][-1:])[0])[0] if fire_L is not None else []):
+                        a_, j_ = atoms_of(rule_list[j][0], cur[0][-1], cur[1][-1])
+                        cnt.update(("a", k) for k in a_ if k not in D[0])
+                        cnt.update(("b", k) for k in j_ if k not in D[1])
+                        fv_.update({k: v for k, v in a_.items()})
+                    if rsR:
+                        Fc = r_fire(cur[0], cur[1], aw)
+                        for j in np.nonzero(Fc.any(0))[0]:
+                            a_, j_ = atoms_R(j, cur[0], cur[1], Fc)
+                            cnt.update(("a", k) for k in a_ if k not in D[0])
+                            cnt.update(("b", k) for k in j_ if k not in D[1])
+                            fv_.update({k: v for k, v in a_.items() if k not in fv_})
+                    if not cnt:
+                        break
+                    kind, k = cnt.most_common(1)[0][0]
+                    step = ({k: fv_[k]}, set()) if kind == "a" else ({}, {k})
+                    D = union(D, step)
+                    cur = falsify(cur[0], cur[1], step)
+                rec["min_comp"] = (len(D[0]) + len(D[1])) if not rules_dec([cur + (aw, up, pl)], op)[0] else None
+                if len(voc_a) and n_E:  # control: random atoms of the rules' vocabulary, the same size
+                    R_ = rng.choice(voc_a, min(n_E, len(voc_a)), replace=False)
+                    Er = ({int(a): not bool(Xw[-1, a]) for a in R_}, set())
+                    rec["rand_suff_null"] = bool(rules_dec([keep(st["nullX"], np.zeros_like(Bw), Xw, Bw, Er)
+                                                            + (aw, up0, 0)], op)[0])
+                    rec["rand_comp"] = not rules_dec([falsify(Xw, Bw, Er) + (aw, up, pl)], op)[0]
+                    if ctx:
+                        rec["rand_suff_ctx"] = float(rules_dec([keep(c[0], c[1], Xw, Bw, Er) + c[2:] for c in ctx],
+                                                               op).mean())
+                recs.append(rec)
+                if len(ex_r) < 8:
+                    ex_r.append({"vid": vid, "t": t, "true": tr, "route": route, "rules": why[:4],
+                                 "atoms": [names[a] for a in list(E[0])[:12]]})
+            agg = lambda rs: {"alarms": len(rs), "true": sum(r["true"] for r in rs),
+                              "size": stats([r["size"] for r in rs]), "rules": mean([r["rules"] for r in rs]),
+                              **{k: mean([r.get(k) for r in rs]) for k in ("suff_null", "suff_ctx", "comp", "comp_all",
+                                                                           "rand_suff_null", "rand_suff_ctx",
+                                                                           "rand_comp")},
+                              "size_all": stats([r["size_all"] for r in rs]),
+                              "min_comp": stats([r["min_comp"] for r in rs]),
+                              "min_comp_fail": mean([r["min_comp"] is None for r in rs])}
+            res["rules"] = dict(agg(recs), mismatch=mm, route=dict(Counter(r["route"] for r in recs)),
+                                both=sum(r["both"] for r in recs),
+                                by_route={k: agg([r for r in recs if r["route"] == k])
+                                          for k in sorted({r["route"] for r in recs})},
+                                by_true={str(k): agg([r for r in recs if r["true"] == k]) for k in (True, False)},
+                                examples=ex_r)
+        # ---- GBM
+        alg = [it for _k, _i, it in S_G[B]]
+        cg_ = [c for _k, _i, c in sorted(C_G[B], key=lambda e_: e_[0])]
+        ctxg = np.stack(cg_[1::2]) if len(cg_) >= 2 else None          # held out: every suff_ctx
+        ctxf = np.stack(cg_[0::2]) if len(cg_) >= 2 else None          # fit: the anchor
+        if alg:
+            GA = st["gatoms"]
+            negc = st["negcol"]
+            null1 = st["nullX"][:1]
+            thG = op["thG"]
+
+            def setv(Xr, A, vals):  # rows of Xr with the atoms A at vals (broadcast), negation columns kept
+                A = np.asarray(A, np.int64)
+                Xr[:, A] = vals
+                fix_neg(Xr, A)
+                return Xr
+            recs, ex_g = [], []
+            s_null = float(g_score(null1)[0])
+            for vid, t, tr, x in alg:
+                x1 = x[None, :]
+                s0 = float(g_score(x1)[0])
+                # leave-one-out occlusion over the GBM's atoms
+                XL = np.repeat(x1, len(GA), 0)
+                XL[np.arange(len(GA)), GA] = ~x[GA]
+                nc = negc[GA]
+                m = nc >= 0
+                XL[np.nonzero(m)[0], nc[m]] = ~XL[np.nonzero(m)[0], GA[m]]
+                drop = s0 - g_score(XL)
+                rank = GA[np.argsort(-drop, kind="stable")]
+                # greedy forward: the fewest atoms true at t that raise the alarm in the empty scene
+                pres = [int(a) for a in GA if x[a]]
+                cur, kept, s_ = null1.copy(), [], s_null
+                while s_ < thG and len(kept) < k_max and pres:
+                    Xc = np.repeat(cur, len(pres), 0)
+                    Xc[np.arange(len(pres)), pres] = True
+                    ncp = negc[np.asarray(pres)]
+                    mp = ncp >= 0
+                    Xc[np.nonzero(mp)[0], ncp[mp]] = False
+                    sc_ = g_score(Xc)
+                    b_ = int(np.argmax(sc_))
+                    kept.append(pres.pop(b_))
+                    cur, s_ = Xc[b_:b_ + 1].copy(), float(sc_[b_])
+                ok_f = s_ >= thG
+                rec = {"true": tr, "score": s0, "null_alarm": s_null >= thG, "size": len(kept) if ok_f else None}
+                Ek = np.asarray(kept, np.int64)
+                if ok_f:
+                    rec["comp"] = bool(g_score(setv(x1.copy(), Ek, ~x[Ek]))[0] < thG) if len(Ek) else False
+                    if ctxg is not None:
+                        rec["suff_ctx"] = float((g_score(setv(ctxg.copy(), Ek, x[Ek])) >= thG).mean()) if len(Ek) \
+                            else float((g_score(ctxg) >= thG).mean())
+                # greedy backward: the fewest atoms whose falsification removes the alarm
+                cand = [int(a) for a in rank[:100]]
+                cur, D, s_ = x1.copy(), [], s0
+                while s_ >= thG and len(D) < k_max and cand:
+                    Xc = np.repeat(cur, len(cand), 0)
+                    ca = np.asarray(cand)
+                    Xc[np.arange(len(cand)), ca] = ~x[ca]
+                    ncc = negc[ca]
+                    mc = ncc >= 0
+                    Xc[np.nonzero(mc)[0], ncc[mc]] = ~Xc[np.nonzero(mc)[0], ca[mc]]
+                    sc_ = g_score(Xc)
+                    b_ = int(np.argmin(sc_))
+                    D.append(cand.pop(b_))
+                    cur, s_ = Xc[b_:b_ + 1].copy(), float(sc_[b_])
+                rec["min_comp"] = len(D) if s_ < thG else None
+                if ctxf is not None:    # anchor (as Anchors, Ribeiro et al. 2018): the fewest literals (atoms at their
+                    cand = [int(a) for a in rank[:60] if drop[np.searchsorted(GA, a)] > 0]  # values at t) that raise
+                    curf, kept_a = ctxf.copy(), []      # the alarm in >= 95 % of the fit contexts; forward selection
+                    pr_ = float((g_score(curf) >= thG).mean())  # over the 60 atoms of the largest occlusion drop
+                    nf = len(curf)
+                    while pr_ < 0.95 and len(kept_a) < k_max and cand:
+                        ca = np.asarray(cand)
+                        Xc = np.repeat(curf[None], len(ca), 0)          # (cand, fit contexts, atoms)
+                        Xc[np.arange(len(ca)), :, ca] = x[ca][:, None]
+                        ncc = negc[ca]
+                        for i_ in np.nonzero(ncc >= 0)[0]:
+                            Xc[i_, :, ncc[i_]] = ~Xc[i_, :, ca[i_]]
+                        sc_ = g_score(Xc.reshape(-1, Xc.shape[2])).reshape(len(ca), nf)
+                        b_ = int(np.lexsort((-sc_.mean(1), -(sc_ >= thG).mean(1)))[0])
+                        kept_a.append(cand.pop(b_))
+                        curf, pr_ = Xc[b_], float((sc_[b_] >= thG).mean())
+                    Ea = np.asarray(kept_a, np.int64)
+                    rec["anchor_size"] = len(kept_a) if pr_ >= 0.95 else None
+                    rec["anchor_fit"] = pr_
+                    rec["anchor_neg"] = int(sum(not x[a] for a in kept_a))      # literals "atom absent"
+                    if len(Ea):
+                        rec["anchor_suff_ctx"] = float((g_score(setv(ctxg.copy(), Ea, x[Ea])) >= thG).mean())
+                        rec["anchor_suff_null"] = bool(g_score(setv(null1.copy(), Ea, x[Ea]))[0] >= thG)
+                        rec["anchor_comp"] = bool(g_score(setv(x1.copy(), Ea, ~x[Ea]))[0] < thG)
+                for k in FAITH_K:       # the usual attribution: top k of the occlusion
+                    tk = rank[:k]
+                    rec[f"loo{k}_comp"] = bool(g_score(setv(x1.copy(), tk, ~x[tk]))[0] < thG)
+                    rec[f"loo{k}_suff_null"] = bool(g_score(setv(null1.copy(), tk, x[tk]))[0] >= thG)
+                    if ctxg is not None:
+                        rec[f"loo{k}_suff_ctx"] = float((g_score(setv(ctxg.copy(), tk, x[tk])) >= thG).mean())
+                n_r = len(kept) if ok_f and kept else min(k_max, len(GA))
+                Rg = rng.choice(GA, min(max(n_r, 1), len(GA)), replace=False)
+                rec["rand_comp"] = bool(g_score(setv(x1.copy(), Rg, ~x[Rg]))[0] < thG)
+                rec["rand_suff_null"] = bool(g_score(setv(null1.copy(), Rg, x[Rg]))[0] >= thG)
+                if ctxg is not None:
+                    rec["rand_suff_ctx"] = float((g_score(setv(ctxg.copy(), Rg, x[Rg])) >= thG).mean())
+                recs.append(rec)
+                if len(ex_g) < 8:
+                    ex_g.append({"vid": vid, "t": t, "true": tr, "greedy": [names[a] for a in kept],
+                                 "anchor": [("" if x[a] else "!") + names[a] for a in (kept_a if ctxf is not None else [])],
+                                 "loo5": [names[int(a)] + ("" if x[a] else " (absent)") for a in rank[:5]]})
+            keys_g = (["comp", "suff_ctx", "rand_comp", "rand_suff_null", "rand_suff_ctx", "anchor_fit", "anchor_neg",
+                       "anchor_suff_ctx", "anchor_suff_null", "anchor_comp"]
+                      + [f"loo{k}_{m_}" for k in FAITH_K for m_ in ("comp", "suff_null", "suff_ctx")])
+            aggg = lambda rs: {"alarms": len(rs), "true": sum(r["true"] for r in rs),
+                               "size": stats([r["size"] for r in rs]), "size_fail": mean([r["size"] is None for r in rs]),
+                               "anchor_size": stats([r.get("anchor_size") for r in rs]),
+                               "anchor_fail": mean([r.get("anchor_size") is None for r in rs if "anchor_fit" in r]),
+                               "min_comp": stats([r["min_comp"] for r in rs]),
+                               "min_comp_fail": mean([r["min_comp"] is None for r in rs]),
+                               **{k: mean([r.get(k) for r in rs]) for k in keys_g}}
+            res["gbm"] = dict(aggg(recs), null_alarm=bool(s_null >= thG), atoms=int(len(GA)),
+                              by_true={str(k): aggg([r for r in recs if r["true"] == k]) for k in (True, False)},
+                              examples=ex_g)
+        out["budgets"][str(B)] = res
+        r_, g_ = res.get("rules") or {}, res.get("gbm") or {}
+        print(f"[Prim] faithfulness at budget {B:g}: rules {r_.get('alarms')} alarms (routes {r_.get('route')}), "
+              f"size {(r_.get('size') or {}).get('median')}, suff_null {r_.get('suff_null')}, suff_ctx "
+              f"{r_.get('suff_ctx')}, comp {r_.get('comp')} (all {r_.get('comp_all')}), min deletion "
+              f"{(r_.get('min_comp') or {}).get('median')}; GBM {g_.get('alarms')} alarms, greedy size "
+              f"{(g_.get('size') or {}).get('median')} (fail {g_.get('size_fail')}), suff_ctx {g_.get('suff_ctx')}, "
+              f"comp {g_.get('comp')}, min deletion {(g_.get('min_comp') or {}).get('median')}; anchor size "
+              f"{(g_.get('anchor_size') or {}).get('median')} (fail {g_.get('anchor_fail')}), suff_ctx "
+              f"{g_.get('anchor_suff_ctx')}, comp {g_.get('anchor_comp')}; loo5 comp "
+              f"{g_.get('loo5_comp')} / suff_ctx {g_.get('loo5_suff_ctx')}", flush=True)
+    out["time_s"] = round(time.time() - t0)
     return out
 
 
@@ -4576,6 +5065,15 @@ def main():
                              "their budget-1 val thresholds, the list rules firing in its window, the GBM's top-gain "
                              "atoms on at its best window frame; JSON onset_cases (det_list_b1, det_gbm_b1, ...) for "
                              "scripts/gap_viz.py")
+    parser.add_argument("--pr_faith", type=str, default="False", choices=["True", "False"],
+                        help="(2026-12-23, diagnosis only; C1 faithfulness) per system (R + T + list, the GBM) and "
+                             "budget, test alarm decisions: is the explanation sufficient (empty scene, other "
+                             "contexts) and comprehensive (falsified: alarm gone)? Firing rules vs post-hoc GBM "
+                             "explanations (greedy smallest, occlusion top-k); random atoms as control (faith_diag)")
+    parser.add_argument("--pr_faith_budgets", type=str, default="1,0.25", help="(--pr_faith) FA/min budgets")
+    parser.add_argument("--pr_faith_n", type=int, default=200, help="(--pr_faith) alarm decisions per system, budget")
+    parser.add_argument("--pr_faith_ctx", type=int, default=20, help="(--pr_faith) non-alarm contexts (suff_ctx)")
+    parser.add_argument("--pr_faith_kmax", type=int, default=30, help="(--pr_faith) cap of the greedy sizes")
     parser.add_argument("--pr_cov_diag", type=str, default="False", choices=["True", "False"],
                         help="(2026-12-18, diagnosis only) why the rule list never reaches test onsets the GBM detects: "
                              "per test onset that R and every list rule miss, the first stage that loses it - no "
@@ -8408,6 +8906,12 @@ def main():
                                         c_["gbm_thr"] = thg
                             tmr["test"]["gbm"] = dict(ev(acc), theta=thg, val_target_fa=faT_val)
                             tmr["test"]["gbm_cause"] = {c: czg[c] / max(czN[c], 1) for c in czN}
+                    if gval:            # (2026-12-23) ties among the GBM's top val scores bound how fine a strict
+                        g_all_ = np.concatenate([g_[0] for g_ in gval])     # budget's threshold can be
+                        top_ = np.sort(g_all_)[-max(1, len(g_all_) // 100):]
+                        tmr["gbm_val_scores"] = {"frames": int(len(g_all_)), "unique": int(len(np.unique(g_all_))),
+                                                 "top1pct": int(len(top_)), "top1pct_unique": int(len(np.unique(top_))),
+                                                 "top1pct_max_tie": int(np.unique(top_, return_counts=True)[1].max())}
                     # fixed FA/min budgets (the paper protocol): thresholds of R + timing and of the GBM on val
                     tmr["budgets"] = timed_budgets(
                         [(np.where(a_, p_, -1.0), o_, ac_) for p_, a_, _u, o_, ac_ in vals], ttest,
@@ -8428,6 +8932,16 @@ def main():
                         tmr["frame_ap"]["rules_list"] = frame_ap(
                             [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
                             args.pr_event_lead)
+                        if args.pr_faith == "True":
+                            try:
+                                tmr["faith"] = faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, _list_score, fire_L,
+                                                          prec_L, list_cl, rule_list, rule_text, gbm, gbm_cols, tmr,
+                                                          paths, initargs, neg_src, names)
+                            except Exception as e_:     # a diagnosis: never the run's end
+                                import traceback
+                                traceback.print_exc()
+                                print(f"[Prim] faithfulness test FAILED: {e_!r}", flush=True)
+                                tmr["faith"] = {"error": repr(e_)}
                         print(f"[Prim] R + timing + ranked list ({len(rule_list)} rules): frame AP "
                               f"{tmr['frame_ap']['rules_list']}; budgets " + "; ".join(
                                   f"{r_['budget']:g}: {r_['timed']['event_recall']:.2f} / {r_['timed']['fa_per_min']:.2f}"

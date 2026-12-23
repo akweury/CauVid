@@ -3,6 +3,21 @@
 Deadlines: main experiments done and **abstract submitted by 2027-01-14**; **full paper by 2027-01-22**.
 Rule: finish as early as possible; when a week slips, cut from the "optional" list, never move the freeze.
 
+## Revised 2026-12-23: main line faithful / grounded / verifiable (notes_positioning sec. 25)
+
+Accuracy is not the claim; the three properties are. Deadlines unchanged (abstract 01-14, paper 01-22, freeze 01-10).
+
+| week | dates | C1 faithful | C2 grounded | C3 verifiable | writing |
+|---|---|---|---|---|---|
+| 1 | 12-23 .. 12-29 | deletion test (comprehensiveness / sufficiency vs explanation size): firing rules vs GBM occlusion attribution, ROAD++ 8 heads | GBM threshold grid check (strict budgets); port why_eval to the current model (R + T + list vs GBM) on a why dataset; rule_viz renders of ~50 ROAD++ alarms for the human check | (done: real to sim G1-G5, controls, GBM transfer) | intro + positioning draft from sec. 25 |
+| 2 | 12-30 .. 01-05 | rerun with fixed grid if needed | human check of the renders (user); cause-object table | counterfactual check of every transferred rule in SUMO (do the cause / remove it); repair of failing rules; shortcut removal k = 2 summary table | method section |
+| 3 | 01-06 .. 01-10 | main table | main table | main table | results section; **freeze 01-10** |
+| 4-5 | 01-11 .. 01-22 | reruns only | reruns only | reruns only | abstract 01-14, full draft 01-18, submit 01-21 |
+
+Cut (future work): V4, M1, predicate invention v3, closed loop. Optional, in this order: learning curves (rules vs GBM vs train size), hybrid (notes 24d), pixel / VLM baseline.
+
+## Original plan (2026-12-14, superseded where the table above differs)
+
 | week | dates | SUMO | ROAD++ | writing |
 |---|---|---|---|---|
 | 1 | 12-14 .. 12-20 | finish the base benchmark: E1 / B1b p7, do(green) fixpoint, V1 rho 0.9 rerun; main tables complete for 5 envs | step 4: p7 primitives on ROAD++ annotations (what transfers, what is SUMO-only); step 5: shortcut search (noint + disagreement audit) | update report + tables as results come |
