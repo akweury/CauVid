@@ -183,8 +183,8 @@ job() {   # job <setting> <head>
   [ -n "$COV" ] && { X="$X --pr_cov_diag True"; s=${s}d; }
   # (2026-12-19) CTX=1: the context (shortcut) audit (--pr_ctx_audit; diagnosis only), tag suffix x
   [ -n "$CTX" ] && { X="$X --pr_ctx_audit True"; s=${s}x; }
-  # (2026-12-23) FAITH=1: the faithfulness test C1 (--pr_faith; diagnosis only; needs the GBM: not with QUICK), tag
-  # suffix f; FAITH_N alarms per system and budget (default 200)
+  # (2026-12-23) FAITH=1: the faithfulness test C1 (--pr_faith; diagnosis only), tag suffix f; FAITH_N alarms per
+  # system and budget (default 200). With QUICK: the rules systems only (no GBM; its side from a run without QUICK)
   [ -n "$FAITH" ] && { X="$X --pr_faith True --pr_faith_n ${FAITH_N:-200}"; s=${s}f; }
   local V=""
   [ -n "$VIZ" ] && { X="$X --pr_viz_spec auto --pr_viz_num $VIZ --pr_viz_tp ${VIZ_TP:-4}"; V=_viz; }

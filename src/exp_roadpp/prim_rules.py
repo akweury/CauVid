@@ -3514,11 +3514,13 @@ def frame_ap(S, lead):
     return float(average_precision_score(y, sc)) if y.any() and (~y).any() else None
 
 
-def list_budgets(val_s, test_s, args, budgets=BUDGETS, n_theta=24, n_tau=40):
+def list_budgets(val_s, test_s, args, budgets=BUDGETS, n_theta=24, n_tau=40, pure=False):
     """(2026-12-17, --pr_rule_list) R + timing extended by the ranked rule list: alarms = (R + timing at theta, or R
     alone, or nothing) OR (a list rule of pooled event precision >= tau fires). Per budget the (theta, tau) with the most
     val detections at val FA/min <= budget (ties: fewer false alarms, then the strictest tau); tau = inf is R + timing
-    without the list, so the list never loses on val. Inputs per video: (R + timing score, -1 not armed; R's alarms;
+    without the list, so the list never loses on val. (2026-12-23) pure: no timing corrector (theta none / R only): the
+    rules-only system, whose stated rules are sufficient by construction (C1). Inputs per video: (R + timing score, -1
+    not armed; R's alarms;
     list score, -1 none; onsets; active)."""
     def acc_at(S, th, tau):
         a = [0, 0, 0, 0, 0]
@@ -3532,7 +3534,7 @@ def list_budgets(val_s, test_s, args, budgets=BUDGETS, n_theta=24, n_tau=40):
                 "fa_per_min": a[1] / max(a[4] / FPS / 60, 1e-9)}
     v_ = np.concatenate([sc[sc >= 0] for sc, *_r in val_s]) if val_s else np.zeros(0)
     ths = ["none", "R"]
-    if len(v_):                 # as timed_budgets: R + timing above its lowest armed score
+    if len(v_) and not pure:    # as timed_budgets: R + timing above its lowest armed score
         ths += [float(t) for t in np.unique(np.quantile(v_, np.linspace(0.0, 0.995, n_theta))) if t > v_.min()]
     lv = np.concatenate([sl[sl >= 0] for _s, _u, sl, *_r in val_s]) if val_s else np.zeros(0)
     if getattr(args, "pr_list_tau_log", "False") == "True" and len(lv):
@@ -3560,7 +3562,9 @@ def list_budgets(val_s, test_s, args, budgets=BUDGETS, n_theta=24, n_tau=40):
         if best is not None:
             th, tau = best[0], best[1]
             row.update(theta=th, tau=None if tau == np.inf else tau, val=ev(best[2]),
-                       timed=dict(ev(acc_at(test_s, th, tau)), system="R+T+list" if tau != np.inf else "R+T"))
+                       timed=dict(ev(acc_at(test_s, th, tau)), system="+".join(     # (2026-12-23: the real parts)
+                           [x for x in ({"none": "", "R": "R"}.get(th, "R+T") if isinstance(th, str) else "R+T",
+                                        "list" if tau != np.inf else "") if x]) or "none"))
         out.append(row)
     return out
 
@@ -3849,13 +3853,19 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
     H = args.pr_tm_hold
     n_al, n_ctx, k_max = args.pr_faith_n, args.pr_faith_ctx, args.pr_faith_kmax
     rng = np.random.default_rng(0)
-    rows_L = {round(float(r_["budget"]), 4): r_ for r_ in tmr.get("budgets_list") or []}
     rows_G = {round(float(r_["budget"]), 4): r_ for r_ in tmr.get("budgets") or []}
+    SYS = (("rules", "budgets_list"), ("rules_pure", "budgets_list_pure"))     # R + T + list; rules only (2026-12-23)
+    rows_S = {sy: {round(float(r_["budget"]), 4): r_ for r_ in tmr.get(key) or []} for sy, key in SYS}
     ops = {}
     for B in [round(float(b), 4) for b in str(args.pr_faith_budgets).split(",") if b.strip()]:
-        rL, rG = rows_L.get(B) or {}, rows_G.get(B) or {}
-        ops[B] = {"theta": rL.get("theta") if rL.get("timed") else None, "tau": rL.get("tau") if rL.get("timed") else None,
-                  "thG": (rG.get("gbm_val") or {}).get("theta") if gbm is not None else None}
+        rG = rows_G.get(B) or {}
+        ops[B] = {"thG": (rG.get("gbm_val") or {}).get("theta") if gbm is not None else None}
+        for sy, _k in SYS:
+            rL = rows_S[sy].get(B) or {}
+            ops[B][sy] = {"theta": rL.get("theta") if rL.get("timed") else None,
+                          "tau": rL.get("tau") if rL.get("timed") else None}
+        if ops[B]["rules_pure"] == ops[B]["rules"]:     # the same operating point: one system, tested once
+            ops[B]["rules_pure"] = {"theta": None, "tau": None, "same": True}
     is_num = lambda th: th is not None and not isinstance(th, str)
     has_R = lambda op: bool(rsR) and (op["theta"] == "R" or is_num(op["theta"]))
     has_rules = lambda op: has_R(op) or (op["tau"] is not None and fire_L is not None)
@@ -3978,9 +3988,9 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
             item = make()
             heapq.heapreplace(heap, (-k, id(item), item))
 
-    S_R = {B: [] for B in ops}      # alarms: (vid, t, true, block)
+    S_R = {(sy, B): [] for B in ops for sy, _k in SYS}  # alarms: (vid, t, true, block)
     S_G = {B: [] for B in ops}
-    C_R = {B: [] for B in ops}      # contexts: block / frame
+    C_R = {(sy, B): [] for B in ops for sy, _k in SYS}  # contexts: block / frame
     C_G = {B: [] for B in ops}
     voc = {}                        # the rule model's vocabulary (atoms), the random control
     with ProcessPoolExecutor(args.pr_workers, initializer=_init, initargs=initargs) as ex:
@@ -4003,7 +4013,7 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
             T = len(Xf)
             nullB = np.zeros((H + 1, Bf.shape[1]), bool)
             u = armed = pT = run_len = None
-            if rsR and any(has_R(op) for op in ops.values()):
+            if rsR and any(has_R(op[sy]) for op in ops.values() for sy, _k in SYS):
                 armed, X_, _y, u = tm_feats(Xf, Bf, act, onsets)
                 pT = np.zeros(T)
                 if tm is not None and armed.any():
@@ -4028,8 +4038,11 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
                     up[H - len(seg):] = seg
                     pl = int(run_len[lo - 1]) if lo - 1 >= 0 else 0
                 return Xw, Bw, aw, up, pl
-            for B, op in ops.items():
-                if has_rules(op):
+            for B, opB in ops.items():
+                for sy, _k in SYS:
+                    op = opB[sy]
+                    if not has_rules(op):
+                        continue
                     fR = np.zeros(T, bool)
                     if op["theta"] == "R":
                         fR |= u
@@ -4040,10 +4053,11 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
                     fR &= ~act
                     _d, fe_, te_ = event_detail(fR, onsets, act, args.pr_episode_gap, args.pr_event_lead)
                     for (a, _b), tr in [(e, False) for e in fe_] + [(e, True) for e in te_]:
-                        push(S_R[B], lambda a=a, tr=tr: (str(vid), int(a), tr, block(int(a))), n_al)
+                        push(S_R[(sy, B)], lambda a=a, tr=tr: (str(vid), int(a), tr, block(int(a))), n_al)
                     cand = np.nonzero(~fR & ~act)[0]
                     for t in rng.choice(cand, min(2, len(cand)), replace=False) if len(cand) else []:
-                        push(C_R[B], lambda t=t: block(int(t)), 2 * n_ctx)
+                        push(C_R[(sy, B)], lambda t=t: block(int(t)), 2 * n_ctx)
+                op = opB
                 if op["thG"] is not None and gs is not None:
                     fG = (gs >= op["thG"]) & ~act
                     _d, fe_, te_ = event_detail(fG, onsets, act, args.pr_episode_gap, args.pr_event_lead)
@@ -4066,11 +4080,11 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
         return round(float(np.mean(v)), 3) if v else None
 
     out = {"H": H, "n_alarms": n_al, "n_ctx": n_ctx, "k_max": k_max, "list_score": args.pr_list_score, "budgets": {}}
-    for B, op in ops.items():
-        res = {"theta": op["theta"], "tau": op["tau"], "thG": op["thG"]}
-        # ---- rules
-        al = [it for _k, _i, it in S_R[B]]
-        ctx = [c for _k, _i, c in sorted(C_R[B], key=lambda e_: e_[0])][1::2]    # the held-out half
+
+    def rules_report(sy, op, B):    # the tests of one rules system at one budget (contexts: the window's atoms of
+        # another unit, the alarm's own head-active mask - the mask is the target's state, not an atom)
+        al = [it for _k, _i, it in S_R[(sy, B)]]
+        ctx = [c for _k, _i, c in sorted(C_R[(sy, B)], key=lambda e_: e_[0])][1::2]    # the held-out half
         if al:
             recs, ex_r, mm = [], [], 0
             for vid, t, tr, (Xw, Bw, aw, up, pl) in al:
@@ -4111,7 +4125,8 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
                 rec["suff_null"] = bool(rules_dec([keep(st["nullX"], np.zeros_like(Bw), Xw, Bw, E) + (aw, up0, 0)],
                                                   op)[0])
                 if ctx:
-                    rec["suff_ctx"] = float(rules_dec([keep(c[0], c[1], Xw, Bw, E) + c[2:] for c in ctx], op).mean())
+                    rec["suff_ctx"] = float(rules_dec([keep(c[0], c[1], Xw, Bw, E) + (aw,) + c[3:] for c in ctx],
+                                                      op).mean())
                 rec["comp"] = not rules_dec([falsify(Xw, Bw, E) + (aw, up, pl)], op)[0]
                 rec["comp_all"] = not rules_dec([falsify(Xw, Bw, E_all) + (aw, up, pl)], op)[0]
                 cur, D = (Xw, Bw), ({}, set())          # greedy minimal deletion
@@ -4146,8 +4161,8 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
                                                             + (aw, up0, 0)], op)[0])
                     rec["rand_comp"] = not rules_dec([falsify(Xw, Bw, Er) + (aw, up, pl)], op)[0]
                     if ctx:
-                        rec["rand_suff_ctx"] = float(rules_dec([keep(c[0], c[1], Xw, Bw, Er) + c[2:] for c in ctx],
-                                                               op).mean())
+                        rec["rand_suff_ctx"] = float(rules_dec([keep(c[0], c[1], Xw, Bw, Er) + (aw,) + c[3:]
+                                                                for c in ctx], op).mean())
                 recs.append(rec)
                 if len(ex_r) < 8:
                     ex_r.append({"vid": vid, "t": t, "true": tr, "route": route, "rules": why[:4],
@@ -4160,12 +4175,19 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
                               "size_all": stats([r["size_all"] for r in rs]),
                               "min_comp": stats([r["min_comp"] for r in rs]),
                               "min_comp_fail": mean([r["min_comp"] is None for r in rs])}
-            res["rules"] = dict(agg(recs), mismatch=mm, route=dict(Counter(r["route"] for r in recs)),
+            return dict(agg(recs), mismatch=mm, route=dict(Counter(r["route"] for r in recs)),
                                 both=sum(r["both"] for r in recs),
                                 by_route={k: agg([r for r in recs if r["route"] == k])
                                           for k in sorted({r["route"] for r in recs})},
                                 by_true={str(k): agg([r for r in recs if r["true"] == k]) for k in (True, False)},
                                 examples=ex_r)
+        return None
+
+    for B, op in ops.items():
+        res = {"thG": op["thG"]}
+        for sy, _k in SYS:
+            res[sy + "_op"] = {"theta": op[sy]["theta"], "tau": op[sy]["tau"]}
+            res[sy] = ({"same_as": "rules"} if op[sy].get("same") else rules_report(sy, op[sy], B))
         # ---- GBM
         alg = [it for _k, _i, it in S_G[B]]
         cg_ = [c for _k, _i, c in sorted(C_G[B], key=lambda e_: e_[0])]
@@ -4286,11 +4308,13 @@ def faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, list_score, fire_L, prec
                               by_true={str(k): aggg([r for r in recs if r["true"] == k]) for k in (True, False)},
                               examples=ex_g)
         out["budgets"][str(B)] = res
-        r_, g_ = res.get("rules") or {}, res.get("gbm") or {}
+        r_, g_, q_ = res.get("rules") or {}, res.get("gbm") or {}, res.get("rules_pure") or {}
         print(f"[Prim] faithfulness at budget {B:g}: rules {r_.get('alarms')} alarms (routes {r_.get('route')}), "
               f"size {(r_.get('size') or {}).get('median')}, suff_null {r_.get('suff_null')}, suff_ctx "
               f"{r_.get('suff_ctx')}, comp {r_.get('comp')} (all {r_.get('comp_all')}), min deletion "
-              f"{(r_.get('min_comp') or {}).get('median')}; GBM {g_.get('alarms')} alarms, greedy size "
+              f"{(r_.get('min_comp') or {}).get('median')}; rules only "
+              f"{'= rules' if q_.get('same_as') else str(q_.get('alarms')) + ' alarms, suff_ctx ' + str(q_.get('suff_ctx'))}"
+              f"; GBM {g_.get('alarms')} alarms, greedy size "
               f"{(g_.get('size') or {}).get('median')} (fail {g_.get('size_fail')}), suff_ctx {g_.get('suff_ctx')}, "
               f"comp {g_.get('comp')}, min deletion {(g_.get('min_comp') or {}).get('median')}; anchor size "
               f"{(g_.get('anchor_size') or {}).get('median')} (fail {g_.get('anchor_fail')}), suff_ctx "
@@ -8921,17 +8945,22 @@ def main():
                                        "rules_R": frame_ap(ttest_u, args.pr_event_lead),
                                        "base": frame_ap(gbm_scores, args.pr_event_lead) if gbm_scores else None}
                     if fire_L is not None and len(vL) == len(vals) and len(tL) == len(ttest):
-                        tmr["budgets_list"] = list_budgets(
-                            [(np.where(a_, p_, -1.0), np.asarray(u_, bool), sl_, o_, ac_)
-                             for (p_, a_, u_, o_, ac_), sl_ in zip(vals, vL)],
-                            [(sc_, su_[0] > 0, sl_, o_, ac_) for (sc_, o_, ac_, _v), su_, sl_ in zip(ttest, ttest_u, tL)],
-                            args)
-                        for r_ in tmr["budgets_list"]:      # the list rules the row's cut admits
+                        vS_ = [(np.where(a_, p_, -1.0), np.asarray(u_, bool), sl_, o_, ac_)
+                               for (p_, a_, u_, o_, ac_), sl_ in zip(vals, vL)]
+                        tS_ = [(sc_, su_[0] > 0, sl_, o_, ac_) for (sc_, o_, ac_, _v), su_, sl_ in zip(ttest, ttest_u, tL)]
+                        tmr["budgets_list"] = list_budgets(vS_, tS_, args)
+                        # (2026-12-23) the rules-only system (R alone or the list, no timing corrector): faithful by
+                        # construction (C1); its accuracy is the price of faithfulness
+                        tmr["budgets_list_pure"] = list_budgets(vS_, tS_, args, pure=True)
+                        for r_ in tmr["budgets_list"] + tmr["budgets_list_pure"]:   # the list rules the row's cut admits
                             r_["n_list"] = int((prec_L >= r_["tau"]).sum()) if r_.get("tau") is not None else 0
                         # (2026-12-21) back here: commit 06a072a had moved it under the context audit (CTX=1 only)
                         tmr["frame_ap"]["rules_list"] = frame_ap(
                             [(np.where(sc_ >= 0, 1.0 + sc_, sl_), o_, ac_) for (sc_, o_, ac_, _v), sl_ in zip(ttest, tL)],
                             args.pr_event_lead)
+                        tmr["frame_ap"]["rules_pure"] = frame_ap(       # R's alarms first, then the list score
+                            [(np.where(su_[0] > 0, 2.0, sl_), o_, ac_)
+                             for (_sc, o_, ac_, _v), su_, sl_ in zip(ttest, ttest_u, tL)], args.pr_event_lead)
                         if args.pr_faith == "True":
                             try:
                                 tmr["faith"] = faith_diag(args, rsR, fires, tm, tm_feats, tm_cols, _list_score, fire_L,
