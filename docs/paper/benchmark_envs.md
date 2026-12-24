@@ -70,6 +70,146 @@ Columns:
 
 ## Log
 
+- 2026-12-24 closed loop + oncoming lane (closed_loop.py presets easy_onc / hard_onc; closed_loop_objects.py). Oncoming cars in the next lane
+  (y 3.5, rate 0.1/s, spawn 150-250 m ahead, 10-14 m/s, own random brakes); ~1 in view per frame (max 3). They never touch the ego:
+  baselines identical to easy / hard over 100 seeds (pairing kept). Learner made object-centric: per-object qualitative atoms with no
+  role ("lead") key: box distance sign, lat (overlaps my lane / beside), ahead/behind, rv / ra along the ego heading, own trend.
+  Same goals pipeline (2 demos each no_brake / r3 / aeb + 5 probe drives, 5 actions incl. relative to the nearest object).
+  Learned: collision = box distance <= 0 (pure); unsafe = {in my lane, ahead, ego faster, approach constant / grows}; every 'beside'
+  state safe -> oncoming cars rejected as cause. Closed loop (100 seeds): easy_onc 0 coll / 0 near, v 11.47, unnec 0.03/min;
+  hard_onc 0 / 0, v 10.50 (r3 .46 coll, aeb 0 / .29 near, follow 0 / .34 near).
+  Ablation --no_lat (no lateral relation): unsafe = {ahead, ego faster, constant / grows} matches every oncoming car -> brakes for
+  them: 0 coll but v 2.76 (easy) / 2.59 (hard), 1.0 unnecessary brakes/min. The cause can only be separated from the distractor
+  when the language has the relation that distinguishes them (lat); the data choose it, nothing hand-given per object.
+- 2026-12-24 **Two goals in order: fast / slow, collision, then both** (`synth/sumo/closed_loop_goals.py`, user). Qualitative
+  atoms only: rv (ego slower / same / faster than the lead), ra (approach shrinks / constant / grows), sp (ego at the
+  highest speed seen / below), lead trend. 6 demos (2 x no_brake / r3 / aeb, 1 collision), 5 probe drives (random
+  actions brake -3.5 / hold / +1 / "decelerate more than the lead" / "speed up like the lead", held 1 s).
+  1. fast = ego.v at the highest speed seen (purity .999 for the top-progress frames); slow starts only when the ego
+  slows down (6/6), ends by its own speed (controllable). 2. collision = gap negative; unsafe state entries: faster &
+  approach constant (1/13) and faster & approach grows (1/21); every other (rv, ra) 0. 3. effects per (state, action);
+  allowed = never into an unsafe state, chosen = most speed gained; sparse states back off to coarser states (first
+  version without the lead trend chose +1 over "speed up like the lead" everywhere, and in a 4-sample state chose +1:
+  v 11.30). Learned table e.g. faster & approach grows & lead slowing -> rel_brake, lead steady -> brake; slower &
+  lead speeding up -> rel_up, lead steady -> up. Closed loop, 300 seeds: easy coll 0 / near 0 / unnec 0 / v 11.49
+  (r3 .010 / .043 / 11.45; aeb 0 / .070 / 11.72; follow 0 / 0 / 11.59; hand-coded relative actions 11.54); hard 0 / 0 /
+  0 / 10.65 (follow 0 / .357 / 10.77, aeb 0 / .317 / 10.84, r3 .493).
+- 2026-12-24 **Relative actions** (user: after the relative atoms, a relative action instead of the fixed -3.5 brake). Brake =
+  "decelerate more than the lead" (lead.a from its speed track minus the resolution 0.05, held until not faster),
+  started when ego faster & the approach does not shrink; second variant adds the symmetric speed-up "ego slower and
+  the lead speeds up -> speed up like the lead" (stays slower, up to the set speed). Hand-coded test policies, 300 seeds:
+  | policy | coll easy | near easy | v easy | min gap easy | coll hard | near hard | v hard | min gap hard |
+  |---|---|---|---|---|---|---|---|---|
+  | full brake -3.5 (before) | 0 | 0 | 11.32 | 18.1 | 0 | 0 | 10.36 | 16.9 |
+  | relative brake | 0 | 0 | 11.41 | 17.0 | 0 | 0 | 10.45 | 16.1 |
+  | relative brake + relative speed-up | 0 | 0 | 11.54 | 15.1 | 0 | 0 | 10.72 | 13.4 |
+  | r3 | .010 | .043 | 11.45 | 13.0 | .493 | .547 | 11.32 | 0.5 |
+  | aeb | 0 | .070 | 11.72 | 1.3 | 0 | .317 | 10.84 | 1.1 |
+  | follow (Krauss, truth) | 0 | 0 | 11.59 | 9.9 | 0 | .357 | 10.77 | 7.9 |
+  Still 0 collisions / 0 near misses, now faster than r3 in easy and close to follow (11.54 vs 11.59; hard 10.72 vs
+  10.77, without follow's .357 near misses). Hard brakes in hard only when the lead brakes harder than 3.5 (needed).
+  To do: the relative actions into the automatic reasoner (action set + effects on rel.a from the drives).
+- 2026-12-24 **Relative speed + relative acceleration only** (user: no time, no distance values). rel.a = sign(ego.a - lead.a)
+  (accelerations from the speed tracks, 5-frame mean): the approach grows / is constant / shrinks. Disagreement runs of
+  the 4 x 50 demos, at their start: ego faster & approach grows: danger 56 / safe 494; ego faster & approach shrinks:
+  0 / 513; constant 0 / 12; same speed: 0 / 92. Every frame of the runs (danger within 5 s): shrinks .054, constant .259,
+  grows .135 (late frames of danger runs). Closed loop, 300 seeds: all variants 0 collisions (hard near .000-.003):
+  faster -> brake (now) easy v 11.33 / hard 10.36; faster & shrinks -> {-, 0}: 11.33 / 10.40; + same speed -> any:
+  11.33 / 10.40; faster & grows -> brake until not faster, else {-, 0}: 11.32 / 10.36. The rule's reason is sharper
+  ("brake when ego faster AND the approach grows"), the speed does not change: the cost is in the action (the fixed
+  -3.5 m/s^2 brake overshoots below the lead's speed, then +1 m/s^2 back), not in the decision.
+- 2026-12-24 **Relative-magnitude atom: "enough time / distance to cancel the approach"** (user; CANCELLED by the user after this test, not in the code). Own brake effect measured
+  in the probe drives (3.50 m/s^2). Try 1: rel.dist = sign(gap - closing^2 / 2b), rel.time = sign(TTC - closing / b),
+  tested at the start of the 1167 disagreement runs: all "enough" (the approach has just begun) -> no separation; closed
+  loop "brake only if not enough": coll easy .66-.75, hard .85-.90 (waits for the boundary, flips back to enough after
+  braking, the lead keeps slowing). Try 2: the lead's deceleration counted (b + a_lead; my brake weaker -> never
+  enough), once started brake until not faster, tested on every frame of the runs: not enough P(danger 5 s) .61
+  (341 / 557), enough .096 (1304 / 13598): informative (lift ~6), not pure. Closed loop (300 seeds):
+  | rules | coll easy | near easy | v easy | coll hard | near hard | v hard |
+  |---|---|---|---|---|---|---|
+  | brake whenever faster | 0 | 0 | 11.32 | 0 | 0 | 10.35 |
+  | brake when faster AND not enough | .143 | .587 | 11.71 | .057 | .163 | 10.67 |
+  Zero-margin boundary control is unsafe: the lead's deceleration is seen late (5-frame mean) and may still grow. With
+  the strongest lead brake seen in the demos (easy 3.5, hard 5.0 >= my 3.5) "enough" is never true -> the rule
+  collapses to "brake whenever faster": in this env there is no safe slack because the own brake is not stronger than
+  the lead's. Kept: the qualitative rule (0 collisions); the relative atom stays informative for later (e.g. a
+  stronger own brake, or comfort).
+- 2026-12-24 **Relaxing the reasoned rules from the safe disagreements** (user). 1167 disagreement runs of the 4 x 50 demos,
+  56 followed by danger. Same-value test at the run start (qualitative atoms): every danger run has ego faster AND
+  lead.v down AND ego.v flat; safe-only values: lead.v steady / up (0 / 489 danger), ego.v already down (0 / 446),
+  same speed + speed-up (0 / 92). Within "lead.v down" 56 danger vs 566 safe: not separable qualitatively (a magnitude:
+  how much gap is left). Closed loop (300 seeds) of the candidate relaxations:
+  | rules | coll easy | near easy | v easy | coll hard | near hard | v hard |
+  |---|---|---|---|---|---|---|
+  | reasoned (before) | 0 | 0 | 11.33 | 0 | 0 | 10.36 |
+  | V1 ego faster & lead steady -> {-, 0} | 0 | 0 | 11.33 | 0 | .003 | 10.37 |
+  | V2 V1 + same speed -> any | 0 | 0 | 11.36 | 0 | .003 | 10.41 |
+  | V3 ego faster & lead steady -> any | .007 | .017 | 11.55 | .150 | .177 | 10.74 |
+  V1 / V2 safe but gain little; V3 (speed up while faster when the lead is steady: 95 safe, 0 danger in the demos)
+  collides in hard (.15): the demos' "safe" was a benign context (large gaps), the closed loop exposes it - a relaxation
+  must pass test drives. The real slack needs a relative magnitude: e.g. the time left (TTC) vs the time the own action
+  needs to cancel the approach (closing / the action's deceleration, from the drives) - two times compared, no number.
+- 2026-12-24 **Replay the demos against the reasoned rules** (`closed_loop_reason.py` step 7; user: where do the own rules
+  agree / disagree with the demonstrator, and did it collide when they disagree). 50 videos per demonstrator; action
+  = sign of its acceleration; disagreement runs and what followed within 5 s:
+  | demonstrator | videos with collision | frames agree | disagreements (mean s) | collision / near miss / nothing |
+  |---|---|---|---|---|
+  | no_brake | 45 | .773 | 96 (3.9) | 43 / 10 / 43 |
+  | r3 | 0 | .902 | 208 (1.4) | 0 / 3 / 205 |
+  | aeb | 0 | .807 | 557 (1.0) | 0 / 0 / 557 |
+  | follow | 0 | .944 | 306 (0.5) | 0 / 0 / 306 |
+  The disagreements are all "the rule is more cautious": ego faster, demonstrator keeps / speeds up (rule: slow down),
+  or same speed and it speeds up (rule: forbidden). Dangerous only for no_brake (43 collisions); r3's are its reaction
+  lag (1.4 s, 3 near misses). Most disagreements are followed by nothing: "ego faster" is necessary for a collision,
+  not sufficient - the evidence for relaxing the rule (same-value test between the runs followed by danger and by
+  nothing: the condition, e.g. how much gap is left, enters only here).
+- 2026-12-24 **Qualitative reasoning: causes -> countermeasure, automatic** (`synth/sumo/closed_loop_reason.py`; user: rule-
+  driven, concept level, values only as sign / relative / absolute magnitude, never a learned number). Atoms: sign of
+  ego.v / lead.v / gap, their trends over 5 frames, rel.v = sign(ego.v - lead.v); EPS 0.05 = fixed resolution.
+  6 learning episodes (2 x no_brake / r3 / aeb, 1 collision) + 5 probe drives (random own actions -, 0, + for 1 s):
+  1. definition: gap.sign = - (purity 1); 2. before it gap.trend = - (1.00 of 10 frames); its determiner among the
+  other quantities: rel.v (purity .984; P(gap down | ego faster) .97, same .01, slower .02) -> danger = ego faster;
+  3. controllable: ego.v (.92; lead.v .10, gap .44); 4. effects of each action on rel.v after 5 frames;
+  5. rules: ego faster -> do - (leaves it .85 of 13); same speed -> + forbidden (into danger 4/4); slower -> any.
+  6. closed loop, 300 held-out seeds: easy coll 0 / near 0 / unnec 0 / v 11.33 (r3 .010 / .043 / 0 / 11.45; aeb 0 /
+  .070 / .24 / 11.72; follow 0 / 0 / .06 / 11.59); hard 0 / 0 / 0 / 10.36 (r3 .493 / .547; aeb 0 / .317; follow 0 /
+  .357). Given, not learned: the atom language (sign, trend, relation of one property of two objects), EPS, W, the
+  action primitives (+1, 0, -3.5 m/s^2), the task preference (keep the set speed), random probes.
+- 2026-12-24 **Concept-level countermeasure, no thresholds** (user: can the countermeasure be rule-driven, a logical choice at
+  the concept level first). From the cause tree: danger state = lead.gap down (on the path to the collision);
+  controllable = ego.v; verified effects: ego.v down -> gap up, ego.v up -> gap down. Rule: gap down -> slow down (the
+  action opposing it), never speed up while it holds, else cruise; brake strength = the action primitive (3.5 m/s^2).
+  Hand-coded from the logic for this check (the selection is not automated yet); local, 300 seeds:
+  | policy | coll easy | near easy | unnec/min | v easy | coll hard | near hard | v hard |
+  |---|---|---|---|---|---|---|---|
+  | concept rule (3.5) | 0 | 0 | 0 | 11.31 | 0 | 0 | 10.34 |
+  | r3 (demonstrator) | .010 | .043 | 0 | 11.45 | .493 | .547 | 11.32 |
+  | aeb | 0 | .070 | .24 | 11.72 | 0 | .317 | 10.84 |
+  | follow (Krauss, truth) | 0 | 0 | .06 | 11.59 | 0 | .357 | 10.77 |
+  Zero collisions and zero near misses even in hard (stops), no unnecessary brakes; cost: slower (the gap never shrinks,
+  so it only grows: 11.31 vs 11.45-11.72). Values come back only for the speed trade-off (allow shrinking when far).
+  To do: automate the selection (danger state from the tree + action effects from the drives -> rule).
+- 2026-12-24 **Cause tree + verification in test drives** (`closed_loop_chain.py --mode tree`, user: keep every cause, an
+  event can have several, verify them in the test phase). Per step: every change state (up / down; "flat" cannot start
+  an event) that is informative (lift >= 2) OR explains onsets no other cause explains (kept whatever its lift);
+  conjunctions of two tried; expanded recursively (quantities on the path banned). Verification: 5 probe drives (the
+  ego speeds up / slows down at random: interventions on the only controllable quantity); per link the cause's
+  isolated onsets and whether the effect follows within 1 s (confirmed >= .8, refuted < .3, else partial).
+  6 learning episodes (2 x no_brake / r3 / aeb, 1 collision): lead.gap down <= lead.v down (cov .83) OR ego.v up (.17,
+  lift 1.4); ego.v up <= lead.v up (lift 15: the demonstrator's habit, r3 speeds up when the lead does) -> drives:
+  `lead.v up -> ego.v up` refuted (1/9: a habit of one driver, not a law), `lead.v down -> gap down` partial 3/4,
+  `ego.v up -> gap down` partial 9/30; 3/26 gap-down onsets unexplained. 900 episodes: the same plus spurious
+  low-coverage links (gap up -> lead.v down, ego.v up -> lead.v down), all refuted by the drives (2/23, 0/13).
+  "Partial" = a cause that acts only under a condition (the ego's speed-up shortens the gap only when it is faster than
+  the lead): the trend language has no relation between two objects; next: same-value test between the followed and
+  the not-followed instances of a partial link, with a generic relation primitive (same property of two objects).
+- 2026-12-24 **Backward cause chain with state atoms** (user: learn "the distance gets smaller", over several frames, not
+  `ttc <= 0.17` one frame back). Atoms after step 0 = value-free trends of the base quantities (ego.v, lead.v,
+  lead.gap, lead.size: down / up / flat over 5 frames; derived TTC / headway / closing not used); a state must be
+  necessary (coverage >= .9) and informative (lift >= 2; run 1 picked "ego.v flat", lift 1.3). 900 episodes:
+  collision <= `lead.gap <= 0.005` (pure) <= **lead.gap down** (10 frames before: cov .947, lift 5.6) <= **lead.v down**
+  (at the onset of the approach: cov .996, lift 157) <= nothing (ego.v / lead.size: no informative state: the lead's
+  brake is exogenous). Same chain from 3 no_brake episodes (2 collisions) and from 5 (4). lead.size never varies.
 - 2026-12-24 **Closed-loop pilot, backward cause chain** (`synth/sumo/closed_loop_chain.py`, user idea: the model finds the
   definition of a collision itself, then what always holds one frame before; same value -> same outcome = cause).
   300 seeds x (no_brake, r3, aeb), 475k frames, 247 collisions, local (5 s). Step 0: `lead.gap <= 0.01` is necessary

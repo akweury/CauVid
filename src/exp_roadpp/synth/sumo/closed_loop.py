@@ -48,12 +48,19 @@ ENV = {
 # presets: "easy" (default) keeps the lead's brakes within the R3 action (drop <= 4 m/s, decel <= 3.5), so the
 # demonstrator is safe; "hard" adds stops and harder brakes (a later level: R3 alone is not enough)
 PRESETS = {"easy": {}, "hard": {"drop": (3.0, 6.0), "p_stop": 0.15, "decel": (2.5, 5.0)}}
+# (2026-12-24, user) oncoming traffic in the opposite lane (3.5 m to the left), everything else unchanged: cars spawn
+# 150-250 m ahead of where a cruising ego would be (world positions independent of the ego: paired across policies),
+# drive at their own speed and brake at random like the lead (independent scripts). They can never hit the ego: a
+# distractor for the cause search (they approach, slow down, speed up - but not in the ego's lane).
+ONC = {"oncoming_rate_per_s": 0.1, "onc_y": 3.5, "onc_spawn_m": (150.0, 250.0), "onc_speed": (10.0, 14.0)}
+PRESETS["easy_onc"] = dict(ONC)
+PRESETS["hard_onc"] = dict(PRESETS["hard"], **ONC)
 
 
 # ------------------------------------------------------------------ the lead's script
-def lead_script(seed, env=ENV):
+def lead_script(seed, env=ENV, salt=17):
     """[(t_start, drop_to, decel, hold_s)] of the lead's brakes, from the seed only."""
-    rng = random.Random(seed * 1_000_003 + 17)
+    rng = random.Random(seed * 1_000_003 + salt)
     events, t = [], env["start_s"]
     while True:
         t += rng.expovariate(env["rate_per_s"])
@@ -96,6 +103,30 @@ def _veh(pos_front, v, a):
             "lane": LANE, "lane_index": 0, "road": ROAD, "signals": 0, "cls": CAR["cls"],
             "length": CAR["length"], "width": CAR["width"], "height": CAR["height"],
             "lane_pos": round(pos_front, 2), "lane_len": LANE_LEN}
+
+
+def _veh_onc(x_front, v, a, y):
+    """An oncoming car (driving towards -x) in the opposite lane."""
+    return {"x": round(x_front + CAR["length"] / 2, 3), "y": y, "angle": 270.0, "speed": round(v, 3),
+            "acc": round(a, 3), "lane": "B2A_0", "lane_index": 0, "road": "B2A", "signals": 0, "cls": CAR["cls"],
+            "length": CAR["length"], "width": CAR["width"], "height": CAR["height"],
+            "lane_pos": round(LANE_LEN - x_front, 2), "lane_len": LANE_LEN}
+
+
+def oncoming_script(seed, env):
+    """[(t_spawn, x_front, v_set, brake events)] of the oncoming cars, from the seed only."""
+    if not env.get("oncoming_rate_per_s"):
+        return []
+    rng = random.Random(seed * 7_368_787 + 5)
+    out, t = [], 0.0
+    while True:
+        t += rng.expovariate(env["oncoming_rate_per_s"])
+        if t >= env["duration_s"]:
+            return out
+        v = rng.uniform(*env["onc_speed"])
+        x = env["ego_start_m"] + env["v_set"] * t + rng.uniform(*env["onc_spawn_m"])
+        e = dict(env, v_set=v, start_s=t + 1.0)
+        out.append((round(t, 1), x, v, lead_script(seed * 131 + len(out), e, salt=99)))
 
 
 def gap_of(w):
@@ -246,9 +277,17 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
     frames, n = [], int(round(env["duration_s"] / DT))
     ego_on, lead_on = BrakeOnsets(), BrakeOnsets()
     ego_onsets, lead_onsets, hard, collided_t = [], [], 0, None
+    onc_plan, onc = oncoming_script(seed, env), {}       # id -> [x_front, v, a, Lead controller]
     for k in range(n + 1):
         t = round(k * DT, 1)
+        for i, (ts, x0, v0, ev) in enumerate(onc_plan):
+            if f"onc{i}" not in onc and abs(t - ts) < DT / 2:
+                onc[f"onc{i}"] = [x0, v0, 0.0, Lead(ev, dict(env, v_set=v0))]
+        for i in [i for i, o in onc.items() if o[0] < pe - 100.0]:
+            del onc[i]
         w = {"t": t, "dt": DT, "veh": {"ego": _veh(pe, ve, ae), "lead": _veh(pl, vl, al)}, "ped": {}, "tl": None}
+        for i, o in onc.items():
+            w["veh"][i] = _veh_onc(o[0], o[1], o[2], env.get("onc_y", 3.5))
         frames.append(w)
         if ego_on.step(w["veh"]["ego"]):
             ego_onsets.append(t)
@@ -265,6 +304,10 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
         al = lead.accel(t, vl)
         ve, vl = max(ve + ae * DT, 0.0), max(vl + al * DT, 0.0)
         pe, pl = pe + ve * DT, pl + vl * DT                 # Euler, as SUMO's default
+        for o in onc.values():
+            o[2] = o[3].accel(t, o[1])
+            o[1] = max(o[1] + o[2] * DT, 0.0)
+            o[0] -= o[1] * DT
     gaps = [gap_of(w) for w in frames]
     ttcs = [ttc_of(w) for w in frames]
     unnec = [t for t in ego_onsets if not any(0.0 <= t - s <= env["unnecessary_s"] for s in lead_onsets)]
