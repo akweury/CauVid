@@ -70,6 +70,21 @@ Columns:
 
 ## Log
 
+- 2026-12-24 **Closed-loop pilot, full grid (server, easy, 20 draws, 200 held-out seeds)**
+  (`closed_loop/sync/20261223_2120_learn_easy`). Collision (± s.e. over draws); r3 .010, aeb 0, no_brake .81:
+  | N demos | rules k=0 | k=1 | k=3 | k=5 | GBM (k=0) |
+  |---|---|---|---|---|---|
+  | 1 | .052 ± .021 | .050 | .031 | .018 ± .004 | .016 ± .012 (16 draws: <2 onsets skipped) |
+  | 3 | .012 ± .002 | .011 | .010 | .009 ± .002 | .054 ± .033 (worst draw .615) |
+  | 5 | .011 ± .001 | .011 | .011 | .011 ± .001 | .025 ± .008 (worst .155) |
+  - N >= 3: rules = the demonstrator (r3 .010) in every draw (worst draw .025); found causes: lead.v drop (16/20),
+    lead.a, closing, ttc. GBM, same features / action, is unstable (draws at .615 / .285 at N = 3).
+  - N = 1: bad draws come from a single demo onset -> a too-specific threshold (onset(lead.v < 9.06): only deep
+    lead brakes). Drives repaired them (draw 4: .335 -> .010 via late then miss -> OR lead.a < 0; draw 7: .28 -> .015;
+    draw 15: .11 -> .005): k = 5 brings the mean .052 -> .018. Failures over 100 drives: late 4, miss 3, spurious 2.
+  - Limits: drives are random seeds (passive): draw 12 (onset(lead.a < -2.08), near .14) passed 5 drives untouched;
+    draw 17 a gap / headway proxy stayed. Next: designed drives (pick the test to separate the hypotheses; e.g. the
+    mildest lead brake), prefer the most general threshold among demo-tied ones, an env with an ambiguous cue.
 - 2026-12-23 **Closed-loop pilot, few-shot learning** (`synth/sumo/closed_loop_learn.py`, `scripts/closed_loop_pilot.sh`).
   Generic features of the ego + nearest vehicle ahead (speed, acc from the track, gap, closing, TTC, headway; the
   ego's own acc excluded), candidates = onsets of `f op theta` (demo quantiles); cause = coverage / precision of the

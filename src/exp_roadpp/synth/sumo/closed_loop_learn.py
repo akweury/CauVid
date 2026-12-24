@@ -310,9 +310,11 @@ def evaluate(make, seeds, env):
 
 
 def job(a):
-    draw, Ns, ks, eval_seeds, env, use_gbm = a
+    draw, Ns, ks, eval_seeds, env, use_gbm, lead_brakes = a
     rng = random.Random(10_007 * draw + 1)
-    pool = rng.sample(range(DEMO_POOL, DEMO_POOL + 5_000), max(Ns))      # nested demo sets: first N
+    cands = [s for s in range(DEMO_POOL, DEMO_POOL + 5_000)     # --demo_lead_brakes: videos with exactly that many
+             if lead_brakes < 0 or len(C.lead_script(s, env)) == lead_brakes]      # lead brakes (the user's choice)
+    pool = rng.sample(cands, max(Ns))                                   # nested demo sets: first N
     demos_all = [demo(s, env) for s in pool]
     out, memo = [], {}
 
@@ -404,6 +406,8 @@ def main():
     ap.add_argument("--eval", type=int, default=200, help="held-out seeds 0..eval-1")
     ap.add_argument("--preset", default="easy", choices=list(C.PRESETS))
     ap.add_argument("--gbm", type=int, default=1)
+    ap.add_argument("--demo_lead_brakes", type=int, default=-1,
+                    help="(2026-12-24) demo videos only with exactly this many lead brakes (-1: any, random)")
     ap.add_argument("--workers", type=int, default=20)
     args = ap.parse_args()
     env = dict(C.ENV, **C.PRESETS[args.preset])
@@ -411,7 +415,7 @@ def main():
     seeds = list(range(args.eval))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    jobs = [(d, Ns, ks, seeds, env, bool(args.gbm)) for d in range(args.draws)]
+    jobs = [(d, Ns, ks, seeds, env, bool(args.gbm), args.demo_lead_brakes) for d in range(args.draws)]
     with Pool(min(args.workers, len(jobs))) as p:
         records = [r for rs in p.map(job, jobs) for r in rs]
     base = {p: evaluate(lambda s, p=p: C.POLICIES[p](env=env, seed=s), seeds, env) for p in ("no_brake", "aeb", "r3", "follow")}
