@@ -70,6 +70,29 @@ Columns:
 
 ## Log
 
+- 2026-12-24 **Closed-loop pilot, backward cause chain** (`synth/sumo/closed_loop_chain.py`, user idea: the model finds the
+  definition of a collision itself, then what always holds one frame before; same value -> same outcome = cause).
+  300 seeds x (no_brake, r3, aeb), 475k frames, 247 collisions, local (5 s). Step 0: `lead.gap <= 0.01` is necessary
+  and pure (ttc / thw equivalent; closing >= 0.31 necessary only, purity .003; lead size never varies: undecidable).
+  Step 1 (frame before the definition turns true): `lead.ttc <= 0.17` necessary, purity .60; with thw <= 0.03 .71
+  (the rest: the speeds change within the frame). Steps 2-3 creep along the same quantity (thw <= 0.06, <= 0.10;
+  purity .08 / .13): one-frame steps re-find "a bit farther", not a new concept. Next: ban the chain's concepts (and
+  the ones derived from them) per step, and step back to the onset of the process (closing > 0), not one frame.
+- 2026-12-24 **Closed-loop pilot, widest-threshold tie-break** (cl2: `20261224_1206_learn_easy_lb1`, `_1214_learn_easy`,
+  50 draws, 200 held-out seeds). Collision mean (worst / draws > .05); r3 .010:
+  | demos | N | rules k=0 | rules k=5 | GBM |
+  |---|---|---|---|---|
+  | one lead brake | 1 | .013 (.030 / 0) | .011 (.030 / 0) | - |
+  | one lead brake | 3 | .021 (.140 / 5) | .019 (.120 / 4) | .090 (.810 / 14) |
+  | one lead brake | 5 | .017 (.130 / 2) | .015 (.130 / 1) | .122 (.810 / 10) |
+  | random | 1 | .028 (.320 / 8) | .012 (.095 / 3) | .111 (.705 / 15; 43 draws) |
+  | random | 3 | .012 (.030 / 0) | .010 (.030 / 0) | .055 (.615 / 10) |
+  | random | 5 | .011 (.025 / 0) | .009 (.025 / 0) | .024 (.155 / 6) |
+  N = 1 one-brake demos now all learn onset(lead.v < 12) (was .080). Left: at N = 3 / 5 the within-feature tie-break
+  still used the MAE (3 lags: noise) before generality -> onset(lead.v < 9.67) etc. Fixed: within a (feature, op)
+  rank F1 then the widest threshold; the MAE ranks across features only. Local recheck of the 5 worst N = 3 draws:
+  .14/.12/.09/.08/.07 -> .03/.005/.01/.025/.015, all onset(lead.v < 12). Drives (k = 5): mostly late repairs (31-35),
+  they help most with random demos at N = 1 (.028 -> .012). Rerun pending.
 - 2026-12-24 **Closed-loop pilot, demos with exactly one lead brake** (`--demo_lead_brakes 1`, 50 draws, 200 held-out
   seeds; `closed_loop/sync/20261224_1135_learn_easy_lb1`). Collision mean (median / worst / draws > .05); r3 .010:
   | N | rules k=0 | rules k=5 | GBM k=0 |

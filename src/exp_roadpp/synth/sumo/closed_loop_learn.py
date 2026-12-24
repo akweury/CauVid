@@ -135,8 +135,11 @@ TIE = ["general"]   # (2026-12-24) ties on the demos (F1, MAE): "general" = the 
 
 
 def _rank(s):
+    """Thresholds of one (feature, op). general: F1, then the widest (the MAE is not used here: run lb1 2026-12-24, N = 3,
+    onset(lead.v < 9.67) won over onset(lead.v < 12) on MAE .167 vs .267 s - 3 lags, noise - and missed mild brakes;
+    5 / 50 draws > .05). The MAE ranks across features only (`mine`). specific: F1, MAE, the first = the narrowest."""
     gen = s["th"] if s["op"] == "<" else -s["th"]
-    return (s["F1"], -s["mae"], gen if TIE[0] == "general" else -gen)
+    return (s["F1"], gen) if TIE[0] == "general" else (s["F1"], -s["mae"], -gen)
 
 
 def mine(demos, c_min=0.8, p_min=0.5):
