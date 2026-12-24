@@ -70,6 +70,18 @@ Columns:
 
 ## Log
 
+- 2026-12-24 **Closed-loop pilot, demos with exactly one lead brake** (`--demo_lead_brakes 1`, 50 draws, 200 held-out
+  seeds; `closed_loop/sync/20261224_1135_learn_easy_lb1`). Collision mean (median / worst / draws > .05); r3 .010:
+  | N | rules k=0 | rules k=5 | GBM k=0 |
+  |---|---|---|---|
+  | 1 | .080 (.015 / .595 / 17) | .039 (.015 / .315 / 10) | - (1 onset: no fit) |
+  | 3 | .022 (.010 / .140 / 5) | .020 (.010 / .120 / 4) | .090 (.015 / .810 / 14) |
+  | 5 | .020 (.010 / .145 / 3) | .017 (.010 / .130 / 2) | .122 (.005 / .810 / 10) |
+  The cause is right in every draw (lead.v, 50/50); the bad draws are all a too-narrow threshold (onset(lead.v < 8.65..
+  9.5): blind to mild lead brakes). Reason: an implementation tie-break - among thresholds tied on the demos (F1, MAE)
+  the scan kept the first = the narrowest. Fixed: `--tie general` (default) keeps the widest; local check (4 draws,
+  N = 1): all pick onset(lead.v < 12.00) (lag 1.5-2.0 s). Drives (k = 5) halved the old error (late 15, miss 7 of 250).
+  GBM: unstable (worst draws .81 = never brakes). Rerun pending (lb1 + random demos with the new tie-break).
 - 2026-12-24 **Closed-loop pilot, full grid (server, easy, 20 draws, 200 held-out seeds)**
   (`closed_loop/sync/20261223_2120_learn_easy`). Collision (± s.e. over draws); r3 .010, aeb 0, no_brake .81:
   | N demos | rules k=0 | k=1 | k=3 | k=5 | GBM (k=0) |

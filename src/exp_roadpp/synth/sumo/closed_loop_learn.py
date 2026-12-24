@@ -129,6 +129,16 @@ def literal_stats(demos, f, op, th):
             "F1": round(2 * c * p / (c + p), 3) if c + p else 0.0, "mae": round(mae, 3), "n_events": n_ev}
 
 
+TIE = ["general"]   # (2026-12-24) ties on the demos (F1, MAE): "general" = the widest threshold (fires on more cases:
+                    # "<" the highest, ">" the lowest); "specific" = the first in the scan, the narrowest (before: with
+                    # one demo brake it chose e.g. onset(lead.v < 9.06), blind to mild lead brakes; 17 / 50 draws > .05)
+
+
+def _rank(s):
+    gen = s["th"] if s["op"] == "<" else -s["th"]
+    return (s["F1"], -s["mae"], gen if TIE[0] == "general" else -gen)
+
+
 def mine(demos, c_min=0.8, p_min=0.5):
     best = {}
     for f in FEATS:
@@ -141,7 +151,7 @@ def mine(demos, c_min=0.8, p_min=0.5):
                 s = literal_stats(demos, f, op, th)
                 if s["C"] >= c_min and s["P"] >= p_min:
                     key = (f, op)
-                    if key not in best or (s["F1"], -s["mae"]) > (best[key]["F1"], -best[key]["mae"]):
+                    if key not in best or _rank(s) > _rank(best[key]):
                         best[key] = s
     H = sorted(best.values(), key=lambda s: (-s["F1"], s["mae"]))
     if not H and c_min > 0.5:
@@ -310,7 +320,8 @@ def evaluate(make, seeds, env):
 
 
 def job(a):
-    draw, Ns, ks, eval_seeds, env, use_gbm, lead_brakes = a
+    draw, Ns, ks, eval_seeds, env, use_gbm, lead_brakes, tie = a
+    TIE[0] = tie
     rng = random.Random(10_007 * draw + 1)
     cands = [s for s in range(DEMO_POOL, DEMO_POOL + 5_000)     # --demo_lead_brakes: videos with exactly that many
              if lead_brakes < 0 or len(C.lead_script(s, env)) == lead_brakes]      # lead brakes (the user's choice)
@@ -406,6 +417,8 @@ def main():
     ap.add_argument("--eval", type=int, default=200, help="held-out seeds 0..eval-1")
     ap.add_argument("--preset", default="easy", choices=list(C.PRESETS))
     ap.add_argument("--gbm", type=int, default=1)
+    ap.add_argument("--tie", default="general", choices=["general", "specific"],
+                    help="threshold among demo ties: the widest (default) or the narrowest (the old behaviour)")
     ap.add_argument("--demo_lead_brakes", type=int, default=-1,
                     help="(2026-12-24) demo videos only with exactly this many lead brakes (-1: any, random)")
     ap.add_argument("--workers", type=int, default=20)
@@ -415,7 +428,7 @@ def main():
     seeds = list(range(args.eval))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    jobs = [(d, Ns, ks, seeds, env, bool(args.gbm), args.demo_lead_brakes) for d in range(args.draws)]
+    jobs = [(d, Ns, ks, seeds, env, bool(args.gbm), args.demo_lead_brakes, args.tie) for d in range(args.draws)]
     with Pool(min(args.workers, len(jobs))) as p:
         records = [r for rs in p.map(job, jobs) for r in rs]
     base = {p: evaluate(lambda s, p=p: C.POLICIES[p](env=env, seed=s), seeds, env) for p in ("no_brake", "aeb", "r3", "follow")}

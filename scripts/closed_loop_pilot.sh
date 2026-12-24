@@ -12,7 +12,7 @@
 set -u
 cd "$(dirname "$0")/.."
 ROOT=${ROOT:-/storage-01/ml-jsha}
-DRAWS=${DRAWS:-20}; EVAL=${EVAL:-200}; WORKERS=${WORKERS:-20}; LEAD_BRAKES=${LEAD_BRAKES:--1}; SKIP_BASE=${SKIP_BASE:-}
+DRAWS=${DRAWS:-20}; EVAL=${EVAL:-200}; WORKERS=${WORKERS:-20}; LEAD_BRAKES=${LEAD_BRAKES:--1}; SKIP_BASE=${SKIP_BASE:-}; TIE=${TIE:-general}
 STAMP=$(date '+%Y%m%d_%H%M')
 SYNC=$ROOT/CauVid_output/roadpp/closed_loop/sync
 mkdir -p logs "$SYNC"
@@ -25,7 +25,8 @@ py() { docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=
 done
 O=$SYNC/${STAMP}_learn_easy
 [ "$LEAD_BRAKES" -ge 0 ] && O=${O}_lb$LEAD_BRAKES
+[ "$TIE" = general ] || O=${O}_$TIE
 log "learning (draws $DRAWS, eval $EVAL) -> $O"
 py -m src.exp_roadpp.synth.sumo.closed_loop_learn --out "$O" --draws "$DRAWS" --eval "$EVAL" --workers "$WORKERS" \
-  --demo_lead_brakes "$LEAD_BRAKES" --preset easy && log "done" || log "learn FAILED"
+  --demo_lead_brakes "$LEAD_BRAKES" --tie "$TIE" --preset easy && log "done" || log "learn FAILED"
 log "pull: ./sync_results.sh -e closed_loop -s $ROOT"
