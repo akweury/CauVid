@@ -162,24 +162,19 @@ class Policy(C.Cruise):
         return accel_of(a, crit[1])
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--preset", default="easy_onc")
-    ap.add_argument("--learn", type=int, default=2)
-    ap.add_argument("--drives", type=int, default=5)
-    ap.add_argument("--eval", type=int, default=300)
-    ap.add_argument("--no_lat", action="store_true")
-    args = ap.parse_args()
-    env = dict(C.ENV, **C.PRESETS[args.preset])
+
+def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
+    """Stages 1-3 from demos (no_brake / r3 / aeb on demo_seeds) and probe drives -> (table, gain, v_top, unsafe, info)."""
+    say = print if verbose else (lambda *a, **k: None)
     demos = [C.run_episode(s, C.POLICIES[p](env=env, seed=s), env=env, keep_frames=True)
-             for p in ("no_brake", "r3", "aeb") for s in range(10_000, 10_000 + args.learn)]
+             for p in ("no_brake", "r3", "aeb") for s in demo_seeds]
     v_top = max(w["veh"]["ego"]["speed"] for r in demos for w in r["frames"])
     n_obj = Counter(len(w["veh"]) - 1 for r in demos for w in r["frames"])
-    print(f"demos {len(demos)} ({sum(r['collided'] for r in demos)} with a collision); objects per frame "
-          f"{dict(sorted(n_obj.items()))}; no_lat {args.no_lat}")
+    say(f"demos {len(demos)} ({sum(r['collided'] for r in demos)} with a collision); objects per frame "
+          f"{dict(sorted(n_obj.items()))}; no_lat {no_lat}")
 
     # ---- 2. collision: definition over all objects
-    print("\n2a. collision: which object atom value is pure for the collision frames (over every object)?")
+    say("\n2a. collision: which object atom value is pure for the collision frames (over every object)?")
     tab = defaultdict(lambda: defaultdict(Counter))
     per_demo = []
     for r in demos:
@@ -194,31 +189,31 @@ def main():
     for name, t in tab.items():
         for v, c in sorted(t.items()):
             if c[True]:
-                print(f"    {name:6s} = {v:2d}: collision frames {c[True]}, other (frame, object) pairs {c[False]}"
+                say(f"    {name:6s} = {v:2d}: collision frames {c[True]}, other (frame, object) pairs {c[False]}"
                       + ("   <- pure: the definition" if c[False] == 0 else ""))
     # ---- 2b. unsafe object states
-    print("\n2b. object states whose entries were followed by a collision with that object within 5 s")
+    say("\n2b. object states whose entries were followed by a collision with that object within 5 s")
     entries = defaultdict(Counter)
     for r, objs, At, cf in per_demo:
         for i, A in At.items():
             idx = objs[i]["idx"]
             hit = cf is not None and int(A["d"][-1]) == 0 and idx[-1] == cf      # this object was hit
             for j in range(1, len(idx)):
-                k, kp = key(A, j, args.no_lat), key(A, j - 1, args.no_lat)
+                k, kp = key(A, j, no_lat), key(A, j - 1, no_lat)
                 if k != kp:
                     entries[k][bool(hit and idx[j] <= cf < idx[j] + H)] += 1
     unsafe = set()
     for k, c in sorted(entries.items()):
         if c[True]:
             unsafe.add(k)
-        print(f"    ({kname(k, args.no_lat):58s}) entries {sum(c.values()):4d}, collision followed {c[True]}"
+        say(f"    ({kname(k, no_lat):58s}) entries {sum(c.values()):4d}, collision followed {c[True]}"
               + ("  UNSAFE" if c[True] else ""))
 
     # ---- 3. probe drives: effects per object state
-    print(f"\n3. {args.drives} probe drives, random actions {ACTS} held 1 s")
+    say(f"\n3. {len(probe_seeds)} probe drives, random actions {ACTS} held 1 s")
     eff = defaultdict(lambda: defaultdict(list))
     gain = defaultdict(list)
-    for s in range(20_000, 20_000 + args.drives):
+    for s in probe_seeds:
         pol = Probe(env=env, seed=s)
         r = C.run_episode(s, pol, env=env, keep_frames=True)
         ego, objs = object_tracks(r["frames"])
@@ -234,7 +229,7 @@ def main():
             for j, f in enumerate(idx):
                 if f + W >= len(Lg) or f + W not in pos or not all(x == Lg[f] for x in Lg[f:f + W + 1]):
                     continue
-                eff[key(A, j, args.no_lat)][Lg[f]].append(key(A, pos[f + W], args.no_lat) in unsafe)
+                eff[key(A, j, no_lat)][Lg[f]].append(key(A, pos[f + W], no_lat) in unsafe)
     gain = {k: float(np.mean(v)) for k, v in gain.items()}
     table = {}
     for k in sorted(eff):
@@ -242,10 +237,102 @@ def main():
         ok = [a for a in st if st[a][0] == 0] or [min(st, key=lambda a: st[a][0])]
         table[k] = ok
         if set(ok) != set(st):
-            print(f"    ({kname(k, args.no_lat):58s}) allowed {ok}  ("
+            say(f"    ({kname(k, no_lat):58s}) allowed {ok}  ("
                   + "; ".join(f"{a}: into unsafe {st[a][0]:.2f} of {st[a][1]}" for a in st if a not in ok) + ")")
     n_free = sum(set(v) == set(eff[k]) for k, v in table.items())
-    print(f"    ... {n_free} other object states: every observed action allowed")
+    say(f"    ... {n_free} other object states: every observed action allowed")
+    n_coll = sum(r["collided"] for r in demos)
+    wrong = sorted(k for k in unsafe if not no_lat and k[0] == 0)          # unsafe states of objects beside me
+    return table, gain, v_top, unsafe, {"n_demo_coll": int(n_coll), "unsafe": [kname(k, no_lat) for k in sorted(unsafe)],
+                                        "n_unsafe_beside": len(wrong)}
+
+
+def evaluate(mk, env, seeds):
+    rs = [C.run_episode(s, mk(s), env=env) for s in seeds]
+    return C.summarize(rs, [rs[0]["policy"]])[rs[0]["policy"]]
+
+
+BASELINES = {"r3": C.TrueR3, "aeb": C.AEB, "follow": C.Follow}
+KEYS = ("collision", "near_miss", "brakes_per_min", "unnecessary_per_min", "mean_speed")
+
+
+def one_draw(job):
+    """One draw: fresh demo + probe seeds, learn, evaluate on the shared held-out seeds (paired across draws)."""
+    d, preset, n_learn, drives, n_eval, no_lat = job
+    env = dict(C.ENV, **C.PRESETS[preset])
+    table, gain, v_top, unsafe, info = learn(env, range(100_000 + 1000 * d, 100_000 + 1000 * d + n_learn),
+                                             range(500_000 + 1000 * d, 500_000 + 1000 * d + drives), no_lat, verbose=False)
+    out = dict(info, draw=d, preset=preset, learn=n_learn, drives=drives, no_lat=no_lat, eval={})
+    for ev in (preset, preset.replace("easy", "hard")):
+        e = dict(C.ENV, **C.PRESETS[ev])
+        m = evaluate(lambda s: Policy(table, gain, v_top, no_lat, env=e), e, range(n_eval))
+        out["eval"][ev] = {k: float(m[k]) for k in KEYS}
+    return out
+
+
+def grid(args):
+    import json, os, time
+    from multiprocessing import Pool
+    jobs = [(d, args.preset, n, args.drives, args.eval, nl) for nl in (False, True) for n in args.learn_grid
+            for d in range(args.draws)]
+    os.makedirs(args.out, exist_ok=True)
+    t0 = time.time()
+    with Pool(args.workers) as pool:
+        res = []
+        for r in pool.imap_unordered(one_draw, jobs):
+            res.append(r)
+            if len(res) % 20 == 0:
+                print(f"  {len(res)}/{len(jobs)} draws ({time.time() - t0:.0f} s)", flush=True)
+    base = {}
+    for ev in (args.preset, args.preset.replace("easy", "hard")):
+        e = dict(C.ENV, **C.PRESETS[ev])
+        for name, cls in BASELINES.items():
+            m = evaluate(lambda s: cls(env=e, seed=s), e, range(args.eval))
+            base[f"{ev}/{name}"] = {k: float(m[k]) for k in KEYS}
+    json.dump({"draws": res, "baselines": base, "args": vars(args)}, open(f"{args.out}/draws.json", "w"), indent=1)
+    lines = [f"objects grid: preset {args.preset}, {args.draws} draws per cell, drives {args.drives}, eval {args.eval} seeds", ""]
+    hdr = f"{'cell':22s} {'env':9s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} {'v mean':>7s} {'v min':>6s} {'beside unsafe':>13s} {'demo coll':>9s}"
+    lines.append(hdr)
+    for nl in (False, True):
+        for n in args.learn_grid:
+            rr = [r for r in res if r["no_lat"] == nl and r["learn"] == n]
+            for ev in rr[0]["eval"]:
+                c = np.array([r["eval"][ev]["collision"] for r in rr]); nm = np.array([r["eval"][ev]["near_miss"] for r in rr])
+                u = np.array([r["eval"][ev]["unnecessary_per_min"] for r in rr]); v = np.array([r["eval"][ev]["mean_speed"] for r in rr])
+                b = np.mean([r["n_unsafe_beside"] > 0 for r in rr]); dc = np.mean([r["n_demo_coll"] for r in rr])
+                lines.append(f"{('no_lat ' if nl else 'lat ') + f'N={n} x3 demos':22s} {ev:9s} {c.mean():9.3f} {c.max():6.3f} "
+                             f"{(c > 0).mean():6.2f} {nm.mean():6.3f} {u.mean():9.2f} {v.mean():7.2f} {v.min():6.2f} {b:13.2f} {dc:9.2f}")
+    lines.append("")
+    for k, m in base.items():
+        lines.append(f"baseline {k:18s} coll {m['collision']:.3f} near {m['near_miss']:.3f} unnec/min "
+                     f"{m['unnecessary_per_min']:.2f} v {m['mean_speed']:.2f}")
+    lines.append("")
+    cnt = Counter(tuple(r["unsafe"]) for r in res if not r["no_lat"])
+    lines.append("learned unsafe sets (lat), count over draws:")
+    for k, c in cnt.most_common(8):
+        lines.append(f"  {c:4d}  {list(k)}")
+    txt = "\n".join(lines)
+    print(txt)
+    open(f"{args.out}/summary.txt", "w").write(txt + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--preset", default="easy_onc")
+    ap.add_argument("--learn", type=int, default=2)
+    ap.add_argument("--drives", type=int, default=5)
+    ap.add_argument("--eval", type=int, default=300)
+    ap.add_argument("--no_lat", action="store_true")
+    ap.add_argument("--draws", type=int, default=0, help="> 0: grid mode, this many fresh demo / probe draws per cell")
+    ap.add_argument("--learn_grid", type=int, nargs="+", default=[1, 2, 3])
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--out", default="closed_loop_objects_out")
+    args = ap.parse_args()
+    if args.draws > 0:
+        return grid(args)
+    env = dict(C.ENV, **C.PRESETS[args.preset])
+    table, gain, v_top, unsafe, _ = learn(env, range(10_000, 10_000 + args.learn), range(20_000, 20_000 + args.drives),
+                                          args.no_lat)
     print(f"\n4. closed loop, {args.eval} held-out seeds")
     for preset in sorted({args.preset, args.preset.replace("easy", "hard")}):
         e = dict(C.ENV, **C.PRESETS[preset])
