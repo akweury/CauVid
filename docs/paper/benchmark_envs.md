@@ -70,6 +70,19 @@ Columns:
 
 ## Log
 
+- 2026-12-25 objects learner, multi-draw grid (server 20261224_2251_objects; 50 draws x N=1/2/3 demos per demonstrator,
+  300 eval seeds). v1 FAILED: lat coll easy .34/.27/.17 (N=1/2/3), hard .38/.29/.18, worst 1.0; no_lat lower coll but v 4-6.
+  Causes: (a) unsafe states only from the 0-3 demo collisions (8/150 draws none -> never brakes; 14 only 'faster, grows');
+  (b) allowed = 'never into an unsafe state', so from an unsafe state the model escaped into an unlabelled sibling
+  (speed up into 'approach grows'), v > v_set; the single-draw 2026-12-24 result was a lucky draw.
+  v2 (closed_loop_objects.py): unsafe also = states where the definition is approached on every axis (box distance 0 =
+  long and lat gaps both closed; each gap closed or shrinking in >= 90% of the state's frames, all frames used) -> beside
+  cars safe (lat gap never shrinks) without any collision; probe collisions count as evidence; allowed = fewest expected
+  0.5 s steps to a safe state (planning on the observed transitions), rare actions backed off to the state without ra;
+  fast goal = stay fast, not maximise speed. Local check, N=1, 40 draws x 40 seeds: lat easy .002 (1/40 draws > 0) v 11.38,
+  hard .015 (draw 14: hold vs brake tie in 'faster, grows' from 4 probe samples) v 10.35, unnec .03/min;
+  no_lat easy .194 (14/40 draws > 0) v 6.23, hard .228 v 5.90 (the oncoming cars mix into 'ahead, faster': either
+  braking for them or, when that state is judged safe, collisions). Server rerun pending.
 - 2026-12-24 closed loop + oncoming lane (closed_loop.py presets easy_onc / hard_onc; closed_loop_objects.py). Oncoming cars in the next lane
   (y 3.5, rate 0.1/s, spawn 150-250 m ahead, 10-14 m/s, own random brakes); ~1 in view per frame (max 3). They never touch the ego:
   baselines identical to easy / hard over 100 seeds (pairing kept). Learner made object-centric: per-object qualitative atoms with no

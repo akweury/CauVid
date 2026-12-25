@@ -9,11 +9,18 @@ Per object o (every vehicle but the ego), qualitative atoms (no learned numbers)
   ra       sign(ego.a - o.a along the heading): the approach shrinks / is constant / grows
   o.trend  o's own speed: down / flat / up
 Ego atoms: sp (at the highest speed seen / below).
-1. fast / slow as in closed_loop_goals. 2. collision: the atom value pure for the collision frames (over all objects),
-then per object state (lat, ahead, rv, ra) whether its entries were ever followed by a collision with THAT object
-within 5 s: unsafe states. 3. probe drives (random absolute / relative actions; the relative ones refer to the nearest
-object); effects per object state; allowed = never into an unsafe state of that object; the ego's action = the
-intersection over the objects, the relative actions referring to the most constrained object; the most speed gained.
+1. fast / slow as in closed_loop_goals. 2. collision: the atom value pure for the collision frames (over all objects).
+Unsafe object states (lat, ahead, rv, ra): entries followed by a collision with THAT object within 5 s (demos + the
+model's own probe drives), or states in which the definition is approached on every axis (box distance 0 = the gaps
+along and across the ego heading both closed; the state is unsafe when each gap is closed or shrinking in >= 90% of its
+frames; uses every frame, not only the few collisions). 3. probe drives (random absolute / relative actions; the
+relative ones refer to the nearest object) give observed transitions between object states; qualitative planning on
+them: expected 0.5 s steps to a safe state; allowed = the actions with the fewest steps (rarely seen actions backed off
+to the state without ra). The ego's action = the intersection over the objects; goal preference: end fast, when fast
+the least change, when slow the most gain.
+v2 (2026-12-25) after the first server grid: v1 learned unsafe states only from the 0-3 demo collisions and allowed
+"any action that never entered an unsafe state", so it escaped into unlabelled sub-states (speeding up) -> .17-.34
+collisions on average.
 --no_lat: the ablation without the lateral relation (can the model still tell the cause from the oncoming cars?).
 
   python -m src.exp_roadpp.synth.sumo.closed_loop_objects [--preset easy_onc --learn 2 --drives 5 --eval 300]
@@ -28,6 +35,8 @@ import numpy as np
 from src.exp_roadpp.synth.sumo import closed_loop as C
 
 EPS_V, EPS_A, W, H = 0.05, 0.05, 5, 50
+MIN_OBS = 3         # fewer observations of an action in a state -> back off to the coarser state
+PURE = 0.9          # "always" with tracking noise: the state makes the distance decrease in >= 90% of its frames
 ABS = ["brake", "hold", "up"]
 REL = ["rel_brake", "rel_up"]
 ACTS = ABS + REL
@@ -83,7 +92,7 @@ def object_atoms(ego, o, v_top):
     a_e, a_o = rate(ev, idx), rate(v_par, idx)
     return {"d": sgn(d, 0.0).clip(0, 1), "lat": (dy <= 0).astype(int), "ahead": sgn(rel_long, 0.0),
             "rv": sgn(ev - v_par, EPS_V), "ra": sgn(a_e - a_o, EPS_A), "ot": sgn(rate(o["speed"], idx), EPS_A),
-            "sp": (ev >= v_top - EPS_V).astype(int), "a_par": a_o, "dist": d}
+            "sp": (ev >= v_top - EPS_V).astype(int), "a_par": a_o, "dist": d, "gx": dx, "gy": dy}
 
 
 def key(A, j, no_lat):
@@ -196,7 +205,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 say(f"    {name:6s} = {v:2d}: collision frames {c[True]}, other (frame, object) pairs {c[False]}"
                       + ("   <- pure: the definition" if c[False] == 0 else ""))
     # ---- 2b. unsafe object states
-    say("\n2b. object states whose entries were followed by a collision with that object within 5 s")
+    say("\n2b. unsafe object states: followed by a collision with that object within 5 s, or on both axes the gap is\n    closed or always shrinking in them")
     entries = defaultdict(Counter)
     for r, objs, At, cf in per_demo:
         for i, A in At.items():
@@ -206,12 +215,25 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 k, kp = key(A, j, no_lat), key(A, j - 1, no_lat)
                 if k != kp:
                     entries[k][bool(hit and idx[j] <= cf < idx[j] + H)] += 1
+    # determiner of the definition (as in closed_loop_reason). The box distance is 0 iff the boxes overlap along
+    # both axes (gap_long <= 0 and gap_lat <= 0), so the definition is a conjunction of two axis conditions. A state
+    # leads towards the definition when along EVERY axis the gap is already closed or always shrinking in it.
+    # Uses every frame, not only the few collisions.
+    ax = defaultdict(lambda: defaultdict(Counter))
+    for r, objs, At, cf in per_demo:
+        for i, A in At.items():
+            for g in ("gx", "gy"):
+                tr = sgn(rate(A[g], objs[i]["idx"]), EPS_V)
+                for j in range(W, len(tr)):
+                    ax[key(A, j, no_lat)][g][(A[g][j] <= 0) or int(tr[j]) == -1] += 1
     unsafe = set()
-    for k, c in sorted(entries.items()):
-        if c[True]:
+    for k in sorted(set(entries) | set(ax)):
+        c = entries[k]
+        pur = {g: ax[k][g][True] / max(sum(ax[k][g].values()), 1) for g in ("gx", "gy")}
+        if c[True] or (ax[k] and min(pur.values()) >= PURE):
             unsafe.add(k)
-        say(f"    ({kname(k, no_lat):58s}) entries {sum(c.values()):4d}, collision followed {c[True]}"
-              + ("  UNSAFE" if c[True] else ""))
+        say(f"    ({kname(k, no_lat):58s}) entries {sum(c.values()):4d}, collision followed {c[True]}, gap closed or "
+            f"shrinking: long {pur['gx']:.2f} lat {pur['gy']:.2f}" + ("  UNSAFE" if k in unsafe else ""))
 
     # ---- 3. probe drives: effects per object state
     say(f"\n3. {len(probe_seeds)} probe drives, random actions {ACTS} held 1 s")
@@ -235,6 +257,13 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     gain = {(f, a): (float(np.mean([e for e, _ in L])),
                      -abs(float(np.mean([g for _, g in L]))) if f else float(np.mean([g for _, g in L])))
             for (f, a), L in gain.items()}
+    # back-off: an action seen < MIN_OBS times in a state is judged on the coarser state without the ra atom
+    par = defaultdict(lambda: defaultdict(list))
+    for k, d_ in eff.items():
+        for a, L in d_.items():
+            par[k[:-1]][a] += L
+    eff = {k: {a: (eff[k][a] if len(eff[k].get(a, [])) >= MIN_OBS else par[k[:-1]][a]) for a in ACTS
+               if eff[k].get(a) or par[k[:-1]].get(a)} for k in eff}
     # qualitative planning on the observed transitions: expected steps (of 0.5 s) to a safe state
     dist = {k: (0.0 if k not in unsafe else 10.0) for k in set(eff) | unsafe}
     for _ in range(30):
