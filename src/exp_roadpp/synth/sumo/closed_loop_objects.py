@@ -35,6 +35,8 @@ import numpy as np
 from src.exp_roadpp.synth.sumo import closed_loop as C
 
 EPS_V, EPS_A, W, H = 0.05, 0.05, 5, 50
+DT_DECIDE = 0.1
+EXTRA = 5           # at most this many targeted test drives for under-observed unsafe states
 MIN_OBS = 3         # fewer observations of an action in a state -> back off to the coarser state
 PURE = 0.9          # "always" with tracking noise: the state makes the distance decrease in >= 90% of its frames
 ABS = ["brake", "hold", "up"]
@@ -113,15 +115,36 @@ def accel_of(act, a_ref):
 class Probe(C.Cruise):
     name = "probe"
 
-    def __init__(self, env=C.ENV, seed=0):
+    def __init__(self, env=C.ENV, seed=0, seek=None):
+        """seek = (unsafe states, no_lat, v_top, eff): a targeted test drive. Drive towards the goal (fast); while some
+        object is in an unsafe state, try the action least observed there so far (held 1 s)."""
         super().__init__(env)
         self.rng = np.random.default_rng(seed + 4242)
-        self.act_, self.until, self.log, self.fr = "hold", -1.0, [], []
+        self.act_, self.until, self.log, self.fr, self.seek = "hold", -1.0, [], [], seek
+
+    def _in_unsafe(self):
+        unsafe, no_lat, v_top, _ = self.seek
+        win = self.fr[-(W + 1):]
+        ego, objs = object_tracks(win)
+        for o in objs.values():
+            if o["idx"][-1] == len(win) - 1:
+                k = key(object_atoms(ego, o, v_top), -1, no_lat)
+                if k in unsafe:
+                    return k
+        return None
 
     def act(self, frames):
         self.fr.append(frames[-1])
         t = frames[-1]["t"]
-        if t >= self.until:
+        k = self._in_unsafe() if self.seek is not None and t >= self.until else None
+        if self.seek is not None and t >= self.until and k is None:
+            self.act_ = "up" if frames[-1]["veh"]["ego"]["speed"] < self.seek[2] - EPS_V else "hold"
+            self.until = t + DT_DECIDE
+        elif k is not None:
+            seen = self.seek[3].get(k, {})
+            self.act_ = min(ACTS, key=lambda a: (len(seen.get(a, [])), self.rng.random()))
+            self.until = t + 1.0
+        elif t >= self.until:
             self.act_, self.until = ACTS[int(self.rng.integers(len(ACTS)))], t + 1.0
         self.log.append(self.act_)
         a_ref = 0.0
@@ -237,9 +260,13 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
 
     # ---- 3. probe drives: effects per object state
     say(f"\n3. {len(probe_seeds)} probe drives, random actions {ACTS} held 1 s")
-    eff = defaultdict(lambda: defaultdict(list))
-    gain = defaultdict(list)
-    for r, Lg in probes:
+    def observe(runs):
+        eff, gain = defaultdict(lambda: defaultdict(list)), defaultdict(list)
+        for r, Lg in runs:
+            observe_one(r, Lg, eff, gain)
+        return eff, gain
+
+    def observe_one(r, Lg, eff, gain):
         ego, objs = object_tracks(r["frames"])
         sp = (ego["speed"] >= v_top - EPS_V).astype(int)
         for k in range(len(Lg) - W):
@@ -253,6 +280,19 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 if f + W >= len(Lg) or f + W not in pos or not all(x == Lg[f] for x in Lg[f:f + W + 1]):
                     continue
                 eff[key(A, j, no_lat)][Lg[f]].append(key(A, pos[f + W], no_lat))
+    eff, gain = observe(probes)
+    # targeted test drives: unsafe states in which some action was observed < 2 MIN_OBS times
+    n_extra = 0
+    while n_extra < EXTRA:
+        todo = [k for k in unsafe if min(len(eff.get(k, {}).get(a, [])) for a in ACTS) < 2 * MIN_OBS]
+        if not todo:
+            break
+        s_ = max(probe_seeds) + 1 + n_extra
+        pol = Probe(env=env, seed=s_, seek=(unsafe, no_lat, v_top, eff))
+        probes.append((C.run_episode(s_, pol, env=env, keep_frames=True), pol.log))
+        n_extra += 1
+        observe_one(*probes[-1], eff, gain)
+    say(f"    targeted test drives for under-observed unsafe states: {n_extra}")
     # goal preference per (fast?, action): end fast first; when fast, the least change, when slow, the most gain
     gain = {(f, a): (float(np.mean([e for e, _ in L])),
                      -abs(float(np.mean([g for _, g in L]))) if f else float(np.mean([g for _, g in L])))
@@ -283,7 +323,8 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     n_coll = sum(r["collided"] for r in demos) + sum(r["collided"] for r, _ in probes)
     wrong = sorted(k for k in unsafe if not no_lat and k[0] == 0)          # unsafe states of objects beside me
     return table, gain, v_top, unsafe, {"n_demo_coll": int(n_coll), "unsafe": [kname(k, no_lat) for k in sorted(unsafe)],
-                                        "n_unsafe_beside": len(wrong)}
+                                        "n_unsafe_beside": len(wrong),
+                                        "n_extra_drives": n_extra}
 
 
 def evaluate(mk, env, seeds):
@@ -330,7 +371,7 @@ def grid(args):
             base[f"{ev}/{name}"] = {k: float(m[k]) for k in KEYS}
     json.dump({"draws": res, "baselines": base, "args": vars(args)}, open(f"{args.out}/draws.json", "w"), indent=1)
     lines = [f"objects grid: preset {args.preset}, {args.draws} draws per cell, drives {args.drives}, eval {args.eval} seeds", ""]
-    hdr = f"{'cell':22s} {'env':9s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} {'v mean':>7s} {'v min':>6s} {'beside unsafe':>13s} {'demo coll':>9s}"
+    hdr = f"{'cell':22s} {'env':9s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} {'v mean':>7s} {'v min':>6s} {'beside unsafe':>13s} {'demo coll':>9s} {'extra drives':>12s}"
     lines.append(hdr)
     for nl in (False, True):
         for n in args.learn_grid:
@@ -339,8 +380,9 @@ def grid(args):
                 c = np.array([r["eval"][ev]["collision"] for r in rr]); nm = np.array([r["eval"][ev]["near_miss"] for r in rr])
                 u = np.array([r["eval"][ev]["unnecessary_per_min"] for r in rr]); v = np.array([r["eval"][ev]["mean_speed"] for r in rr])
                 b = np.mean([r["n_unsafe_beside"] > 0 for r in rr]); dc = np.mean([r["n_demo_coll"] for r in rr])
+                ex = np.mean([r.get("n_extra_drives", 0) for r in rr])
                 lines.append(f"{('no_lat ' if nl else 'lat ') + f'N={n} x3 demos':22s} {ev:9s} {c.mean():9.3f} {c.max():6.3f} "
-                             f"{(c > 0).mean():6.2f} {nm.mean():6.3f} {u.mean():9.2f} {v.mean():7.2f} {v.min():6.2f} {b:13.2f} {dc:9.2f}")
+                             f"{(c > 0).mean():6.2f} {nm.mean():6.3f} {u.mean():9.2f} {v.mean():7.2f} {v.min():6.2f} {b:13.2f} {dc:9.2f} {ex:12.2f}")
     lines.append("")
     for k, m in base.items():
         lines.append(f"baseline {k:18s} coll {m['collision']:.3f} near {m['near_miss']:.3f} unnec/min "

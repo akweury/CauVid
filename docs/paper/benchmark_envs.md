@@ -70,6 +70,14 @@ Columns:
 
 ## Log
 
+- 2026-12-25 objects learner v2 server grid (20261225_1152_objects, 50 draws x N=1/2/3, 300 seeds): lat easy .018 / hard .031
+  coll (identical for N=1/2/3: the determiner fixes the unsafe set {in my lane, ahead, ego faster, any ra} in 128/150 draws,
+  so the probes decide), v 11.36 / 10.42, unnec .06-.16/min, beside unsafe 0; no_lat easy .151/.102/.055, v 4.6-5.5.
+  Failures = 2 draws: probes drove at 1-3 m/s and never reached an unsafe state (draw 45: .81 / .95), or 4 samples tie
+  hold vs brake (draw 14). v3: targeted test drives (up to EXTRA=5): drive towards the goal and, while an object is in an
+  unsafe state, try the action least observed there; until every action is seen >= 6 times in every unsafe state.
+  Local, N=1, 50 draws x 40 seeds: lat easy 0 (0/50 draws), hard .002 (2/50 draws, worst .07), v 11.37 / 10.34, unnec .04;
+  no_lat easy .164 / hard .201, v 6.07 / 5.73. Server rerun pending.
 - 2026-12-25 objects learner, multi-draw grid (server 20261224_2251_objects; 50 draws x N=1/2/3 demos per demonstrator,
   300 eval seeds). v1 FAILED: lat coll easy .34/.27/.17 (N=1/2/3), hard .38/.29/.18, worst 1.0; no_lat lower coll but v 4-6.
   Causes: (a) unsafe states only from the 0-3 demo collisions (8/150 draws none -> never brakes; 14 only 'faster, grows');
