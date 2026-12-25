@@ -155,10 +155,10 @@ class Policy(C.Cruise):
         sp = 1 if ego["speed"][-1] >= self.v_top - EPS_V else 0
         if crit is None:                # no constraint: the ego's own preference (the most speed gained)
             cands = [a for a in ABS if a in allowed] or ["hold"]
-            a = max(cands, key=lambda a: self.gain.get((sp, a), 0.0))
+            a = max(cands, key=lambda a: self.gain.get((sp, a), (0.0, 0.0)))
             return accel_of(a, 0.0)
         cands = [a for a in ACTS if a in allowed] or ["brake"]
-        a = max(cands, key=lambda a: self.gain.get((sp, a), 0.0))
+        a = max(cands, key=lambda a: self.gain.get((sp, a), (0.0, 0.0)))
         return accel_of(a, crit[1])
 
 
@@ -169,6 +169,10 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     demos = [C.run_episode(s, C.POLICIES[p](env=env, seed=s), env=env, keep_frames=True)
              for p in ("no_brake", "r3", "aeb") for s in demo_seeds]
     v_top = max(w["veh"]["ego"]["speed"] for r in demos for w in r["frames"])
+    probes = []
+    for s in probe_seeds:                # the model's own test drives: their collisions are evidence too
+        pol = Probe(env=env, seed=s)
+        probes.append((C.run_episode(s, pol, env=env, keep_frames=True), pol.log))
     n_obj = Counter(len(w["veh"]) - 1 for r in demos for w in r["frames"])
     say(f"demos {len(demos)} ({sum(r['collided'] for r in demos)} with a collision); objects per frame "
           f"{dict(sorted(n_obj.items()))}; no_lat {no_lat}")
@@ -177,7 +181,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     say("\n2a. collision: which object atom value is pure for the collision frames (over every object)?")
     tab = defaultdict(lambda: defaultdict(Counter))
     per_demo = []
-    for r in demos:
+    for r in demos + [r for r, _ in probes]:
         ego, objs = object_tracks(r["frames"])
         cf = len(r["frames"]) - 1 if r["collided"] else None
         At = {i: object_atoms(ego, o, v_top) for i, o in objs.items()}
@@ -213,15 +217,12 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     say(f"\n3. {len(probe_seeds)} probe drives, random actions {ACTS} held 1 s")
     eff = defaultdict(lambda: defaultdict(list))
     gain = defaultdict(list)
-    for s in probe_seeds:
-        pol = Probe(env=env, seed=s)
-        r = C.run_episode(s, pol, env=env, keep_frames=True)
+    for r, Lg in probes:
         ego, objs = object_tracks(r["frames"])
-        Lg = pol.log
         sp = (ego["speed"] >= v_top - EPS_V).astype(int)
         for k in range(len(Lg) - W):
             if all(x == Lg[k] for x in Lg[k:k + W + 1]):
-                gain[(int(sp[k]), Lg[k])].append(ego["speed"][k + W] - ego["speed"][k])
+                gain[(int(sp[k]), Lg[k])].append((sp[k + W], ego["speed"][k + W] - ego["speed"][k]))
         for i, o in objs.items():
             A = object_atoms(ego, o, v_top)
             idx = o["idx"]
@@ -229,19 +230,28 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
             for j, f in enumerate(idx):
                 if f + W >= len(Lg) or f + W not in pos or not all(x == Lg[f] for x in Lg[f:f + W + 1]):
                     continue
-                eff[key(A, j, no_lat)][Lg[f]].append(key(A, pos[f + W], no_lat) in unsafe)
-    gain = {k: float(np.mean(v)) for k, v in gain.items()}
+                eff[key(A, j, no_lat)][Lg[f]].append(key(A, pos[f + W], no_lat))
+    # goal preference per (fast?, action): end fast first; when fast, the least change, when slow, the most gain
+    gain = {(f, a): (float(np.mean([e for e, _ in L])),
+                     -abs(float(np.mean([g for _, g in L]))) if f else float(np.mean([g for _, g in L])))
+            for (f, a), L in gain.items()}
+    # qualitative planning on the observed transitions: expected steps (of 0.5 s) to a safe state
+    dist = {k: (0.0 if k not in unsafe else 10.0) for k in set(eff) | unsafe}
+    for _ in range(30):
+        for k in unsafe:
+            if k in eff:
+                dist[k] = min(10.0, 1.0 + min(np.mean([dist.get(n, 0.0) for n in L]) for L in eff[k].values()))
     table = {}
     for k in sorted(eff):
-        st = {a: (float(np.mean(L)), len(L)) for a, L in eff[k].items()}
-        ok = [a for a in st if st[a][0] == 0] or [min(st, key=lambda a: st[a][0])]
+        sc = {a: float(np.mean([dist.get(n, 0.0) for n in L])) for a, L in eff[k].items()}
+        ok = [a for a in sc if sc[a] <= min(sc.values()) + 1e-9]
         table[k] = ok
-        if set(ok) != set(st):
+        if set(ok) != set(sc):
             say(f"    ({kname(k, no_lat):58s}) allowed {ok}  ("
-                  + "; ".join(f"{a}: into unsafe {st[a][0]:.2f} of {st[a][1]}" for a in st if a not in ok) + ")")
+                  + "; ".join(f"{a}: steps to safe {sc[a]:.2f} of {len(eff[k][a])}" for a in sc if a not in ok) + ")")
     n_free = sum(set(v) == set(eff[k]) for k, v in table.items())
     say(f"    ... {n_free} other object states: every observed action allowed")
-    n_coll = sum(r["collided"] for r in demos)
+    n_coll = sum(r["collided"] for r in demos) + sum(r["collided"] for r, _ in probes)
     wrong = sorted(k for k in unsafe if not no_lat and k[0] == 0)          # unsafe states of objects beside me
     return table, gain, v_top, unsafe, {"n_demo_coll": int(n_coll), "unsafe": [kname(k, no_lat) for k in sorted(unsafe)],
                                         "n_unsafe_beside": len(wrong)}
