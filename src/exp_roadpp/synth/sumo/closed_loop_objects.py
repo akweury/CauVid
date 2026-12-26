@@ -18,6 +18,10 @@ relative ones refer to the nearest object) give observed transitions between obj
 them: expected 0.5 s steps to a safe state; allowed = the actions with the fewest steps (rarely seen actions backed off
 to the state without ra). The ego's action = the intersection over the objects; goal preference: end fast, when fast
 the least change, when slow the most gain.
+blk (2026-12-25, platoon env): some other object overlaps my lane between me and it (existential relation); the atom
+values that hold through the run-up to every collision (with the hit object, >= PURE of the frames) are necessary
+conditions an unsafe state must satisfy; and an action is ruled out only if clearly (> 2 SE) and not only rarely
+(> 1 - PURE) worse than the best one.
 v2 (2026-12-25) after the first server grid: v1 learned unsafe states only from the 0-3 demo collisions and allowed
 "any action that never entered an unsafe state", so it escaped into unlabelled sub-states (speeding up) -> .17-.34
 collisions on average.
@@ -42,7 +46,7 @@ PURE = 0.9          # "always" with tracking noise: the state makes the distance
 ABS = ["brake", "hold", "up"]
 REL = ["rel_brake", "rel_up"]
 ACTS = ABS + REL
-NM = {"lat": {1: "in my lane", 0: "beside"}, "ahead": {1: "ahead", -1: "behind", 0: "level"},
+NM = {"lat": {1: "in my lane", 0: "beside"}, "blk": {1: "another car in between", 0: "nothing in between"}, "ahead": {1: "ahead", -1: "behind", 0: "level"},
       "rv": {-1: "ego slower", 0: "same speed", 1: "ego faster"},
       "ra": {-1: "approach shrinks", 0: "approach constant", 1: "approach grows"},
       "ot": {-1: "it slows", 0: "it steady", 1: "it speeds up"}, "sp": {1: "fast", 0: "slow"}}
@@ -94,16 +98,35 @@ def object_atoms(ego, o, v_top):
     a_e, a_o = rate(ev, idx), rate(v_par, idx)
     return {"d": sgn(d, 0.0).clip(0, 1), "lat": (dy <= 0).astype(int), "ahead": sgn(rel_long, 0.0),
             "rv": sgn(ev - v_par, EPS_V), "ra": sgn(a_e - a_o, EPS_A), "ot": sgn(rate(o["speed"], idx), EPS_A),
-            "sp": (ev >= v_top - EPS_V).astype(int), "a_par": a_o, "dist": d, "gx": dx, "gy": dy}
+            "sp": (ev >= v_top - EPS_V).astype(int), "a_par": a_o, "dist": d, "gx": dx, "gy": dy,
+            "long": rel_long}
+
+
+def all_atoms(ego, objs, v_top):
+    """object_atoms for every object + blk: some OTHER object overlaps my lane between me and it (an existential
+    relation over the objects, no ranking)."""
+    At = {i: object_atoms(ego, o, v_top) for i, o in objs.items()}
+    inlane = defaultdict(list)                     # frame -> longitudinal positions of objects ahead in my lane
+    for i, A in At.items():
+        for j, f in enumerate(objs[i]["idx"]):
+            if A["lat"][j] == 1 and A["long"][j] > 0:
+                inlane[f].append((A["long"][j], i))
+    for i, A in At.items():
+        A["blk"] = np.array([int(any(i2 != i and 0 < l2 < A["long"][j] for l2, i2 in inlane[f]))
+                             for j, f in enumerate(objs[i]["idx"])])
+    return At
 
 
 def key(A, j, no_lat):
-    k = (int(A["ahead"][j]), int(A["rv"][j]), int(A["ra"][j]))
+    k = (int(A["blk"][j]), int(A["ahead"][j]), int(A["rv"][j]), int(A["ra"][j]))
     return k if no_lat else (int(A["lat"][j]),) + k
 
 
+NAMES = ["lat", "blk", "ahead", "rv", "ra"]
+
+
 def kname(k, no_lat):
-    names = ["ahead", "rv", "ra"] if no_lat else ["lat", "ahead", "rv", "ra"]
+    names = NAMES[1:] if no_lat else NAMES
     return ", ".join(NM[n][v] for n, v in zip(names, k))
 
 
@@ -126,9 +149,10 @@ class Probe(C.Cruise):
         unsafe, no_lat, v_top, _ = self.seek
         win = self.fr[-(W + 1):]
         ego, objs = object_tracks(win)
-        for o in objs.values():
+        At = all_atoms(ego, objs, v_top)
+        for i, o in objs.items():
             if o["idx"][-1] == len(win) - 1:
-                k = key(object_atoms(ego, o, v_top), -1, no_lat)
+                k = key(At[i], -1, no_lat)
                 if k in unsafe:
                     return k
         return None
@@ -173,10 +197,11 @@ class Policy(C.Cruise):
         win = self.fr[-(W + 1):]
         ego, objs = object_tracks(win)
         allowed, crit = set(ACTS), None
+        At = all_atoms(ego, objs, self.v_top)
         for i, o in objs.items():
             if o["idx"][-1] != len(win) - 1:
                 continue
-            A = object_atoms(ego, o, self.v_top)
+            A = At[i]
             k = key(A, -1, self.no_lat)
             al = self.table.get(k)
             if al is None:
@@ -216,10 +241,10 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     for r in demos + [r for r, _ in probes]:
         ego, objs = object_tracks(r["frames"])
         cf = len(r["frames"]) - 1 if r["collided"] else None
-        At = {i: object_atoms(ego, o, v_top) for i, o in objs.items()}
+        At = all_atoms(ego, objs, v_top)
         per_demo.append((r, objs, At, cf))
         for i, A in At.items():
-            for name in ("d", "lat", "ahead", "rv", "ra"):
+            for name in ("d", "lat", "blk", "ahead", "rv", "ra"):
                 for j, fidx in enumerate(objs[i]["idx"]):
                     tab[name][int(A[name][j])][fidx == cf] += 1
     for name, t in tab.items():
@@ -249,11 +274,28 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 tr = sgn(rate(A[g], objs[i]["idx"]), EPS_V)
                 for j in range(W, len(tr)):
                     ax[key(A, j, no_lat)][g][(A[g][j] <= 0) or int(tr[j]) == -1] += 1
+    # necessary conditions: atom values that hold throughout the run-up (H frames) to every collision, with the hit
+    # object (>= PURE of those frames); an unsafe state must agree with them
+    run = defaultdict(Counter)
+    for r, objs, At, cf in per_demo:
+        for i, A in At.items():
+            idx = objs[i]["idx"]
+            if cf is None or idx[-1] != cf or int(A["d"][-1]) != 0:
+                continue
+            for j in range(len(idx)):
+                if cf - H <= idx[j] <= cf:
+                    for n, v in zip(NAMES[1:] if no_lat else NAMES, key(A, j, no_lat)):
+                        run[n][v] += 1
+    names = NAMES[1:] if no_lat else NAMES
+    need = {n: c.most_common(1)[0][0] for n, c in run.items() if c.most_common(1)[0][1] >= PURE * sum(c.values())}
+    say("    necessary in the run-up to every collision: "
+        + (", ".join(NM[n][v] for n, v in need.items()) if need else "(no collision seen)"))
     unsafe = set()
     for k in sorted(set(entries) | set(ax)):
         c = entries[k]
         pur = {g: ax[k][g][True] / max(sum(ax[k][g].values()), 1) for g in ("gx", "gy")}
-        if c[True] or (ax[k] and min(pur.values()) >= PURE):
+        ok_need = all(k[names.index(n)] == v for n, v in need.items())
+        if c[True] or (ax[k] and min(pur.values()) >= PURE and ok_need):
             unsafe.add(k)
         say(f"    ({kname(k, no_lat):58s}) entries {sum(c.values()):4d}, collision followed {c[True]}, gap closed or "
             f"shrinking: long {pur['gx']:.2f} lat {pur['gy']:.2f}" + ("  UNSAFE" if k in unsafe else ""))
@@ -272,8 +314,9 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
         for k in range(len(Lg) - W):
             if all(x == Lg[k] for x in Lg[k:k + W + 1]):
                 gain[(int(sp[k]), Lg[k])].append((sp[k + W], ego["speed"][k + W] - ego["speed"][k]))
+        At = all_atoms(ego, objs, v_top)
         for i, o in objs.items():
-            A = object_atoms(ego, o, v_top)
+            A = At[i]
             idx = o["idx"]
             pos = {f: j for j, f in enumerate(idx)}
             for j, f in enumerate(idx):
@@ -312,8 +355,14 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 dist[k] = min(10.0, 1.0 + min(np.mean([dist.get(n, 0.0) for n in L]) for L in eff[k].values()))
     table = {}
     for k in sorted(eff):
-        sc = {a: float(np.mean([dist.get(n, 0.0) for n in L])) for a, L in eff[k].items()}
-        ok = [a for a in sc if sc[a] <= min(sc.values()) + 1e-9]
+        vals = {a: np.array([dist.get(n, 0.0) for n in L]) for a, L in eff[k].items()}
+        sc = {a: float(v.mean()) for a, v in vals.items()}
+        se = {a: float(v.std(ddof=1) / np.sqrt(len(v))) if len(v) > 1 else 0.0 for a, v in vals.items()}
+        best = min(sc, key=sc.get)
+        # an action is ruled out only if it is clearly worse than the best one (> 2 standard errors) and not only
+        # rarely (by more than the noise level 1 - PURE of 'always'): rare exogenous transitions (the car ahead brakes
+        # while the ego holds) are not blamed on the ego's action
+        ok = [a for a in sc if sc[a] - sc[best] <= max(2 * np.hypot(se[a], se[best]), 1 - PURE) + 1e-9]
         table[k] = ok
         if set(ok) != set(sc):
             say(f"    ({kname(k, no_lat):58s}) allowed {ok}  ("

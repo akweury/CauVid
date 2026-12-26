@@ -55,6 +55,19 @@ PRESETS = {"easy": {}, "hard": {"drop": (3.0, 6.0), "p_stop": 0.15, "decel": (2.
 ONC = {"oncoming_rate_per_s": 0.1, "onc_y": 3.5, "onc_spawn_m": (150.0, 250.0), "onc_speed": (10.0, 14.0)}
 PRESETS["easy_onc"] = dict(ONC)
 PRESETS["hard_onc"] = dict(PRESETS["hard"], **ONC)
+# (2026-12-25, user) more cars ahead in the ego's lane, still one lane per direction: a platoon of n_ahead cars in front
+# of the lead (gaps U(15, 30) m), each with its own random brake script (same rates as the lead) AND following the car
+# in front (Krauss safe speed, as the Follow policy) so the platoon never collides; the lead follows the platoon too, so
+# a brake far ahead propagates to the lead (chain). The oncoming lane is kept. "lead" stays the car right in front.
+PLT = {"n_ahead": 2, "plt_gap_m": (15.0, 30.0)}
+PRESETS["easy_plt"] = dict(ONC, **PLT)
+PRESETS["hard_plt"] = dict(PRESETS["hard"], **ONC, **PLT)
+
+
+def krauss_accel(v, v_front, gap, env, tau=1.0, b=4.5):
+    """Acceleration to the Krauss safe speed behind a car (the same model as the Follow policy)."""
+    v_safe = v_front + (gap - v_front * tau) / ((v + v_front) / (2 * b) + tau)
+    return (max(v_safe, 0.0) - v) / DT
 
 
 # ------------------------------------------------------------------ the lead's script
@@ -278,6 +291,11 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
     ego_on, lead_on = BrakeOnsets(), BrakeOnsets()
     ego_onsets, lead_onsets, hard, collided_t = [], [], 0, None
     onc_plan, onc = oncoming_script(seed, env), {}       # id -> [x_front, v, a, Lead controller]
+    plt, x = [], pl                                       # platoon ahead of the lead: [x_front, v, a, Lead], near first
+    for i in range(env.get("n_ahead", 0)):
+        x += rng.uniform(*env["plt_gap_m"]) + CAR["length"]
+        plt.append([x, env["v_set"], 0.0, Lead(lead_script(seed * 7 + i + 1, env, salt=31 + i), env)])
+    plt_coll = 0
     for k in range(n + 1):
         t = round(k * DT, 1)
         for i, (ts, x0, v0, ev) in enumerate(onc_plan):
@@ -288,6 +306,9 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
         w = {"t": t, "dt": DT, "veh": {"ego": _veh(pe, ve, ae), "lead": _veh(pl, vl, al)}, "ped": {}, "tl": None}
         for i, o in onc.items():
             w["veh"][i] = _veh_onc(o[0], o[1], o[2], env.get("onc_y", 3.5))
+        for i, c in enumerate(plt):
+            w["veh"][f"fw{i + 1}"] = _veh(c[0], c[1], c[2])
+        plt_coll += bool(plt) and plt[0][0] - CAR["length"] - pl <= 0     # the lead into the platoon
         frames.append(w)
         if ego_on.step(w["veh"]["ego"]):
             ego_onsets.append(t)
@@ -302,6 +323,19 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
         ae = max(ae, -ve / DT)                              # no reversing
         hard += ae <= env["hard_brake"]
         al = lead.accel(t, vl)
+        if plt:                                             # the lead follows the platoon
+            al = max(-env["ego_b_max"], min(al, krauss_accel(vl, plt[0][1], plt[0][0] - CAR["length"] - pl, env)))
+        for i in range(len(plt) - 1, -1, -1):               # front car first
+            c = plt[i]
+            c[2] = c[3].accel(t, c[1])
+            if i + 1 < len(plt):
+                f = plt[i + 1]
+                c[2] = max(-env["ego_b_max"], min(c[2], krauss_accel(c[1], f[1], f[0] - CAR["length"] - c[0], env)))
+        for i, c in enumerate(plt):
+            c[1] = max(c[1] + c[2] * DT, 0.0)
+            c[0] += c[1] * DT
+            front = plt[i + 1][0] if i + 1 < len(plt) else None
+            plt_coll += front is not None and front - CAR["length"] - c[0] <= 0
         ve, vl = max(ve + ae * DT, 0.0), max(vl + al * DT, 0.0)
         pe, pl = pe + ve * DT, pl + vl * DT                 # Euler, as SUMO's default
         for o in onc.values():
@@ -317,7 +351,7 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
            "near_miss": min(ttcs) < env["near_ttc"], "ego_brakes": ego_onsets, "lead_brakes": lead_onsets,
            "unnecessary": len(unnec), "hard_brake_steps": hard,
            "mean_speed": round((frames[-1]["veh"]["ego"]["lane_pos"] - env["ego_start_m"]) / max(dur, DT), 3),
-           "duration": dur, "lead_events": [list(map(lambda x: round(x, 2), e)) for e in events]}
+           "duration": dur, "platoon_collisions": plt_coll, "lead_events": [list(map(lambda x: round(x, 2), e)) for e in events]}
     if keep_frames:
         res["frames"] = frames
     return res

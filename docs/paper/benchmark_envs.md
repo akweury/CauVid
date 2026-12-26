@@ -70,6 +70,27 @@ Columns:
 
 ## Log
 
+- 2026-12-25 platoon env (user: more cars ahead in the ego lane, still one lane per direction). closed_loop.py presets
+  easy_plt / hard_plt = *_onc + n_ahead 2 cars in front of the lead (gaps U(15, 30) m), each with its own random brake
+  script AND Krauss following of the car in front; the lead follows the platoon too (brakes propagate: lead brakes/ep
+  2.77 -> 3.31 easy, 3.85 hard). Platoon never collides. Baselines (200 seeds) easy_plt / hard_plt: no_brake .95 / 1.0;
+  r3 .045 / .815; aeb 0 / .005 coll, near .265 / .735; follow 0 / 0, near 0 / .355, v 11.48 / 9.88.
+  Objects learner as is (v3): 0 coll but v 7.4 / 9.0 -> two causes: (1) with more in-lane samples the strict argmin
+  forbade 'up' after any rare exogenous entry into an unsafe state (1-2%) -> action ruled out only if > 2 SE AND > 1-PURE
+  worse; (2) braking for the cars beyond the lead (diagnosis, truth: ignoring fw* -> easy v 10.5 -> 11.3, hard 8.0 -> 9.4,
+  no collisions). Fix (general): existential relation blk = some other object in my lane between me and it; necessary
+  conditions = atom values holding through the run-up (5 s) to every collision with the hit object (learned: in my lane,
+  nothing in between, ahead); unsafe states must satisfy them. Local, N=1, 24 draws x 40 seeds: easy_plt 0 coll,
+  v 11.22, unnec .61/min; hard_plt .002 (2/24 draws, worst .03), v 9.12, unnec 1.67; oncoming env unchanged (easy_onc 0 /
+  11.42, hard_onc .005 / 10.43). no_lat: easy_plt .39, hard_plt .57 coll. Server grid pending (PRESET=easy_plt).
+- 2026-12-25 objects learner v3 server grid (20261225_1212_objects, 50 draws x N=1/2/3, 300 seeds; learned in easy_onc,
+  hard_onc = unseen harder lead brakes). lat: easy_onc 0 coll in all 150 draws (v 11.33-11.35, unnec .04-.16/min);
+  hard_onc .004 / .004 / .002 (6 / 6 / 5 of 50 draws > 0, worst .093), v 10.39, near = coll; beside unsafe 0;
+  unsafe set = {in my lane, ahead, ego faster, any ra} in every failing draw. Extra targeted drives 4.98 on average
+  (budget 5 nearly always used -> ~10 test drives in total). no_lat: easy .148 / .099 / .052, hard .190 / .124 / .075,
+  v 4.4-5.5, unnec 0.9-1.4/min. Baselines (same seeds): r3 easy .010 / hard .493; aeb 0 / 0 but near .07 / .32,
+  unnec .24 / .72; follow 0 / 0, near 0 / .36. Learned rules: hard_onc 0.004 coll with near ~0.004 vs aeb / follow
+  0 coll but ~1/3 near misses.
 - 2026-12-25 objects learner v2 server grid (20261225_1152_objects, 50 draws x N=1/2/3, 300 seeds): lat easy .018 / hard .031
   coll (identical for N=1/2/3: the determiner fixes the unsafe set {in my lane, ahead, ego faster, any ra} in 128/150 draws,
   so the probes decide), v 11.36 / 10.42, unnec .06-.16/min, beside unsafe 0; no_lat easy .151/.102/.055, v 4.6-5.5.
