@@ -70,6 +70,17 @@ Columns:
 
 ## Log
 
+- 2026-12-26 server grids with blk + run-up necessary conditions + noise-tolerant actions (50 draws x N=1/2/3, 300 seeds).
+  easy_plt (20261226_1754_objects_easy_plt): lat N=2/3: easy_plt 0 coll, v 11.26, unnec .42-.50; hard_plt .004 (worst
+  .073), v 9.51, unnec 1.45-1.53. Baselines easy_plt / hard_plt: r3 .037 / .803; aeb 0 / .007, near .29 / .73, unnec
+  .36 / 2.02; follow 0 / 0, near 0 / .373, v 11.48 / 9.92. Learned unsafe sets: 147/150 only 'nothing in between'
+  states (3 draws also 'another car in between'); beside unsafe 0. no_lat: .30-.42 / .40-.52 coll.
+  easy_onc (20261226_1755_objects_easy_onc): lat N=2/3 easy 0, hard .009 / .006, v 11.40 / 10.46; no_lat .39-.43 / .47-.52.
+  N=1: one broken draw in both (46: .92 / .997 plt, .81 / .95 onc): with its single collision the run-up was mostly
+  'same speed, approach constant' (long follow, then a sudden stop) -> taken as necessary -> only 'faster, grows'
+  unsafe. Fix: a necessary value must also hold at the contact frame itself (at contact the ego is closing in).
+  Local after the fix, N=1, 50 draws x 40 seeds: easy_plt 0 (0/50), hard_plt .003 (4/50, worst .07), v 11.21 / 9.10;
+  easy_onc 0, hard_onc .004 (3/50, worst .07), v 11.42 / 10.43; draw 46 now 0 / 0 in all four envs.
 - 2026-12-25 platoon env (user: more cars ahead in the ego lane, still one lane per direction). closed_loop.py presets
   easy_plt / hard_plt = *_onc + n_ahead 2 cars in front of the lead (gaps U(15, 30) m), each with its own random brake
   script AND Krauss following of the car in front; the lead follows the platoon too (brakes propagate: lead brakes/ep

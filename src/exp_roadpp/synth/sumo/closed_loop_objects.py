@@ -276,7 +276,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                     ax[key(A, j, no_lat)][g][(A[g][j] <= 0) or int(tr[j]) == -1] += 1
     # necessary conditions: atom values that hold throughout the run-up (H frames) to every collision, with the hit
     # object (>= PURE of those frames); an unsafe state must agree with them
-    run = defaultdict(Counter)
+    run, at_hit = defaultdict(Counter), defaultdict(set)
     for r, objs, At, cf in per_demo:
         for i, A in At.items():
             idx = objs[i]["idx"]
@@ -286,8 +286,13 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 if cf - H <= idx[j] <= cf:
                     for n, v in zip(NAMES[1:] if no_lat else NAMES, key(A, j, no_lat)):
                         run[n][v] += 1
+                        if idx[j] == cf:
+                            at_hit[n].add(v)
     names = NAMES[1:] if no_lat else NAMES
-    need = {n: c.most_common(1)[0][0] for n, c in run.items() if c.most_common(1)[0][1] >= PURE * sum(c.values())}
+    # ... and that also hold at the collision frame itself (a value that only dominates the run-up by chance, e.g. a
+    # long same-speed follow before a sudden stop, is not necessary: at contact the ego must be closing in)
+    need = {n: c.most_common(1)[0][0] for n, c in run.items()
+            if c.most_common(1)[0][1] >= PURE * sum(c.values()) and at_hit[n] == {c.most_common(1)[0][0]}}
     say("    necessary in the run-up to every collision: "
         + (", ".join(NM[n][v] for n, v in need.items()) if need else "(no collision seen)"))
     unsafe = set()
