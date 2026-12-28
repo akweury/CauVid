@@ -99,7 +99,7 @@ def object_atoms(ego, o, v_top):
     return {"d": sgn(d, 0.0).clip(0, 1), "lat": (dy <= 0).astype(int), "ahead": sgn(rel_long, 0.0),
             "rv": sgn(ev - v_par, EPS_V), "ra": sgn(a_e - a_o, EPS_A), "ot": sgn(rate(o["speed"], idx), EPS_A),
             "sp": (ev >= v_top - EPS_V).astype(int), "a_par": a_o, "dist": d, "gx": dx, "gy": dy,
-            "long": rel_long}
+            "long": rel_long, "dv": ev - v_par}
 
 
 def all_atoms(ego, objs, v_top):
@@ -188,9 +188,22 @@ class Probe(C.Cruise):
 class Policy(C.Cruise):
     name = "objects"
 
-    def __init__(self, table, gain, v_top, no_lat, env=C.ENV, seed=0):
+    def __init__(self, table, gain, v_top, no_lat, env=C.ENV, seed=0, reasons=None):
         super().__init__(env)
         self.table, self.gain, self.v_top, self.no_lat, self.fr = table, gain, v_top, no_lat, []
+        self.reasons, self.why, self._last = reasons, [], None      # reasons: {state: text}; why: decision log
+
+    def _explain(self, t, a, obj, k):
+        """Log a reason whenever the action or the reason changes (every action has one)."""
+        if self.reasons is None:
+            return
+        if obj is None:
+            txt = f"{a}: no object is in a collision-leading state -> my goal (be fast) decides"
+        else:
+            txt = f"{a} because of {obj} ({kname(k, self.no_lat)}): " + self.reasons.get(k, "constrained by the effects table")
+        if (a, txt) != self._last:
+            self.why.append((round(t, 1), txt))
+            self._last = (a, txt)
 
     def act(self, frames):
         self.fr.append(frames[-1])
@@ -207,15 +220,17 @@ class Policy(C.Cruise):
             if al is None:
                 continue
             if set(al) != set(ACTS) and (crit is None or len(al) < len(crit[0])):
-                crit = (al, A["a_par"][-1], k)
+                crit = (al, A["a_par"][-1], k, i)
             allowed &= set(al)
         sp = 1 if ego["speed"][-1] >= self.v_top - EPS_V else 0
         if crit is None:                # no constraint: the ego's own preference (the most speed gained)
             cands = [a for a in ABS if a in allowed] or ["hold"]
             a = max(cands, key=lambda a: self.gain.get((sp, a), (0.0, 0.0)))
+            self._explain(win[-1]["t"], a, None, None)
             return accel_of(a, 0.0)
         cands = [a for a in ACTS if a in allowed] or ["brake"]
         a = max(cands, key=lambda a: self.gain.get((sp, a), (0.0, 0.0)))
+        self._explain(win[-1]["t"], a, crit[3], crit[2])
         return accel_of(a, crit[1])
 
 
@@ -307,6 +322,8 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
 
     # ---- 3. probe drives: effects per object state
     say(f"\n3. {len(probe_seeds)} probe drives, random actions {ACTS} held 1 s")
+    dvc = defaultdict(lambda: defaultdict(list))   # (state, action) -> change of my speed relative to the object
+
     def observe(runs):
         eff, gain = defaultdict(lambda: defaultdict(list)), defaultdict(list)
         for r, Lg in runs:
@@ -328,6 +345,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 if f + W >= len(Lg) or f + W not in pos or not all(x == Lg[f] for x in Lg[f:f + W + 1]):
                     continue
                 eff[key(A, j, no_lat)][Lg[f]].append(key(A, pos[f + W], no_lat))
+                dvc[key(A, j, no_lat)][Lg[f]].append(A["dv"][pos[f + W]] - A["dv"][j])
     eff, gain = observe(probes)
     # targeted test drives: unsafe states in which some action was observed < 2 MIN_OBS times
     n_extra = 0
@@ -358,7 +376,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
         for k in unsafe:
             if k in eff:
                 dist[k] = min(10.0, 1.0 + min(np.mean([dist.get(n, 0.0) for n in L]) for L in eff[k].values()))
-    table = {}
+    table, reasons = {}, {}
     for k in sorted(eff):
         vals = {a: np.array([dist.get(n, 0.0) for n in L]) for a, L in eff[k].items()}
         sc = {a: float(v.mean()) for a, v in vals.items()}
@@ -369,16 +387,41 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
         # while the ego holds) are not blamed on the ego's action
         ok = [a for a in sc if sc[a] - sc[best] <= max(2 * np.hypot(se[a], se[best]), 1 - PURE) + 1e-9]
         table[k] = ok
+        if k not in unsafe and set(ok) != set(sc):
+            bad = [a for a in sc if a not in ok]
+            reasons[k] = (f"not {'/'.join(bad)}: in the trials they led me into a collision-leading state more often "
+                          f"than the others; among the rest my goal (be fast) decides")
         if set(ok) != set(sc):
             say(f"    ({kname(k, no_lat):58s}) allowed {ok}  ("
                   + "; ".join(f"{a}: steps to safe {sc[a]:.2f} of {len(eff[k][a])}" for a in sc if a not in ok) + ")")
+    # ---- 3b. every action needs a reason. In a collision-leading (unsafe) state the reason is the cause: the gap
+    # closes because I am faster than it. So act to remove the cause: an action that makes me less fast relative to it
+    # in (almost) every trial (>= PURE), the strongest such; keep it until the object is no longer in an unsafe state
+    # (= until I no longer drive into a collision). No action removes it reliably -> fall back to the planner's choice.
+    say("\n3b. countermeasures with reasons (unsafe states)")
+    for k in sorted(unsafe):
+        L = {a: (dvc[k][a] if len(dvc[k].get(a, [])) >= MIN_OBS else
+                 [x for k2 in dvc if k2[:-1] == k[:-1] for x in dvc[k2].get(a, [])]) for a in ACTS}
+        st = {a: (float(np.mean(np.array(v) < -EPS_V)), float(np.mean(v)), len(v)) for a, v in L.items() if len(v) >= MIN_OBS}
+        good = [a for a in st if st[a][0] >= PURE]
+        if good:
+            a_ = min(good, key=lambda a: st[a][1])
+            table[k] = [a_]
+            reasons[k] = (f"in this state I drive into a collision (the gap along me closes because I am faster); "
+                          f"{a_} makes me less fast than it in {st[a_][0]:.0%} of {st[a_][2]} trials (the strongest "
+                          f"such action) -> keep it until it is no longer in such a state")
+        else:
+            reasons[k] = (f"in this state I drive into a collision; no action made me less fast in >= {PURE:.0%} of the "
+                          f"trials -> the action with the fewest steps out of such states")
+        say(f"    ({kname(k, no_lat):70s}) -> {table.get(k)}  | "
+            + "; ".join(f"{a}: less fast {v[0]:.0%} of {v[2]}" for a, v in st.items()))
     n_free = sum(set(v) == set(eff[k]) for k, v in table.items())
     say(f"    ... {n_free} other object states: every observed action allowed")
     n_coll = sum(r["collided"] for r in demos) + sum(r["collided"] for r, _ in probes)
     wrong = sorted(k for k in unsafe if not no_lat and k[0] == 0)          # unsafe states of objects beside me
     return table, gain, v_top, unsafe, {"n_demo_coll": int(n_coll), "unsafe": [kname(k, no_lat) for k in sorted(unsafe)],
                                         "n_unsafe_beside": len(wrong),
-                                        "n_extra_drives": n_extra}
+                                        "n_extra_drives": n_extra, "reasons": reasons}
 
 
 def evaluate(mk, env, seeds):
@@ -396,6 +439,7 @@ def one_draw(job):
     env = dict(C.ENV, **C.PRESETS[preset])
     table, gain, v_top, unsafe, info = learn(env, range(100_000 + 1000 * d, 100_000 + 1000 * d + n_learn),
                                              range(500_000 + 1000 * d, 500_000 + 1000 * d + drives), no_lat, verbose=False)
+    info.pop("reasons", None)                           # tuple keys: not JSON
     out = dict(info, draw=d, preset=preset, learn=n_learn, drives=drives, no_lat=no_lat, eval={})
     for ev in (preset, preset.replace("easy", "hard")):
         e = dict(C.ENV, **C.PRESETS[ev])

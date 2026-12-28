@@ -70,6 +70,36 @@ Columns:
 
 ## Log
 
+- 2026-12-28 principle (user): every action has a reason; brake until I no longer drive into a collision, and the
+  reason says what causes the collision. closed_loop_objects.py step 3b: in an unsafe state the reason is the learned
+  cause (gap along me closes because I am faster); countermeasure = an action that makes me less fast relative to the
+  object in >= PURE of the trials, the strongest such (from the probe drives); kept while the object is in an unsafe
+  state. Safe but constrained states: 'not X: led into a collision-leading state more often'; free: 'goal (be fast)'.
+  Policy(reasons=...) logs (t, reason) at every change; e.g. hard_onc seed 298 (collided before): 'brake because of
+  lead (in my lane, nothing in between, ahead, ego faster, approach shrinks): ... brake makes me less fast than it in
+  100% of 18 trials -> keep it until it is no longer in such a state' -> no collision. ('approach grows': brake only 80%
+  -> fallback reason, still brake.) Local, N=1, 50 draws x 40 seeds: easy_plt 0 / hard_plt 0 coll (0/50 draws),
+  v 11.20 / 9.05, unnec .70 / 1.71; easy_onc 0 / hard_onc 0 (0/50), v 11.42 / 10.37. Server rerun pending.
+- 2026-12-26 why the rare hard-env collisions (diagnosis, local). The learned cause is right in every collision
+  ('in my lane, nothing in between, ahead, ego faster' entered and recognised); the countermeasure fails. Example
+  (draw 33, hard_onc seed 298): lead stops (decel 4.9), ego brakes -3.5 and is still 2.9 m/s faster when the lead stands;
+  in 'faster, approach shrinks' the table allows rel_up / rel_brake (from the easy probe drives: there these escaped
+  within 0.5 s because relative speeds were small); ego matches the lead's +1.5 re-acceleration (rel_up) and keeps the
+  2 m/s closing speed for 6 s -> contact. So the action choice depends on the magnitudes seen in the probe drives (how
+  often an action escaped), not on the principle 'to leave ego faster, ego must decelerate more than the car ahead
+  until not faster'. Check with the same learned unsafe states, countermeasure = the strongest available brake (-3.5,
+  no new capability) while an object is in an unsafe state (16 draws x 60 seeds): hard_onc .004 -> 0 coll, near .004 -> 0,
+  v 10.49 -> 10.43; hard_plt .003 -> 0, v 9.35 -> 9.30; easy unchanged (0, 11.42 / 11.27). A -8 full brake adds
+  unnecessary brakes (easy_onc 0 -> 2.75/min) without a safety gain. Next: choose the countermeasure by its qualitative
+  effect on the determiner (order the actions by how strongly they make the approach shrink), not by escape frequency.
+- 2026-12-26 server rerun after the contact-frame fix (20261226_2015_objects_easy_plt, 20261226_2016_objects_easy_onc;
+  50 draws x N=1/2/3, 300 seeds). lat, every N: easy_plt 0 coll in all 150 draws, v 11.23-11.26, unnec .42-.59/min;
+  hard_plt .004 (10-13 of 50 draws > 0, worst .073), near .005, v 9.46-9.52, unnec 1.45-1.53. easy_onc 0 in all 150
+  draws, v 11.39-11.40; hard_onc .006-.009 (worst .09), v 10.45-10.47. Draw 46 fixed (N=1 now = N=2/3). Unsafe
+  states: only 'in my lane, nothing in between, ahead' in >= 144/150 draws; beside unsafe 0. ~10 test drives (5 + 4.9).
+  no_lat unchanged (.30-.52 coll). Main claim: from 3 demos + ~10 test drives the rules find the direct cause (lead) and
+  reject both distractor kinds (oncoming lane, cars beyond the lead), 0 coll in the training-level env and the fewest
+  near misses in the unseen harder env (hard_plt .005 vs follow .373 / aeb .733), at -0.2..-0.4 m/s vs follow.
 - 2026-12-26 server grids with blk + run-up necessary conditions + noise-tolerant actions (50 draws x N=1/2/3, 300 seeds).
   easy_plt (20261226_1754_objects_easy_plt): lat N=2/3: easy_plt 0 coll, v 11.26, unnec .42-.50; hard_plt .004 (worst
   .073), v 9.51, unnec 1.45-1.53. Baselines easy_plt / hard_plt: r3 .037 / .803; aeb 0 / .007, near .29 / .73, unnec
