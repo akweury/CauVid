@@ -415,7 +415,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                           f"trials -> the action with the fewest steps out of such states")
         say(f"    ({kname(k, no_lat):70s}) -> {table.get(k)}  | "
             + "; ".join(f"{a}: less fast {v[0]:.0%} of {v[2]}" for a, v in st.items()))
-    n_free = sum(set(v) == set(eff[k]) for k, v in table.items())
+    n_free = sum(k in eff and set(v) == set(eff[k]) for k, v in table.items())
     say(f"    ... {n_free} other object states: every observed action allowed")
     n_coll = sum(r["collided"] for r in demos) + sum(r["collided"] for r, _ in probes)
     wrong = sorted(k for k in unsafe if not no_lat and k[0] == 0)          # unsafe states of objects beside me

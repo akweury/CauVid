@@ -70,6 +70,7 @@ Columns:
 
 ## Log
 
+- 2026-12-29 closed loop, objects learner with cause-derived countermeasures + reasons (server 20261228_1256, easy_plt, 50 draws x 300 eval seeds, 3-5 demos + ~10 test drives): lat N=1/2/3 collisions 0 on easy_plt AND 0 on hard_plt in all 50 draws (before: hard_plt .004, worst .073); v easy 11.22-11.25, hard 9.42-9.48 (before ~9.5); unnec/min easy .45-.62, hard 1.48-1.60. Baseline follow: 0 coll, near .373 on hard, v 9.92; aeb .007, r3 .803. Unsafe set = the car in my lane, nothing in between, ahead, ego faster in all 150 draws (+ some 'same speed' states). no_lat .22-.44 (unchanged: without lane overlap no consistent cause). The easy_onc run (20261228_1257) crashed in a no_lat cell (unsafe state not in the planner table, KeyError in a count); fixed, rerun pending.
 - 2026-12-28 principle (user): every action has a reason; brake until I no longer drive into a collision, and the
   reason says what causes the collision. closed_loop_objects.py step 3b: in an unsafe state the reason is the learned
   cause (gap along me closes because I am faster); countermeasure = an action that makes me less fast relative to the
