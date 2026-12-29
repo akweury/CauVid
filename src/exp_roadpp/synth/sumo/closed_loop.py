@@ -62,6 +62,25 @@ PRESETS["hard_onc"] = dict(PRESETS["hard"], **ONC)
 PLT = {"n_ahead": 2, "plt_gap_m": (15.0, 30.0)}
 PRESETS["easy_plt"] = dict(ONC, **PLT)
 PRESETS["hard_plt"] = dict(PRESETS["hard"], **ONC, **PLT)
+# (2026-12-29) cut-ins: cars in an adjacent same-direction lane (2 s visible before their lane change point). A share
+# p_cut of them changes into the ego lane in front of a cruising ego (cut_ahead_m ahead, slower than the ego, lateral
+# speed cut_lat_v), then drives on with its own brake script, following the car in front; the rest stay in their lane
+# (distractors: beside, ahead, slower, but never closing sideways). Now an object that is NOT in my lane can become the
+# cause of a collision, so "in my lane" alone no longer separates cause and distractor. As in highway-env, cut-ins are
+# placed relative to the ego: each car appears so that at its lane change point its rear is at cut_frac of the current
+# ego-lead gap ahead of the ego (speed cut_dv below the ego's); it changes lane only if the gap is >= cut_min_gap_m and
+# it would land >= 3 m behind the lead and >= 3 m ahead of the ego (mirror check). Large gaps invite cut-ins. The
+# draws (times, fractions, speeds) come from the seed; the positions depend on the ego.
+# Oncoming lane kept, no platoon.
+CUT = {"cut_rate_per_s": 0.06, "adj_y": -3.5, "p_cut": 0.5, "cut_frac": (0.3, 0.7), "cut_min_gap_m": 8.0,
+       "cut_dv": (1.0, 5.0), "cut_lat_v": (0.8, 1.5), "cut_see_s": 2.0}
+PRESETS["easy_cut"] = dict(ONC, **CUT)
+PRESETS["hard_cut"] = dict(PRESETS["hard"], **ONC, **dict(CUT, cut_frac=(0.2, 0.6), cut_lat_v=(1.0, 2.0)))
+# (2026-12-29) perception noise on what the policies (and the learner) see; collisions / metrics use the truth.
+# Per frame and object: position jitter (along, across the lane), speed jitter, missed detections. The ego's own speed
+# is exact (odometry). Contact with an object is sensed (the hit object is known after a collision).
+NOISE = {"none": None, "low": {"pos_sd": (0.2, 0.05), "v_sd": 0.1, "p_miss": 0.02},
+         "high": {"pos_sd": (0.5, 0.15), "v_sd": 0.3, "p_miss": 0.08}}
 
 
 def krauss_accel(v, v_front, gap, env, tau=1.0, b=4.5):
@@ -142,6 +161,29 @@ def oncoming_script(seed, env):
         out.append((round(t, 1), x, v, lead_script(seed * 131 + len(out), e, salt=99)))
 
 
+def cutin_script(seed, env):
+    """[(t_spawn, gap fraction, speed below the ego, lat_v or None (stays), brake events)] of the adjacent-lane cars."""
+    if not env.get("cut_rate_per_s"):
+        return []
+    rng = random.Random(seed * 9_176_431 + 11)
+    out, t = [], 0.0
+    while True:
+        t += rng.expovariate(env["cut_rate_per_s"])
+        t_lc = t + env["cut_see_s"]
+        if t_lc >= env["duration_s"] - 3.0:
+            return out
+        frac, dv = rng.uniform(*env["cut_frac"]), rng.uniform(*env["cut_dv"])
+        cut = rng.random() < env["p_cut"]
+        lat_v = rng.uniform(*env["cut_lat_v"])
+        out.append((round(t, 1), frac, dv, lat_v if cut else None, seed * 151 + len(out)))
+
+
+def overlap(a, b):
+    """Boxes of two vehicles overlap (all headings are along +-x here)."""
+    return (abs(a["x"] - b["x"]) < (a["length"] + b["length"]) / 2 - 1e-9
+            and abs(a["y"] - b["y"]) < (a["width"] + b["width"]) / 2 - 1e-9)
+
+
 def gap_of(w):
     e, l = w["veh"]["ego"], w["veh"]["lead"]
     return l["lane_pos"] - l["length"] - e["lane_pos"]
@@ -151,6 +193,46 @@ def ttc_of(w):
     e, l = w["veh"]["ego"], w["veh"]["lead"]
     closing = e["speed"] - l["speed"]
     return gap_of(w) / closing if closing > 1e-3 else math.inf
+
+
+def front_of(w, ego="ego"):
+    """The nearest vehicle ahead whose box overlaps the ego's lane sideways (perception: no 'lead' label), or None."""
+    e, best = w["veh"][ego], None
+    for i, o in w["veh"].items():
+        if i == ego or o["angle"] != e["angle"] or abs(o["y"] - e["y"]) >= (o["width"] + e["width"]) / 2:
+            continue
+        g = o["lane_pos"] - o["length"] - e["lane_pos"]      # as gap_of (same-direction vehicles)
+        if g > -e["length"] and (best is None or g < best[0]):
+            best = (g, i)
+    return best
+
+
+def ttc_all(w):
+    """TTC to the nearest vehicle ahead in my lane (truth; any vehicle, not only the lead)."""
+    f = front_of(w)
+    if f is None:
+        return math.inf
+    closing = w["veh"]["ego"]["speed"] - w["veh"][f[1]]["speed"]
+    return max(f[0], 0.0) / closing if closing > 1e-3 else math.inf
+
+
+def noisy(w, rng, nz, prev=None):
+    """What the ego sees of frame w: jittered positions / speeds of the other vehicles, some missed. Their acceleration
+    is not seen: it is the difference of the observed speeds (prev: id -> (t, observed speed), updated here)."""
+    if not nz:
+        return w
+    out = dict(w, veh={"ego": w["veh"]["ego"]})
+    prev = {} if prev is None else prev
+    for i, o in w["veh"].items():
+        if i == "ego" or rng.random() < nz["p_miss"]:
+            continue
+        dx, dy = rng.gauss(0.0, nz["pos_sd"][0]), rng.gauss(0.0, nz["pos_sd"][1])
+        v = max(o["speed"] + rng.gauss(0.0, nz["v_sd"]), 0.0)
+        t0, v0 = prev.get(i, (None, None))
+        acc = (v - v0) / (w["t"] - t0) if t0 is not None and w["t"] > t0 else 0.0
+        prev[i] = (w["t"], v)
+        out["veh"][i] = dict(o, x=o["x"] + dx, y=o["y"] + dy, lane_pos=o["lane_pos"] + dx, speed=v, acc=round(acc, 3))
+    return out
 
 
 # ------------------------------------------------------------------ policies
@@ -234,11 +316,15 @@ class Braker(Cruise):
                 return -min(R3["decel"], (v - self.target) / DT)
             self.target, self.hold = None, True
         if self.hold:       # the action's hold: keep the speed while the lead ahead is slower (observed)
-            lead = w["veh"].get("lead")
-            if lead is not None and lead["speed"] < v - 0.1:
+            vl = self.front_speed(w)
+            if vl is not None and vl < v - 0.1:
                 return 0.0
             self.hold = False
         return self.cruise(v)
+
+    def front_speed(self, w):
+        lead = w["veh"].get("lead")
+        return None if lead is None else lead["speed"]
 
 
 class TrueR3(Braker):
@@ -275,12 +361,101 @@ class Follow(Cruise):
         return max(-self.env["ego_b_max"], min(self.cruise(v) if target >= self.v_set else a, self.env["ego_a_max"]))
 
 
-POLICIES = {p.name: p for p in (Cruise, Slow, AEB, TrueR3, Follow)}
+# (2026-12-29) the same controllers WITHOUT the privileged 'lead' label: the car they react to is selected from what is
+# seen (the nearest vehicle ahead overlapping my lane). Identical to the originals when the lead is the only such car
+# (easy / hard / *_onc / *_plt); they also react to cut-in cars once those overlap my lane.
+class AEBp(AEB):
+    name = "aeb_p"
+
+    def act(self, frames):
+        w = frames[-1]
+        f, v = front_of(w), w["veh"]["ego"]["speed"]
+        ttc = math.inf
+        if f is not None:
+            closing = v - w["veh"][f[1]]["speed"]
+            ttc = max(f[0], 0.0) / closing if closing > 1e-3 else math.inf
+        self.on = ttc < (self.ttc_off if self.on else self.ttc_on)
+        return -self.decel if self.on else self.cruise(v)
+
+
+class R3p(Braker):
+    name = "r3_p"
+
+    def __init__(self, env=ENV, seed=0):
+        super().__init__(env, seed)
+        self.onsets = {}
+
+    def trigger(self, frames, t):
+        w = frames[-1]
+        e = w["veh"]["ego"]
+        new = {i: self.onsets.setdefault(i, BrakeOnsets()).step(o) for i, o in w["veh"].items() if i != "ego"}
+        f = front_of(w)
+        moving = e["speed"] >= MOV_SPEED and e["acc"] > BRAKE_OFF
+        if f is not None and new.get(f[1]) and moving and 0 < f[0] + CAR["length"] <= MAX_RANGE:
+            return [t + self.rng.uniform(*R3["lag_s"])]
+        return []
+
+    def front_speed(self, w):
+        f = front_of(w)
+        return None if f is None else w["veh"][f[1]]["speed"]
+
+
+class Followp(Follow):
+    name = "follow_p"
+
+    def act(self, frames):
+        w = frames[-1]
+        f, v = front_of(w), w["veh"]["ego"]["speed"]
+        if f is None:
+            return self.cruise(v)
+        vl, g = w["veh"][f[1]]["speed"], max(f[0], 0.0)
+        v_safe = vl + (g - vl * self.tau) / ((v + vl) / (2 * self.b) + self.tau)
+        target = min(self.v_set, max(v_safe, 0.0))
+        return max(-self.env["ego_b_max"], min(self.cruise(v) if target >= self.v_set else (target - v) / DT,
+                                               self.env["ego_a_max"]))
+
+
+class FollowOracle(Follow):
+    """Upper reference for cut-ins (truth, privileged): Krauss behind the nearest car ahead that overlaps my lane OR
+    is moving sideways towards it (its true lateral speed); shows that the cut-in env is solvable."""
+    name = "follow_oracle"
+
+    def __init__(self, env=ENV, seed=0, tau=1.0, b=4.5):
+        super().__init__(env, seed, tau, b)
+        self.prev_y = {}
+
+    def act(self, frames):
+        w = frames[-1]
+        e, v = w["veh"]["ego"], w["veh"]["ego"]["speed"]
+        best = None
+        for i, o in w["veh"].items():
+            if i == "ego" or o["angle"] != e["angle"]:
+                continue
+            vy = (o["y"] - self.prev_y.get(i, o["y"])) / DT
+            self.prev_y[i] = o["y"]
+            inl = abs(o["y"] - e["y"]) < (o["width"] + e["width"]) / 2
+            if not inl and not (vy * (e["y"] - o["y"]) > 0.05):
+                continue
+            g = (o["x"] - o["length"] / 2) - (e["x"] + e["length"] / 2)
+            if g > 0 and (best is None or g < best[0]):
+                best = (g, o["speed"])
+        if best is None:
+            return self.cruise(v)
+        g, vl = best
+        v_safe = vl + (g - vl * self.tau) / ((v + vl) / (2 * self.b) + self.tau)
+        target = min(self.v_set, max(v_safe, 0.0))
+        return max(-self.env["ego_b_max"], min(self.cruise(v) if target >= self.v_set else (target - v) / DT,
+                                               self.env["ego_a_max"]))
+
+
+POLICIES = {p.name: p for p in (Cruise, Slow, AEB, TrueR3, Follow, AEBp, R3p, Followp, FollowOracle)}
 
 
 # ------------------------------------------------------------------ one episode
-def run_episode(seed, policy, env=ENV, keep_frames=False):
+def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None):
+    """noise: a NOISE entry; the policy (and the kept frames, i.e. what a learner sees) get the noisy view."""
     rng = random.Random(seed * 2_654_435 + 1)
+    nrng = random.Random(seed * 3_141_593 + 7)
     gap0 = rng.uniform(*env["gap0_m"])
     events = lead_script(seed, env)
     lead = Lead(events, env)
@@ -296,6 +471,9 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
         x += rng.uniform(*env["plt_gap_m"]) + CAR["length"]
         plt.append([x, env["v_set"], 0.0, Lead(lead_script(seed * 7 + i + 1, env, salt=31 + i), env)])
     plt_coll = 0
+    cut_plan, cut = cutin_script(seed, env), {}           # id -> [x_front, y, v, a, Lead, lat_v or None, t_lc]
+    cut_starts, obs, hit, nprev = [], [], None, {}
+    fr_on, front_onsets = {}, []                  # brake onsets of whichever vehicle is truly in front of me
     for k in range(n + 1):
         t = round(k * DT, 1)
         for i, (ts, x0, v0, ev) in enumerate(onc_plan):
@@ -308,18 +486,53 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
             w["veh"][i] = _veh_onc(o[0], o[1], o[2], env.get("onc_y", 3.5))
         for i, c in enumerate(plt):
             w["veh"][f"fw{i + 1}"] = _veh(c[0], c[1], c[2])
+        for i, (ts, frac, dv, lv, ss) in enumerate(cut_plan):
+            if f"cut{i}" not in cut and abs(t - ts) < DT / 2:
+                v0 = max(ve - dv, 2.0)                      # slower than me; at the change point its rear at frac x gap
+                x0 = pe + frac * max(pl - CAR["length"] - pe, 0.0) + CAR["length"] - (v0 - ve) * env["cut_see_s"]
+                if any(abs(c2[0] - x0) < 2 * CAR["length"] + 5.0 for c2 in cut.values() if c2[1] == env["adj_y"]):
+                    continue                                # no room in the adjacent lane: this car does not appear
+                e = dict(env, v_set=v0, start_s=ts + env["cut_see_s"] + 3.0)
+                cut[f"cut{i}"] = [x0, env["adj_y"], v0, 0.0, Lead(lead_script(ss, e, salt=77), e), lv,
+                                  ts + env["cut_see_s"]]
+        for i in [i for i, c in cut.items() if c[0] < pe - 100.0]:
+            del cut[i]
+        for i, c in cut.items():
+            if c[5] is not None and abs(t - c[6]) < DT / 2:          # the lane change starts: room before the lead
+                ahead_x = [pl] + [c2[0] for c2 in cut.values() if c2 is not c and c2[1] > env["adj_y"] / 2
+                                  and c2[0] > c[0] - CAR["length"]]       # in-lane cars at or ahead of its spot
+                behind_x = [c2[0] for c2 in cut.values() if c2 is not c and c2[1] > env["adj_y"] / 2 and c2[0] <= c[0]]
+                if (c[0] > min(ahead_x) - CAR["length"] - 3.0 or c[0] - CAR["length"] - pe < 3.0     # mirror check
+                        or any(c[0] - CAR["length"] - x2 < 3.0 for x2 in behind_x)
+                        or pl - CAR["length"] - pe < env["cut_min_gap_m"]):
+                    c[5] = None                                     # no room: stays in its lane
+                else:
+                    cut_starts.append(t)
+            w["veh"][i] = dict(_veh(c[0], c[2], c[3]), y=round(c[1], 3))
         plt_coll += bool(plt) and plt[0][0] - CAR["length"] - pl <= 0     # the lead into the platoon
         frames.append(w)
+        obs.append(noisy(w, nrng, noise, nprev))
+        for i, o in w["veh"].items():
+            if i != "ego":
+                fr_on.setdefault(i, BrakeOnsets())
+                if fr_on[i].step(o):
+                    f_ = front_of(w)
+                    if f_ is not None and f_[1] == i:
+                        front_onsets.append(t)
         if ego_on.step(w["veh"]["ego"]):
             ego_onsets.append(t)
         if lead_on.step(w["veh"]["lead"]):
             lead_onsets.append(t)
         if gap_of(w) <= 0.0:
+            collided_t, hit = t, "lead"
+            break
+        hit = next((i for i, o in w["veh"].items() if i not in ("ego", "lead") and overlap(w["veh"]["ego"], o)), None)
+        if hit is not None:
             collided_t = t
             break
         if k == n:
             break
-        ae = max(-env["ego_b_max"], min(env["ego_a_max"], policy.act(frames)))
+        ae = max(-env["ego_b_max"], min(env["ego_a_max"], policy.act(obs)))
         ae = max(ae, -ve / DT)                              # no reversing
         hard += ae <= env["hard_brake"]
         al = lead.accel(t, vl)
@@ -342,18 +555,31 @@ def run_episode(seed, policy, env=ENV, keep_frames=False):
             o[2] = o[3].accel(t, o[1])
             o[1] = max(o[1] + o[2] * DT, 0.0)
             o[0] -= o[1] * DT
+        for i, c in cut.items():                            # cut-in cars: own script; once changing, follow the car ahead
+            c[3] = c[4].accel(t, c[2])
+            if c[5] is not None and t + 1e-6 >= c[6]:
+                fr = [(x2, v2) for x2, v2 in [(pl, vl)] + [(c2[0], c2[2]) for i2, c2 in cut.items()
+                      if i2 != i and c2[5] is not None and t + 1e-6 >= c2[6]] if x2 > c[0]]
+                if fr:
+                    x2, v2 = min(fr)
+                    c[3] = max(-env.get("cut_b_max", 4.5), min(c[3], krauss_accel(c[2], v2, x2 - CAR["length"] - c[0], env)))
+                c[1] = min(c[1] + c[5] * DT, 0.0) if c[1] < 0 else max(c[1] - c[5] * DT, 0.0)
+            c[2] = max(c[2] + c[3] * DT, 0.0)
+            c[0] += c[2] * DT
     gaps = [gap_of(w) for w in frames]
-    ttcs = [ttc_of(w) for w in frames]
-    unnec = [t for t in ego_onsets if not any(0.0 <= t - s <= env["unnecessary_s"] for s in lead_onsets)]
+    ttcs = [ttc_all(w) for w in frames]
+    causes = sorted(lead_onsets + cut_starts + front_onsets)
+    unnec = [t for t in ego_onsets if not any(0.0 <= t - s <= env["unnecessary_s"] for s in causes)]
     dur = frames[-1]["t"]
     res = {"seed": seed, "policy": policy.name, "gap0": round(gap0, 2), "collided": collided_t is not None,
            "t_collision": collided_t, "min_gap": round(min(gaps), 2), "min_ttc": round(min(ttcs), 2),
            "near_miss": min(ttcs) < env["near_ttc"], "ego_brakes": ego_onsets, "lead_brakes": lead_onsets,
            "unnecessary": len(unnec), "hard_brake_steps": hard,
            "mean_speed": round((frames[-1]["veh"]["ego"]["lane_pos"] - env["ego_start_m"]) / max(dur, DT), 3),
-           "duration": dur, "platoon_collisions": plt_coll, "lead_events": [list(map(lambda x: round(x, 2), e)) for e in events]}
+           "duration": dur, "platoon_collisions": plt_coll, "hit": hit, "cut_starts": cut_starts,
+           "hit_cut": bool(hit and hit.startswith("cut")), "lead_events": [list(map(lambda x: round(x, 2), e)) for e in events]}
     if keep_frames:
-        res["frames"] = frames
+        res["frames"] = obs              # what the ego saw (= the truth without noise)
     return res
 
 
@@ -368,7 +594,14 @@ def summarize(results, policies):
                   "unnecessary_per_min": sum(r["unnecessary"] for r in rs) / sum(r["duration"] for r in rs) * 60,
                   "hard_brake_s_per_min": sum(r["hard_brake_steps"] for r in rs) * DT
                   / sum(r["duration"] for r in rs) * 60,
-                  "mean_speed": sum(r["mean_speed"] for r in rs) / m}
+                  "mean_speed": sum(r["mean_speed"] for r in rs) / m,
+                  # (2026-12-29) speed over the collision-free episodes (a crash keeps the pre-crash speed otherwise);
+                  # cut-in exposure depends on the policy (gap-relative cut-ins): per minute and collisions per cut-in
+                  "mean_speed_ok": (sum(r["mean_speed"] for r in rs if not r["collided"])
+                                    / max(sum(not r["collided"] for r in rs), 1)),
+                  "cutins_per_min": sum(len(r.get("cut_starts", [])) for r in rs) / sum(r["duration"] for r in rs) * 60,
+                  "coll_per_cutin": (sum(r.get("hit_cut", False) for r in rs)
+                                     / max(sum(len(r.get("cut_starts", [])) for r in rs), 1))}
     return out
 
 

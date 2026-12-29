@@ -46,9 +46,10 @@ PURE = 0.9          # "always" with tracking noise: the state makes the distance
 ABS = ["brake", "hold", "up"]
 REL = ["rel_brake", "rel_up"]
 ACTS = ABS + REL
-NM = {"lat": {1: "in my lane", 0: "beside"}, "blk": {1: "another car in between", 0: "nothing in between"}, "ahead": {1: "ahead", -1: "behind", 0: "level"},
+NM = {"lat": {1: "in my lane", 0: "beside"}, "blk": {1: "another car in between", 0: "nothing in between"}, "ahead": {1: "ahead", -1: "behind", 0: "side by side"},
       "rv": {-1: "ego slower", 0: "same speed", 1: "ego faster"},
       "ra": {-1: "approach shrinks", 0: "approach constant", 1: "approach grows"},
+      "sw": {-1: "closing sideways", 0: "steady sideways", 1: "opening sideways"},
       "ot": {-1: "it slows", 0: "it steady", 1: "it speeds up"}, "sp": {1: "fast", 0: "slow"}}
 
 
@@ -84,20 +85,68 @@ def rate(v, idx):
     return out
 
 
+def lsfit(v, idx):
+    """Per j: a line fitted to the points of the last W frames (by frame index; missed frames are simply absent) ->
+    (value at j, slope per second, standard error of the value, standard error of the slope). The standard errors come
+    from the residuals: ~0 on clean tracks, larger under perception noise (estimated from the data, not set by hand)."""
+    n = len(v)
+    v = v.astype(float)
+    val, slo, se_v, se_s = v.copy(), np.zeros(n), np.zeros(n), np.zeros(n)
+    t_all = idx * C.DT
+    j0 = 0
+    for j in range(n):
+        while idx[j0] < idx[j] - W:
+            j0 += 1
+        k = j + 1 - j0
+        if k < 2:
+            continue
+        t, y = t_all[j0:j + 1], v[j0:j + 1]
+        tm, ym = t.mean(), y.mean()
+        sxx = float(((t - tm) ** 2).sum())
+        b1 = float(((t - tm) * (y - ym)).sum()) / sxx
+        slo[j] = b1
+        if k == 2:
+            continue
+        val[j] = ym + b1 * (t[-1] - tm)
+        res = y - (ym + b1 * (t - tm))
+        s2 = float((res ** 2).sum()) / (k - 2)
+        se_s[j] = np.sqrt(s2 / sxx)
+        se_v[j] = np.sqrt(s2 * (1.0 / k + (t[-1] - tm) ** 2 / sxx))
+    return val, slo, se_v, se_s
+
+
+def sig(x, se, eps):
+    """Qualitative sign, called only when significant: |x| > max(eps, 2 standard errors), else 0."""
+    thr = np.maximum(eps, 2.0 * se)
+    return np.where(x > thr, 1, np.where(x < -thr, -1, 0))
+
+
 def object_atoms(ego, o, v_top):
     """Per frame of o's presence: dict of atom arrays + the box distance."""
     idx = o["idx"]
     ex, ey, ev, ea = ego["x"][idx], ego["y"][idx], ego["speed"][idx], ego["angle"][idx]
     hx, hy = np.sin(np.radians(ea)), np.cos(np.radians(ea))
-    rel_long = (o["x"] - ex) * hx + (o["y"] - ey) * hy
-    rel_lat = -(o["x"] - ex) * hy + (o["y"] - ey) * hx
+    # (2026-12-29, perception noise) positions / speeds of the object: the fitted values over the last W frames; every
+    # sign below is called only when significant (sig: > 2 standard errors of the fit)
+    rel_long, _, _, _ = lsfit((o["x"] - ex) * hx + (o["y"] - ey) * hy, idx)
+    rel_lat, _, _, _ = lsfit(-(o["x"] - ex) * hy + (o["y"] - ey) * hx, idx)
     dx = np.abs(rel_long) - (ego["length"][idx] + o["length"]) / 2
     dy = np.abs(rel_lat) - (ego["width"][idx] + o["width"]) / 2
     d = np.maximum(dx, dy)
-    v_par = o["speed"] * np.cos(np.radians(o["angle"] - ea))
-    a_e, a_o = rate(ev, idx), rate(v_par, idx)
-    return {"d": sgn(d, 0.0).clip(0, 1), "lat": (dy <= 0).astype(int), "ahead": sgn(rel_long, 0.0),
-            "rv": sgn(ev - v_par, EPS_V), "ra": sgn(a_e - a_o, EPS_A), "ot": sgn(rate(o["speed"], idx), EPS_A),
+    v_par, a_o, se_vp, se_ao = lsfit(o["speed"] * np.cos(np.radians(o["angle"] - ea)), idx)
+    a_e = rate(ev, idx)
+    # the gap along my heading changes at the relative speed (sign: it is ahead / behind); measured speeds are far more
+    # precise than differentiated positions. Across my heading only positions are seen: the fitted slope of the gap.
+    dxr = -(ev - v_par) * np.where(rel_long >= 0, 1.0, -1.0)
+    se_dxr = se_vp
+    _, dyr, _, se_dyr = lsfit(dy, idx)
+    # sw (2026-12-29, cut-ins): the lateral analogue of rv - the gap across my heading closes / is steady / opens
+    # ahead (2026-12-29): a box relation along my heading, symmetric to lat across it - ahead / side by side (the boxes
+    # overlap along the heading) / behind; before, only the sign of the centre offset
+    return {"d": sgn(d, 0.0).clip(0, 1), "lat": (dy <= 0).astype(int), "ahead": np.where(dx <= 0, 0, sgn(rel_long, 0.0)),
+            "rv": sig(ev - v_par, se_vp, EPS_V), "ra": sig(a_e - a_o, se_ao, EPS_A), "ot": sig(a_o, se_ao, EPS_A),
+            "sw": sig(dyr, se_dyr, EPS_V), "gxr": dxr, "gyr": dyr, "gxt": sig(dxr, se_dxr, EPS_V), "gyt": sig(dyr, se_dyr, EPS_V),
+            "gxk": 2 * se_dxr <= EPS_V, "gyk": 2 * se_dyr <= EPS_V,     # the trend is known precisely (steady = steady)
             "sp": (ev >= v_top - EPS_V).astype(int), "a_par": a_o, "dist": d, "gx": dx, "gy": dy,
             "long": rel_long, "dv": ev - v_par}
 
@@ -118,11 +167,12 @@ def all_atoms(ego, objs, v_top):
 
 
 def key(A, j, no_lat):
-    k = (int(A["blk"][j]), int(A["ahead"][j]), int(A["rv"][j]), int(A["ra"][j]))
+    """(lat, blk, ahead, rv, sw, ra); ra last: the back-off drops it."""
+    k = (int(A["blk"][j]), int(A["ahead"][j]), int(A["rv"][j]), int(A["sw"][j]), int(A["ra"][j]))
     return k if no_lat else (int(A["lat"][j]),) + k
 
 
-NAMES = ["lat", "blk", "ahead", "rv", "ra"]
+NAMES = ["lat", "blk", "ahead", "rv", "sw", "ra"]
 
 
 def kname(k, no_lat):
@@ -217,8 +267,12 @@ class Policy(C.Cruise):
             A = At[i]
             k = key(A, -1, self.no_lat)
             al = self.table.get(k)
-            if al is None:
-                continue
+            if al is None:                  # unseen state: back off to its seen siblings (same state, other ra)
+                sib = [self.table[k[:-1] + (r,)] for r in (-1, 0, 1) if k[:-1] + (r,) in self.table]
+                if not sib:
+                    continue
+                al = min(sib, key=len)
+                k = next(k[:-1] + (r,) for r in (-1, 0, 1) if self.table.get(k[:-1] + (r,)) is al)
             if set(al) != set(ACTS) and (crit is None or len(al) < len(crit[0])):
                 crit = (al, A["a_par"][-1], k, i)
             allowed &= set(al)
@@ -235,16 +289,28 @@ class Policy(C.Cruise):
 
 
 
-def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
-    """Stages 1-3 from demos (no_brake / r3 / aeb on demo_seeds) and probe drives -> (table, gain, v_top, unsafe, info)."""
+DEMOS = ("no_brake", "r3_p", "aeb_p")      # the demonstrators, without the privileged 'lead' label (2026-12-29)
+
+
+def hit_by(r, i, A, idx, cf):
+    """Object i was hit in run r: the contact is sensed (r['hit']); without that field, the box distance is 0."""
+    if cf is None:
+        return False
+    if r.get("hit") is not None:            # sensed contact (also when the object was missed in the last frame)
+        return r["hit"] == i
+    return idx[-1] == cf and int(A["d"][-1]) == 0
+
+
+def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True, noise=None):
+    """Stages 1-3 from demos (DEMOS on demo_seeds) and probe drives -> (table, gain, v_top, unsafe, info)."""
     say = print if verbose else (lambda *a, **k: None)
-    demos = [C.run_episode(s, C.POLICIES[p](env=env, seed=s), env=env, keep_frames=True)
-             for p in ("no_brake", "r3", "aeb") for s in demo_seeds]
+    demos = [C.run_episode(s, C.POLICIES[p](env=env, seed=s), env=env, keep_frames=True, noise=noise)
+             for p in DEMOS for s in demo_seeds]
     v_top = max(w["veh"]["ego"]["speed"] for r in demos for w in r["frames"])
     probes = []
     for s in probe_seeds:                # the model's own test drives: their collisions are evidence too
         pol = Probe(env=env, seed=s)
-        probes.append((C.run_episode(s, pol, env=env, keep_frames=True), pol.log))
+        probes.append((C.run_episode(s, pol, env=env, keep_frames=True, noise=noise), pol.log))
     n_obj = Counter(len(w["veh"]) - 1 for r in demos for w in r["frames"])
     say(f"demos {len(demos)} ({sum(r['collided'] for r in demos)} with a collision); objects per frame "
           f"{dict(sorted(n_obj.items()))}; no_lat {no_lat}")
@@ -259,7 +325,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
         At = all_atoms(ego, objs, v_top)
         per_demo.append((r, objs, At, cf))
         for i, A in At.items():
-            for name in ("d", "lat", "blk", "ahead", "rv", "ra"):
+            for name in ("d", "lat", "blk", "ahead", "rv", "sw", "ra"):
                 for j, fidx in enumerate(objs[i]["idx"]):
                     tab[name][int(A[name][j])][fidx == cf] += 1
     for name, t in tab.items():
@@ -273,7 +339,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     for r, objs, At, cf in per_demo:
         for i, A in At.items():
             idx = objs[i]["idx"]
-            hit = cf is not None and int(A["d"][-1]) == 0 and idx[-1] == cf      # this object was hit
+            hit = hit_by(r, i, A, idx, cf)                                     # this object was hit
             for j in range(1, len(idx)):
                 k, kp = key(A, j, no_lat), key(A, j - 1, no_lat)
                 if k != kp:
@@ -286,22 +352,23 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     for r, objs, At, cf in per_demo:
         for i, A in At.items():
             for g in ("gx", "gy"):
-                tr = sgn(rate(A[g], objs[i]["idx"]), EPS_V)
+                tr = A[g + "t"]                             # significant trend of the gap (closing = -1)
                 for j in range(W, len(tr)):
-                    ax[key(A, j, no_lat)][g][(A[g][j] <= 0) or int(tr[j]) == -1] += 1
+                    if A[g][j] <= 0 or tr[j] != 0 or A[g + "k"][j]:     # else: not significant = no evidence
+                        ax[key(A, j, no_lat)][g][(A[g][j] <= 0) or int(tr[j]) == -1] += 1
     # necessary conditions: atom values that hold throughout the run-up (H frames) to every collision, with the hit
     # object (>= PURE of those frames); an unsafe state must agree with them
     run, at_hit = defaultdict(Counter), defaultdict(set)
     for r, objs, At, cf in per_demo:
         for i, A in At.items():
             idx = objs[i]["idx"]
-            if cf is None or idx[-1] != cf or int(A["d"][-1]) != 0:
+            if not hit_by(r, i, A, idx, cf):
                 continue
             for j in range(len(idx)):
                 if cf - H <= idx[j] <= cf:
                     for n, v in zip(NAMES[1:] if no_lat else NAMES, key(A, j, no_lat)):
                         run[n][v] += 1
-                        if idx[j] == cf:
+                        if idx[j] == idx[-1]:           # the last observation of the hit object (contact)
                             at_hit[n].add(v)
     names = NAMES[1:] if no_lat else NAMES
     # ... and that also hold at the collision frame itself (a value that only dominates the run-up by chance, e.g. a
@@ -311,18 +378,84 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     say("    necessary in the run-up to every collision: "
         + (", ".join(NM[n][v] for n, v in need.items()) if need else "(no collision seen)"))
     unsafe = set()
-    for k in sorted(set(entries) | set(ax)):
-        c = entries[k]
-        pur = {g: ax[k][g][True] / max(sum(ax[k][g].values()), 1) for g in ("gx", "gy")}
-        ok_need = all(k[names.index(n)] == v for n, v in need.items())
-        if c[True] or (ax[k] and min(pur.values()) >= PURE and ok_need):
-            unsafe.add(k)
-        say(f"    ({kname(k, no_lat):58s}) entries {sum(c.values()):4d}, collision followed {c[True]}, gap closed or "
-            f"shrinking: long {pur['gx']:.2f} lat {pur['gy']:.2f}" + ("  UNSAFE" if k in unsafe else ""))
+    # (2026-12-29) back-off for the verdict too: a state seen in < MIN_FR frames is judged on its coarser parent (the
+    # state without ra, pooled over its observed children); unseen children of an unsafe parent are unsafe as well
+    axp = defaultdict(lambda: defaultdict(Counter))
+    for k, d_ in ax.items():
+        for g, c in d_.items():
+            axp[k[:-1]][g].update(c)
+    MIN_FR = 10
+    # (2026-12-29) factored verdict. The collision definition is a conjunction over the two axes (box gap along and
+    # across my heading), so per axis search the smallest atom subset whose values decide 'closed or shrinking' purely
+    # (>= PURE either way), pooled over every object and frame; a state is unsafe when every axis says yes. Unseen
+    # combinations (e.g. side by side + closing sideways) are decided from what was seen on each axis. Undecided
+    # projections fall back to the state's own frames (or its parent's).
+    vals = {"lat": (0, 1), "blk": (0, 1), "ahead": (-1, 0, 1), "rv": (-1, 0, 1), "sw": (-1, 0, 1), "ra": (-1, 0, 1)}
+    axis_rule = {}
 
+    def pure_side(c):
+        n_ = sum(c.values())
+        if n_ < MIN_FR:
+            return None
+        return True if c[True] >= PURE * n_ else False if c[True] <= (1 - PURE) * n_ else None
+
+    for g in ("gx", "gy"):
+        tot = sum(sum(ax[k][g].values()) for k in ax)
+        best = None
+        for size in (1, 2, 3):
+            for S in itertools.combinations(range(len(names)), size):
+                grp = defaultdict(Counter)
+                for k in ax:
+                    grp[tuple(k[i] for i in S)].update(ax[k][g])
+                dec = {pk: pure_side(c) for pk, c in grp.items() if pure_side(c) is not None}
+                # a decided group must survive added atoms: split by any further atom, every sub-group with enough
+                # frames keeps the verdict (else a rare minority - closing sideways - hides inside a pure majority)
+                for i2 in range(len(names)):
+                    if i2 in S or not dec:
+                        continue
+                    sub = defaultdict(Counter)
+                    for k in ax:
+                        sub[(tuple(k[i] for i in S), k[i2])].update(ax[k][g])
+                    for (pk, _), c in sub.items():
+                        if pk in dec and sum(c.values()) >= MIN_FR and pure_side(c) != dec[pk]:
+                            del dec[pk]
+                cov = sum(sum(grp[pk].values()) for pk in dec) / max(tot, 1)
+                if best is None or (cov > best[2] + 1e-9 and (cov >= PURE or best[2] < PURE)):
+                    best = (S, dec, cov)
+            if best and best[2] >= PURE:
+                break
+        axis_rule[g] = best
+        say(f"    axis {g}: decided by ({', '.join(names[i] for i in best[0])}) on {best[2]:.0%} of the frames: "
+            + "; ".join(f"{'/'.join(NM[names[i]][v] for i, v in zip(best[0], pk))} -> "
+                        f"{'closed or shrinking' if t else 'opening or steady'}" for pk, t in sorted(best[1].items())))
+
+    def verdict(k):
+        out = {}
+        for g in ("gx", "gy"):
+            S, dec, _ = axis_rule[g]
+            pk = tuple(k[i] for i in S)
+            if pk in dec:
+                out[g] = dec[pk]
+            else:
+                src = ax[k] if k in ax and sum(ax[k][g].values()) >= MIN_FR else axp.get(k[:-1], {})
+                n_ = sum(src[g].values()) if g in src else 0
+                out[g] = n_ > 0 and src[g][True] >= PURE * n_
+        return out
+
+    space = list(itertools.product(*[vals[n] for n in names]))
+    for k in space:
+        c = entries.get(k, Counter())
+        ok_need = all(k[names.index(n)] == v for n, v in need.items())
+        vd = verdict(k)
+        if ok_need and ((c[True] and c[True] >= PURE * sum(c.values())) or all(vd.values())):
+            unsafe.add(k)
+        if k in ax or k in entries:
+            say(f"    ({kname(k, no_lat):58s}) entries {sum(c.values()):4d}, collision followed {c[True]}, gap closed or "
+                f"shrinking: long {vd['gx']} lat {vd['gy']}" + ("  UNSAFE" if k in unsafe else ""))
+    say(f"    unsafe states (seen or not): {len(unsafe)}")
     # ---- 3. probe drives: effects per object state
     say(f"\n3. {len(probe_seeds)} probe drives, random actions {ACTS} held 1 s")
-    dvc = defaultdict(lambda: defaultdict(list))   # (state, action) -> change of my speed relative to the object
+    dvc = defaultdict(lambda: defaultdict(list))   # (state, action) -> change of the rate of the gap along my heading
 
     def observe(runs):
         eff, gain = defaultdict(lambda: defaultdict(list)), defaultdict(list)
@@ -345,7 +478,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
                 if f + W >= len(Lg) or f + W not in pos or not all(x == Lg[f] for x in Lg[f:f + W + 1]):
                     continue
                 eff[key(A, j, no_lat)][Lg[f]].append(key(A, pos[f + W], no_lat))
-                dvc[key(A, j, no_lat)][Lg[f]].append(A["dv"][pos[f + W]] - A["dv"][j])
+                dvc[key(A, j, no_lat)][Lg[f]].append(A["gxr"][pos[f + W]] - A["gxr"][j])
     eff, gain = observe(probes)
     # targeted test drives: unsafe states in which some action was observed < 2 MIN_OBS times
     n_extra = 0
@@ -355,7 +488,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
             break
         s_ = max(probe_seeds) + 1 + n_extra
         pol = Probe(env=env, seed=s_, seek=(unsafe, no_lat, v_top, eff))
-        probes.append((C.run_episode(s_, pol, env=env, keep_frames=True), pol.log))
+        probes.append((C.run_episode(s_, pol, env=env, keep_frames=True, noise=noise), pol.log))
         n_extra += 1
         observe_one(*probes[-1], eff, gain)
     say(f"    targeted test drives for under-observed unsafe states: {n_extra}")
@@ -399,60 +532,99 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True):
     # in (almost) every trial (>= PURE), the strongest such; keep it until the object is no longer in an unsafe state
     # (= until I no longer drive into a collision). No action removes it reliably -> fall back to the planner's choice.
     say("\n3b. countermeasures with reasons (unsafe states)")
+    # back-off levels for the effect of my action on my relative speed: the state, the state without ra, all
+    # collision-leading states pooled (my own action's effect hardly depends on the state); the first level at which some
+    # action removes the cause reliably decides, else the pooled level
+    ia = names.index("ahead")       # pooled only within the same side (ahead / side by side / behind): my action's
+    pool_side = {s_: {a: [x for k2 in unsafe if k2[ia] == s_ for x in dvc[k2].get(a, [])] for a in ACTS}
+                 for s_ in (-1, 0, 1)}  # effect on the gap along my heading flips with the side
+
+    def stats(L):
+        return {a: (float(np.mean(np.array(v) > EPS_V)), float(np.mean(v)), len(v)) for a, v in L.items()
+                if len(v) >= 2 * MIN_OBS}
+
     for k in sorted(unsafe):
-        L = {a: (dvc[k][a] if len(dvc[k].get(a, [])) >= MIN_OBS else
-                 [x for k2 in dvc if k2[:-1] == k[:-1] for x in dvc[k2].get(a, [])]) for a in ACTS}
-        st = {a: (float(np.mean(np.array(v) < -EPS_V)), float(np.mean(v)), len(v)) for a, v in L.items() if len(v) >= MIN_OBS}
-        good = [a for a in st if st[a][0] >= PURE]
+        levels = [{a: dvc[k].get(a, []) for a in ACTS},
+                  {a: [x for k2 in dvc if k2[:-1] == k[:-1] for x in dvc[k2].get(a, [])] for a in ACTS}, pool_side[k[ia]]]
+        for L in levels:
+            st = stats(L)
+            good = [a for a in st if st[a][0] >= PURE]
+            if good:
+                break
         if good:
-            a_ = min(good, key=lambda a: st[a][1])
+            a_ = max(good, key=lambda a: st[a][1])
             table[k] = [a_]
-            reasons[k] = (f"in this state I drive into a collision (the gap along me closes because I am faster); "
-                          f"{a_} makes me less fast than it in {st[a_][0]:.0%} of {st[a_][2]} trials (the strongest "
-                          f"such action) -> keep it until it is no longer in such a state")
+            reasons[k] = (f"in this state I drive into a collision (the gaps along and across my heading are closed or "
+                          f"closing); {a_} opens the gap along my heading in {st[a_][0]:.0%} of {st[a_][2]} trials (the "
+                          f"strongest such action) -> keep it until it is no longer in such a state")
+        elif st:
+            # (2026-12-29) no action removes the cause reliably: still act on the cause (not on my goal) - the action
+            # that made me less fast most often (then the strongest)
+            a_ = max(st, key=lambda a: (st[a][0], st[a][1]))
+            table[k] = [a_]
+            reasons[k] = (f"in this state I drive into a collision; no action opened the gap along my heading in >= "
+                          f"{PURE:.0%} of the trials; {a_} did so most often ({st[a_][0]:.0%} of {st[a_][2]}) -> keep it "
+                          f"until it is no longer in such a state")
         else:
-            reasons[k] = (f"in this state I drive into a collision; no action made me less fast in >= {PURE:.0%} of the "
-                          f"trials -> the action with the fewest steps out of such states")
+            reasons[k] = (f"in this state I drive into a collision; no trials of any action here -> the action with the "
+                          f"fewest steps out of such states")
         say(f"    ({kname(k, no_lat):70s}) -> {table.get(k)}  | "
-            + "; ".join(f"{a}: less fast {v[0]:.0%} of {v[2]}" for a, v in st.items()))
+            + "; ".join(f"{a}: opens {v[0]:.0%} of {v[2]}" for a, v in st.items()))
     n_free = sum(k in eff and set(v) == set(eff[k]) for k, v in table.items())
     say(f"    ... {n_free} other object states: every observed action allowed")
     n_coll = sum(r["collided"] for r in demos) + sum(r["collided"] for r, _ in probes)
-    wrong = sorted(k for k in unsafe if not no_lat and k[0] == 0)          # unsafe states of objects beside me
+    # wrong: unsafe states of objects beside me that do not close in sideways (they can never reach me)
+    wrong = sorted(k for k in unsafe if not no_lat and k[0] == 0 and k[4] != -1)
     return table, gain, v_top, unsafe, {"n_demo_coll": int(n_coll), "unsafe": [kname(k, no_lat) for k in sorted(unsafe)],
                                         "n_unsafe_beside": len(wrong),
                                         "n_extra_drives": n_extra, "reasons": reasons}
 
 
-def evaluate(mk, env, seeds):
-    rs = [C.run_episode(s, mk(s), env=env) for s in seeds]
+def evaluate(mk, env, seeds, noise=None):
+    rs = [C.run_episode(s, mk(s), env=env, noise=noise) for s in seeds]
     return C.summarize(rs, [rs[0]["policy"]])[rs[0]["policy"]]
 
 
-BASELINES = {"r3": C.TrueR3, "aeb": C.AEB, "follow": C.Follow}
-KEYS = ("collision", "near_miss", "brakes_per_min", "unnecessary_per_min", "mean_speed")
+# hand controllers: privileged (read the 'lead' label; only without noise), perception-selected, and the cut-in oracle
+BASELINES = {"r3": C.TrueR3, "aeb": C.AEB, "follow": C.Follow, "r3_p": C.R3p, "aeb_p": C.AEBp, "follow_p": C.Followp,
+             "follow_oracle": C.FollowOracle}
+PRIVILEGED = ("r3", "aeb", "follow", "follow_oracle")
+KEYS = ("collision", "near_miss", "brakes_per_min", "unnecessary_per_min", "mean_speed", "mean_speed_ok",
+        "cutins_per_min", "coll_per_cutin")
+EVAL_SEED0 = 10_000_000     # (2026-12-29) the final evaluation block; seeds 0.. were used during development
 
 
 def one_draw(job):
     """One draw: fresh demo + probe seeds, learn, evaluate on the shared held-out seeds (paired across draws)."""
-    d, preset, n_learn, drives, n_eval, no_lat = job
+    d, preset, n_learn, drives, n_eval, no_lat, noise, learned = job
     env = dict(C.ENV, **C.PRESETS[preset])
-    table, gain, v_top, unsafe, info = learn(env, range(100_000 + 1000 * d, 100_000 + 1000 * d + n_learn),
-                                             range(500_000 + 1000 * d, 500_000 + 1000 * d + drives), no_lat, verbose=False)
+    nz = C.NOISE[noise]
+    demo_seeds = range(100_000 + 1000 * d, 100_000 + 1000 * d + n_learn)
+    table, gain, v_top, unsafe, info = learn(env, demo_seeds, range(500_000 + 1000 * d, 500_000 + 1000 * d + drives),
+                                             no_lat, verbose=False, noise=nz)
     info.pop("reasons", None)                           # tuple keys: not JSON
-    out = dict(info, draw=d, preset=preset, learn=n_learn, drives=drives, no_lat=no_lat, eval={})
+    out = dict(info, draw=d, preset=preset, learn=n_learn, drives=drives, no_lat=no_lat, noise=noise, eval={}, learned={})
+    pols = {}
+    if learned and not no_lat:      # the learned baselines: the same demos, drives + EXTRA random drives (same budget)
+        from src.exp_roadpp.synth.sumo import closed_loop_learned as LB
+        pols = LB.train_all(env, demo_seeds, range(500_000 + 1000 * d, 500_000 + 1000 * d + drives + EXTRA), nz,
+                            which=learned)
     for ev in (preset, preset.replace("easy", "hard")):
         e = dict(C.ENV, **C.PRESETS[ev])
-        m = evaluate(lambda s: Policy(table, gain, v_top, no_lat, env=e), e, range(n_eval))
+        m = evaluate(lambda s: Policy(table, gain, v_top, no_lat, env=e), e, range(EVAL_SEED0, EVAL_SEED0 + n_eval), nz)
         out["eval"][ev] = {k: float(m[k]) for k in KEYS}
+        for name, mk in pols.items():
+            m = evaluate(lambda s: mk(e), e, range(EVAL_SEED0, EVAL_SEED0 + n_eval), nz)
+            out["learned"].setdefault(ev, {})[name] = {k: float(m[k]) for k in KEYS}
     return out
 
 
 def grid(args):
     import json, os, time
     from multiprocessing import Pool
-    jobs = [(d, args.preset, n, args.drives, args.eval, nl) for nl in (False, True) for n in args.learn_grid
-            for d in range(args.draws)]
+    learned = tuple(args.learned) if args.learned != ["none"] else ()
+    jobs = [(d, args.preset, n, args.drives, args.eval, nl, args.noise, learned) for nl in (False, True)
+            for n in args.learn_grid for d in range(args.draws)]
     os.makedirs(args.out, exist_ok=True)
     t0 = time.time()
     with Pool(args.workers) as pool:
@@ -462,14 +634,21 @@ def grid(args):
             if len(res) % 20 == 0:
                 print(f"  {len(res)}/{len(jobs)} draws ({time.time() - t0:.0f} s)", flush=True)
     base = {}
+    nz = C.NOISE[args.noise]
     for ev in (args.preset, args.preset.replace("easy", "hard")):
         e = dict(C.ENV, **C.PRESETS[ev])
         for name, cls in BASELINES.items():
-            m = evaluate(lambda s: cls(env=e, seed=s), e, range(args.eval))
+            if nz and name in PRIVILEGED and name != "follow_oracle":
+                continue                    # the privileged ones read the 'lead' label (missing under noise)
+            m = evaluate(lambda s: cls(env=e, seed=s), e, range(EVAL_SEED0, EVAL_SEED0 + args.eval),
+                         nz if name != "follow_oracle" else None)
             base[f"{ev}/{name}"] = {k: float(m[k]) for k in KEYS}
     json.dump({"draws": res, "baselines": base, "args": vars(args)}, open(f"{args.out}/draws.json", "w"), indent=1)
-    lines = [f"objects grid: preset {args.preset}, {args.draws} draws per cell, drives {args.drives}, eval {args.eval} seeds", ""]
-    hdr = f"{'cell':22s} {'env':9s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} {'v mean':>7s} {'v min':>6s} {'beside unsafe':>13s} {'demo coll':>9s} {'extra drives':>12s}"
+    lines = [f"objects grid: preset {args.preset}, noise {args.noise}, {args.draws} draws per cell, drives {args.drives}, "
+             f"eval {args.eval} seeds; demonstrators {DEMOS}", ""]
+    hdr = (f"{'cell':22s} {'env':9s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} "
+           f"{'v mean':>7s} {'v ok':>6s} {'cut/min':>7s} {'coll/cut':>8s} | {'v min':>6s} {'beside unsafe':>13s} "
+           f"{'demo coll':>9s} {'extra drives':>12s}")
     lines.append(hdr)
     for nl in (False, True):
         for n in args.learn_grid:
@@ -479,12 +658,29 @@ def grid(args):
                 u = np.array([r["eval"][ev]["unnecessary_per_min"] for r in rr]); v = np.array([r["eval"][ev]["mean_speed"] for r in rr])
                 b = np.mean([r["n_unsafe_beside"] > 0 for r in rr]); dc = np.mean([r["n_demo_coll"] for r in rr])
                 ex = np.mean([r.get("n_extra_drives", 0) for r in rr])
+                g = lambda k_: np.mean([r["eval"][ev].get(k_, np.nan) for r in rr])
                 lines.append(f"{('no_lat ' if nl else 'lat ') + f'N={n} x3 demos':22s} {ev:9s} {c.mean():9.3f} {c.max():6.3f} "
-                             f"{(c > 0).mean():6.2f} {nm.mean():6.3f} {u.mean():9.2f} {v.mean():7.2f} {v.min():6.2f} {b:13.2f} {dc:9.2f} {ex:12.2f}")
+                             f"{(c > 0).mean():6.2f} {nm.mean():6.3f} {u.mean():9.2f} {v.mean():7.2f} "
+                             f"{g('mean_speed_ok'):6.2f} {g('cutins_per_min'):7.2f} {g('coll_per_cutin'):8.3f} | "
+                             f"{v.min():6.2f} {b:13.2f} {dc:9.2f} {ex:12.2f}")
     lines.append("")
+    lines.append("learned baselines (same demos, drives + EXTRA random drives; K-nearest observation, no lead label):")
+    for n in args.learn_grid:
+        rr = [r for r in res if not r["no_lat"] and r["learn"] == n and r["learned"]]
+        for ev in (rr[0]["learned"] if rr else {}):
+            for name in rr[0]["learned"][ev]:
+                c = np.array([r["learned"][ev][name]["collision"] for r in rr])
+                g = lambda k: np.mean([r["learned"][ev][name][k] for r in rr])
+                lines.append(f"{name + f' N={n}':22s} {ev:9s} {c.mean():9.3f} {c.max():6.3f} {(c > 0).mean():6.2f} "
+                             f"{g('near_miss'):6.3f} {g('unnecessary_per_min'):9.2f} {g('mean_speed'):7.2f} "
+                             f"{g('mean_speed_ok'):6.2f} {g('cutins_per_min'):7.2f} {g('coll_per_cutin'):8.3f}")
+    lines.append("")
+    lines.append("hand controllers (*_p: car in front selected from what is seen; r3 / aeb / follow / follow_oracle "
+                 "read privileged truth):")
     for k, m in base.items():
-        lines.append(f"baseline {k:18s} coll {m['collision']:.3f} near {m['near_miss']:.3f} unnec/min "
-                     f"{m['unnecessary_per_min']:.2f} v {m['mean_speed']:.2f}")
+        lines.append(f"baseline {k:24s} coll {m['collision']:.3f} near {m['near_miss']:.3f} unnec/min "
+                     f"{m['unnecessary_per_min']:.2f} v {m['mean_speed']:.2f} v ok {m['mean_speed_ok']:.2f} "
+                     f"cut/min {m['cutins_per_min']:.2f} coll/cut {m['coll_per_cutin']:.3f}")
     lines.append("")
     cnt = Counter(tuple(r["unsafe"]) for r in res if not r["no_lat"])
     lines.append("learned unsafe sets (lat), count over draws:")
@@ -506,19 +702,23 @@ def main():
     ap.add_argument("--learn_grid", type=int, nargs="+", default=[1, 2, 3])
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default="closed_loop_objects_out")
+    ap.add_argument("--noise", default="none", choices=list(C.NOISE))
+    ap.add_argument("--learned", nargs="+", default=["none"],
+                    help="learned baselines per draw (closed_loop_learned): bc_gbm bc_mlp bc_tree bc_filt critic fqi")
     args = ap.parse_args()
     if args.draws > 0:
         return grid(args)
     env = dict(C.ENV, **C.PRESETS[args.preset])
+    nz = C.NOISE[args.noise]
     table, gain, v_top, unsafe, _ = learn(env, range(10_000, 10_000 + args.learn), range(20_000, 20_000 + args.drives),
-                                          args.no_lat)
+                                          args.no_lat, noise=nz)
     print(f"\n4. closed loop, {args.eval} held-out seeds")
     for preset in sorted({args.preset, args.preset.replace("easy", "hard")}):
         e = dict(C.ENV, **C.PRESETS[preset])
         for name, mk in (("objects (learned)", lambda s: Policy(table, gain, v_top, args.no_lat, env=e)),
                          ("r3", lambda s: C.TrueR3(env=e, seed=s)), ("aeb", lambda s: C.AEB(env=e, seed=s)),
                          ("follow", lambda s: C.Follow(env=e, seed=s))):
-            rs = [C.run_episode(s, mk(s), env=e) for s in range(args.eval)]
+            rs = [C.run_episode(s, mk(s), env=e, noise=nz) for s in range(args.eval)]
             m = C.summarize(rs, [rs[0]["policy"]])[rs[0]["policy"]]
             print(f"    {preset:8s} {name:18s} coll {m['collision']:.3f} near {m['near_miss']:.3f} "
                   f"brakes/min {m['brakes_per_min']:.2f} unnec/min {m['unnecessary_per_min']:.2f} v {m['mean_speed']:.2f}")
