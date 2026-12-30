@@ -142,9 +142,7 @@ def train_bc(demos, drives, v_set, kind="gbm", filtered=False):
     from sklearn.preprocessing import StandardScaler
     from sklearn.tree import DecisionTreeRegressor
     X, y = [], []
-    for r in demos + (drives if filtered else []):
-        if r["collided"] and not filtered:
-            continue
+    for r in demos + (drives if filtered else []):     # plain BC: every demo; filtered: + own drives; a crashed run drops its last H frames
         knn, _, _ = episode_feats(r["frames"], v_set)
         tgt = _ego_acc_next(r["frames"])
         T = len(r["frames"])
@@ -171,7 +169,8 @@ def train_critic(runs, v_set):
     X, y = np.array(X), np.array(y)
     if y.sum() == 0:                                    # no collision seen: a constant 'safe' model
         y[0] = 1
-    return HistGradientBoostingClassifier(max_iter=200, random_state=0).fit(X, y)
+    # no early stopping: its stratified split fails with a single positive (auto-on above 10k samples)
+    return HistGradientBoostingClassifier(max_iter=200, early_stopping=False, random_state=0).fit(X, y)
 
 
 def train_fqi(runs, v_set, iters=20, gamma=0.9, min_support=20):
