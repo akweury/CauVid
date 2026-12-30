@@ -713,7 +713,7 @@ def main():
     ap.add_argument("--out", default="closed_loop_objects_out")
     ap.add_argument("--noise", default="none", choices=list(C.NOISE))
     ap.add_argument("--learned", nargs="+", default=["none"],
-                    help="learned baselines per draw (closed_loop_learned): bc_gbm bc_mlp bc_tree bc_filt critic fqi")
+                    help="learned baselines per draw (closed_loop_learned): bc_gbm bc_mlp bc_tree bc_filt critic fqi iql")
     args = ap.parse_args()
     if args.draws > 0:
         return grid(args)

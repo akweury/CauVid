@@ -276,7 +276,7 @@ def main():
     ap.add_argument("--chunk", type=int, default=5)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--noise", default="none", choices=list(C.NOISE))
-    ap.add_argument("--learned", nargs="+", default=["bc_gbm", "bc_filt", "critic", "fqi"])
+    ap.add_argument("--learned", nargs="+", default=["bc_gbm", "bc_filt", "critic", "fqi", "iql"])
     ap.add_argument("--check", action="store_true", help="assert that a fork changing nothing reproduces the run")
     ap.add_argument("--out", default="closed_loop_fork_out")
     grid(ap.parse_args())

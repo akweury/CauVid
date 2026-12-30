@@ -13,12 +13,15 @@ acceleration. All from the same (possibly noisy) frames the rule learner sees, o
                               act = the highest acceleration of ACC whose max risk over the objects < thr, else the
                               lowest-risk one (the action set includes a full brake the rule learner does not have);
                               thr 0.5 / 0.1 / 0.02 all reported (collisions are rare: 0.5 is too lax)
+  iql                         implicit Q-learning (Kostrikov et al. 2022), offline RL on the same MDP as fqi; policy by
+                              advantage-weighted regression (in-sample, no unseen action is queried); paper defaults
   fqi                         fitted Q iteration (extra trees) over the K-nearest observation, actions ACC held 0.5 s,
                               reward = min(speed, v_set) / v_set per step, -10 and terminal on a collision; gamma 0.9
 The critic's goal is the rule learner's: drive at the top speed of the demos (among the safe actions the one closest
 to the cruise controller's acceleration towards it).
 Learning curve: fqi / critic with more random drives (--curve 10 100 1000).
 """
+import copy
 import warnings
 
 import numpy as np
@@ -181,10 +184,9 @@ def train_critic(runs, v_set):
     return HistGradientBoostingClassifier(max_iter=200, early_stopping=False, random_state=0).fit(X, y)
 
 
-def train_fqi(runs, v_set, iters=20, gamma=0.9, min_support=20):
-    """One extra-trees regressor per action (standard for a small discrete action set); only actions with >=
-    min_support transitions in the data are candidates (no argmax over unseen actions)."""
-    from sklearn.ensemble import ExtraTreesRegressor
+def transitions(runs, v_set):
+    """The offline-RL MDP shared by FQI and IQL: K-nearest observation, an action of ACC held W frames (the nearest to
+    the mean acceleration over them), reward min(speed, v_set) / v_set, -10 and terminal on a collision."""
     S, A, R, S2, D = [], [], [], [], []
     for r in runs:
         knn, _, ve = episode_feats(r["frames"], v_set)
@@ -196,7 +198,14 @@ def train_fqi(runs, v_set, iters=20, gamma=0.9, min_support=20):
             coll = r["collided"] and f2 == T - 1
             S.append(knn[f]), A.append(a), S2.append(knn[f2]), D.append(coll or f2 == T - 1)
             R.append(-10.0 if coll else min(float(ve[f2]), v_set) / v_set)
-    S, A, R, S2, D = map(np.array, (S, A, R, S2, D))
+    return map(np.array, (S, A, R, S2, D))
+
+
+def train_fqi(runs, v_set, iters=20, gamma=0.9, min_support=20):
+    """One extra-trees regressor per action (standard for a small discrete action set); only actions with >=
+    min_support transitions in the data are candidates (no argmax over unseen actions)."""
+    from sklearn.ensemble import ExtraTreesRegressor
+    S, A, R, S2, D = transitions(runs, v_set)
     acts = [a for a in ACC if (A == a).sum() >= min_support] or [ACC[int(np.argmax([(A == a).sum() for a in ACC]))]]
     q = None
     for _ in range(iters):
@@ -210,7 +219,84 @@ def train_fqi(runs, v_set, iters=20, gamma=0.9, min_support=20):
     return q
 
 
-def train_all(env, demo_seeds, drive_seeds, noise=None, which=("bc_gbm", "bc_mlp", "bc_tree", "bc_filt", "critic", "fqi")):
+class _NumpyMLP:
+    """Inference copy of a torch MLP (ReLU hidden layers): picklable, no torch at acting time."""
+
+    def __init__(self, net, mu, sd):
+        import torch
+        self.W = [(m.weight.detach().numpy().T.copy(), m.bias.detach().numpy().copy())
+                  for m in net if isinstance(m, torch.nn.Linear)]
+        self.mu, self.sd = mu, sd
+
+    def __call__(self, x):
+        h = (x - self.mu) / self.sd
+        for i, (w, b) in enumerate(self.W):
+            h = h @ w + b
+            if i < len(self.W) - 1:
+                h = np.maximum(h, 0.0)
+        return h
+
+
+def train_iql(runs, v_set, gamma=0.9, expectile=0.7, beta=3.0, steps=20_000, batch=256, hidden=256, lr=3e-4,
+              tau=0.005, seed=0, debug=False):
+    """Implicit Q-Learning (Kostrikov et al., ICLR 2022), discrete actions, on the same MDP as FQI (transitions()).
+    V: expectile regression of min(Q1, Q2)(s, a_data); Q: r + gamma V(s'); policy: advantage-weighted regression
+    exp(beta (Q - V)) (clipped at 100). In-sample only: no Q of an action the data never took is queried. Defaults of
+    the paper (expectile 0.7, beta 3, 256x2 MLPs, Adam 3e-4, Polyak 0.005); gamma as FQI's (the same MDP)."""
+    import torch
+    torch.set_num_threads(1)
+    torch.manual_seed(seed)
+    S, A, R, S2, D = transitions(runs, v_set)
+    mu, sd = S.mean(0), S.std(0) + 1e-6
+    t = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float32)
+    St, S2t, Rt, Dt = t((S - mu) / sd), t((S2 - mu) / sd), t(R), t(D.astype(float))
+    At = torch.as_tensor([ACC.index(a) for a in A], dtype=torch.long)
+    nA, nS = len(ACC), S.shape[1]
+    mlp = lambda o: torch.nn.Sequential(torch.nn.Linear(nS, hidden), torch.nn.ReLU(), torch.nn.Linear(hidden, hidden),
+                                        torch.nn.ReLU(), torch.nn.Linear(hidden, o))
+    q1, q2, v, pi = mlp(nA), mlp(nA), mlp(1), mlp(nA)
+    q1t, q2t = copy.deepcopy(q1), copy.deepcopy(q2)
+    oq = torch.optim.Adam(list(q1.parameters()) + list(q2.parameters()), lr=lr)
+    ov, op = torch.optim.Adam(v.parameters(), lr=lr), torch.optim.Adam(pi.parameters(), lr=lr)
+    g = torch.Generator().manual_seed(seed)
+    n = len(St)
+    for _ in range(steps):
+        i = torch.randint(0, n, (min(batch, n),), generator=g)
+        s, a, r, s2, d = St[i], At[i], Rt[i], S2t[i], Dt[i]
+        with torch.no_grad():
+            qt = torch.min(q1t(s), q2t(s)).gather(1, a[:, None])[:, 0]
+        u = qt - v(s)[:, 0]                                          # V: expectile of Q over the data's actions
+        lv = (torch.abs(expectile - (u < 0).float()) * u ** 2).mean()
+        ov.zero_grad(); lv.backward(); ov.step()
+        with torch.no_grad():
+            y = r + gamma * (1 - d) * v(s2)[:, 0]
+        lq = ((q1(s).gather(1, a[:, None])[:, 0] - y) ** 2).mean() + ((q2(s).gather(1, a[:, None])[:, 0] - y) ** 2).mean()
+        oq.zero_grad(); lq.backward(); oq.step()
+        with torch.no_grad():
+            for net, tgt in ((q1, q1t), (q2, q2t)):
+                for p_, pt in zip(net.parameters(), tgt.parameters()):
+                    pt.mul_(1 - tau).add_(tau * p_)
+            w = torch.clamp(torch.exp(beta * (qt - v(s)[:, 0])), max=100.0)
+        lp = -(w * torch.log_softmax(pi(s), 1).gather(1, a[:, None])[:, 0]).mean()
+        op.zero_grad(); lp.backward(); op.step()
+    if debug:                               # diagnostics: also the critics
+        return {"pi": _NumpyMLP(pi, mu, sd), "q1": _NumpyMLP(q1, mu, sd), "v": _NumpyMLP(v, mu, sd)}
+    return _NumpyMLP(pi, mu, sd)
+
+
+class IQLPolicy(_Base):
+    name = "iql"
+
+    def __init__(self, model, env, v_set):
+        super().__init__(env, v_set)
+        self.model = model                  # the extracted policy (logits over ACC)
+
+    def act(self, frames):
+        x, _, _ = self._feats(frames)
+        return ACC[int(np.argmax(self.model(x[None])[0]))]
+
+
+def train_all(env, demo_seeds, drive_seeds, noise=None, which=("bc_gbm", "bc_mlp", "bc_tree", "bc_filt", "critic", "fqi", "iql")):
     """{name: factory(env) -> policy} trained on the same data as the rule learner."""
     demos, drives = collect(env, demo_seeds, drive_seeds, noise)
     v_set = env["v_set"]
@@ -237,6 +323,9 @@ def train_all(env, demo_seeds, drive_seeds, noise=None, which=("bc_gbm", "bc_mlp
         elif name == "fqi":
             mdl = train_fqi(demos + drives, v_set)
             out[name] = (lambda mdl: lambda e: FQIPolicy(mdl, e, v_set))(mdl)
+        elif name == "iql":
+            mdl = train_iql(demos + drives, v_set)
+            out[name] = (lambda mdl: lambda e: IQLPolicy(mdl, e, v_set))(mdl)
     return out
 
 
@@ -265,7 +354,7 @@ def main():
     ap.add_argument("--draws", type=int, default=10)
     ap.add_argument("--learn", type=int, default=2)
     ap.add_argument("--curve", type=int, nargs="+", default=[10, 100, 1000])
-    ap.add_argument("--names", nargs="+", default=["critic", "fqi"])
+    ap.add_argument("--names", nargs="+", default=["critic", "fqi", "iql"])
     ap.add_argument("--eval", type=int, default=300)
     ap.add_argument("--noise", default="none", choices=list(C.NOISE))
     ap.add_argument("--workers", type=int, default=64)

@@ -7,7 +7,7 @@ set -u
 cd "$(dirname "$0")/.."
 ROOT=${ROOT:-/storage-01/ml-jsha}
 DRAWS=${DRAWS:-10}; EVAL=${EVAL:-300}; WORKERS=${WORKERS:-60}; PRESET=${PRESET:-easy_cut}; NOISE=${NOISE:-none}
-CURVE=${CURVE:-10 100 1000}; NAMES=${NAMES:-critic fqi}
+CURVE=${CURVE:-10 100 1000}; NAMES=${NAMES:-critic fqi iql}
 STAMP=$(date '+%Y%m%d_%H%M')
 O=$ROOT/CauVid_output/roadpp/closed_loop/sync/${STAMP}_curve_${PRESET}_noise$NOISE
 mkdir -p logs "$O"
