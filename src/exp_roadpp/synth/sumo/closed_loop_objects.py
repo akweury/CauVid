@@ -632,12 +632,16 @@ def grid(args):
             for n in args.learn_grid for d in range(args.draws)]
     os.makedirs(args.out, exist_ok=True)
     t0 = time.time()
+    print(f"[clo] {len(jobs)} draws on {args.workers} workers (learned baselines: {', '.join(learned) or 'none'}); "
+          f"a line per finished draw", flush=True)
     with Pool(args.workers) as pool:
         res = []
         for r in pool.imap_unordered(one_draw, jobs):
             res.append(r)
-            if len(res) % 20 == 0:
-                print(f"  {len(res)}/{len(jobs)} draws ({time.time() - t0:.0f} s)", flush=True)
+            ev = r["eval"][args.preset]
+            print(C.progress(len(res), len(jobs), t0, "draws", f"last: {'no_lat' if r['no_lat'] else 'lat'} N={r['learn']} "
+                             f"d{r['draw']} coll {ev['collision']:.3f}"), flush=True)
+    print(f"[clo] hand controllers ...", flush=True)
     base = {}
     nz = C.NOISE[args.noise]
     for ev in (args.preset, args.preset.replace("easy", "hard")):

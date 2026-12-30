@@ -19,10 +19,15 @@ The critic's goal is the rule learner's: drive at the top speed of the demos (am
 to the cruise controller's acceleration towards it).
 Learning curve: fqi / critic with more random drives (--curve 10 100 1000).
 """
+import warnings
+
 import numpy as np
+from sklearn.exceptions import ConvergenceWarning
 
 from src.exp_roadpp.synth.sumo import closed_loop as C
 from src.exp_roadpp.synth.sumo import closed_loop_objects as M
+
+warnings.filterwarnings("ignore", category=ConvergenceWarning)      # the MLP's max_iter notice floods the logs
 
 K = 4
 ACC = (-8.0, -3.5, 0.0, 1.0)
@@ -272,7 +277,7 @@ def main():
     with Pool(a.workers) as pool:
         for r in pool.imap_unordered(curve_job, jobs):
             res.append(r)
-            print(f"  {len(res)}/{len(jobs)} ({time.time() - t0:.0f} s)", flush=True)
+            print(C.progress(len(res), len(jobs), t0, "curve runs"), flush=True)
     json.dump({"runs": res, "args": vars(a)}, open(f"{a.out}/curve.json", "w"), indent=1)
     lines = [f"learning curve: preset {a.preset}, noise {a.noise}, {a.draws} draws, demos {a.learn} x {len(M.DEMOS)}, eval {a.eval}", ""]
     for key in sorted({k for r in res for k in r["eval"]}):

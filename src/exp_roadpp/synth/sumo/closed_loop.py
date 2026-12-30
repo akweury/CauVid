@@ -235,6 +235,15 @@ def noisy(w, rng, nz, prev=None):
     return out
 
 
+def progress(n, total, t0, what="jobs", extra=""):
+    """One progress line: done / total, elapsed, ETA (linear), wall clock."""
+    import time
+    el = time.time() - t0
+    eta = el / n * (total - n) if n else float("nan")
+    return (f"  {n}/{total} {what} ({100 * n / total:.0f}%) elapsed {el / 60:.1f} min, ETA {eta / 60:.1f} min "
+            f"[{time.strftime('%H:%M')}]{(' ' + extra) if extra else ''}")
+
+
 # ------------------------------------------------------------------ policies
 class Cruise:
     name = "no_brake"

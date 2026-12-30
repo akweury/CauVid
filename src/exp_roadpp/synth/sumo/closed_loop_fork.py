@@ -227,10 +227,13 @@ def grid(args):
     os.makedirs(args.out, exist_ok=True)
     which = tuple(args.learned) if args.learned != ["none"] else ()
     t0 = time.time()
+    print(f"[fork] training {args.draws} draws (rules + {', '.join(which) or 'no baselines'})", flush=True)
+    trained = {}
     with Pool(min(args.workers, args.draws)) as pool:
-        trained = dict(pool.map(train_draw, [(d, args.preset, args.learn, args.drives, args.noise, which)
-                                             for d in range(args.draws)]))
-    print(f"[fork] trained {args.draws} draws ({time.time() - t0:.0f} s)", flush=True)
+        for d, protos in pool.imap_unordered(train_draw, [(d, args.preset, args.learn, args.drives, args.noise, which)
+                                                          for d in range(args.draws)]):
+            trained[d] = protos
+            print(C.progress(len(trained), args.draws, t0, "draws trained"), flush=True)
     if args.check:
         for d, protos in trained.items():
             for ev, ps in protos.items():
@@ -243,13 +246,16 @@ def grid(args):
     jobs = [(d, ev, name, p, ch, args.noise) for d, protos in trained.items() for ev, ps in protos.items()
             for name, p in ps.items() for ch in chunks]
     per, per_draw = defaultdict(lambda: defaultdict(int)), defaultdict(lambda: defaultdict(int))
+    t1 = time.time()
+    print(f"[fork] {len(jobs)} fork jobs ({args.chunk} seeds each) on {args.workers} workers", flush=True)
+    step = max(1, len(jobs) // 40)
     with Pool(args.workers) as pool:
         for n, (d, ev, name, o) in enumerate(pool.imap_unordered(fork_job, jobs), 1):
             for k, v in o.items():
                 per[(ev, name)][k] += v
                 per_draw[(d, ev, name)][k] += v
-            if n % 50 == 0:
-                print(f"  {n}/{len(jobs)} fork jobs ({time.time() - t0:.0f} s)", flush=True)
+            if n % step == 0 or n == len(jobs):
+                print(C.progress(n, len(jobs), t1, "fork jobs"), flush=True)
     txt = summarize(per, args)
     print(txt)
     open(f"{args.out}/summary.txt", "w").write(txt + "\n")
