@@ -242,6 +242,7 @@ class Policy(C.Cruise):
         super().__init__(env)
         self.table, self.gain, self.v_top, self.no_lat, self.fr = table, gain, v_top, no_lat, []
         self.reasons, self.why, self._last = reasons, [], None      # reasons: {state: text}; why: decision log
+        self.verdict, self.reason = {}, None    # last step: {object: does it constrain my action}, the deciding object
 
     def _explain(self, t, a, obj, k):
         """Log a reason whenever the action or the reason changes (every action has one)."""
@@ -261,22 +262,26 @@ class Policy(C.Cruise):
         ego, objs = object_tracks(win)
         allowed, crit = set(ACTS), None
         At = all_atoms(ego, objs, self.v_top)
+        self.verdict = {}
         for i, o in objs.items():
             if o["idx"][-1] != len(win) - 1:
                 continue
             A = At[i]
             k = key(A, -1, self.no_lat)
             al = self.table.get(k)
+            self.verdict[i] = False
             if al is None:                  # unseen state: back off to its seen siblings (same state, other ra)
                 sib = [self.table[k[:-1] + (r,)] for r in (-1, 0, 1) if k[:-1] + (r,) in self.table]
                 if not sib:
                     continue
                 al = min(sib, key=len)
                 k = next(k[:-1] + (r,) for r in (-1, 0, 1) if self.table.get(k[:-1] + (r,)) is al)
+            self.verdict[i] = set(al) != set(ACTS)
             if set(al) != set(ACTS) and (crit is None or len(al) < len(crit[0])):
                 crit = (al, A["a_par"][-1], k, i)
             allowed &= set(al)
         sp = 1 if ego["speed"][-1] >= self.v_top - EPS_V else 0
+        self.reason = None if crit is None else crit[3]
         if crit is None:                # no constraint: the ego's own preference (the most speed gained)
             cands = [a for a in ABS if a in allowed] or ["hold"]
             a = max(cands, key=lambda a: self.gain.get((sp, a), (0.0, 0.0)))

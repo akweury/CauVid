@@ -90,10 +90,13 @@ class Critic(_Base):
     def act(self, frames):
         _, per, ve = self._feats(frames)
         want = self.cruise(ve)                   # the goal: drive at the top demo speed
+        self.verdict = {}
         if not per:
             return want
         X = np.array([np.concatenate([obj_vec(x, ve, self.vs), [a]]) for a in ACC for x in per.values()])
-        p = self.model.predict_proba(X)[:, 1].reshape(len(ACC), len(per)).max(axis=1)
+        P = self.model.predict_proba(X)[:, 1].reshape(len(ACC), len(per))
+        self.verdict = dict(zip(per, P[ACC.index(0.0)] >= self.thr))    # per object: risky if I hold my speed
+        p = P.max(axis=1)
         ok = [a for a, r in zip(ACC, p) if r < self.thr]
         if not ok:
             return ACC[int(np.argmin(p))]

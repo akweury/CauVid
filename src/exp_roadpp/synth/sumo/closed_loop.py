@@ -452,8 +452,9 @@ POLICIES = {p.name: p for p in (Cruise, Slow, AEB, TrueR3, Follow, AEBp, R3p, Fo
 
 
 # ------------------------------------------------------------------ one episode
-def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None):
-    """noise: a NOISE entry; the policy (and the kept frames, i.e. what a learner sees) get the noisy view."""
+def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None, stop_s=None):
+    """noise: a NOISE entry; the policy (and the kept frames, i.e. what a learner sees) get the noisy view.
+    stop_s: end the episode at this time (counterfactual forks, closed_loop_fork); the world is the same up to it."""
     rng = random.Random(seed * 2_654_435 + 1)
     nrng = random.Random(seed * 3_141_593 + 7)
     gap0 = rng.uniform(*env["gap0_m"])
@@ -530,7 +531,7 @@ def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None):
         if hit is not None:
             collided_t = t
             break
-        if k == n:
+        if k == n or (stop_s is not None and t >= stop_s - 1e-9):
             break
         ae = max(-env["ego_b_max"], min(env["ego_a_max"], policy.act(obs)))
         ae = max(ae, -ve / DT)                              # no reversing
