@@ -32,6 +32,7 @@ collisions on average.
 import argparse
 import itertools
 import math
+import os
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -43,6 +44,7 @@ DT_DECIDE = 0.1
 EXTRA = 5           # at most this many targeted test drives for under-observed unsafe states
 MIN_OBS = 3         # fewer observations of an action in a state -> back off to the coarser state
 PURE = 0.9          # "always" with tracking noise: the state makes the distance decrease in >= 90% of its frames
+NEED_AXIS = os.environ.get("CLO_NEED_AXIS", "1") == "1"   # run-up conditions only on atoms no axis law uses (2026-12-31)
 ABS = ["brake", "hold", "up"]
 REL = ["rel_brake", "rel_up"]
 ACTS = ABS + REL
@@ -447,6 +449,17 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True, noise=None):
                 out[g] = n_ > 0 and src[g][True] >= PURE * n_
         return out
 
+    # (2026-12-31, worst cut-in draws) a run-up condition comes from the few collisions seen (2-3 in a bad draw, all with
+    # a car already in my lane); an axis law comes from every frame. Where both speak about the same atom, the axis law
+    # decides: a necessary condition is kept only on atoms no axis law uses (e.g. nothing in between). Else 'in my lane,
+    # steady sideways' from two rear-end collisions vetoes 'beside, closing sideways', which the axis laws call closing.
+    in_law = {names[i] for g in axis_rule if axis_rule[g][2] >= PURE for i in axis_rule[g][0]}
+    if NEED_AXIS:
+        dropped = {n: v for n, v in need.items() if n in in_law}
+        need = {n: v for n, v in need.items() if n not in in_law}
+        if dropped:
+            say("    run-up conditions left to the axis laws: " + ", ".join(NM[n][v] for n, v in dropped.items())
+                + "; kept: " + (", ".join(NM[n][v] for n, v in need.items()) or "none"))
     space = list(itertools.product(*[vals[n] for n in names]))
     for k in space:
         c = entries.get(k, Counter())
