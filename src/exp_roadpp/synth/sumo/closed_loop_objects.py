@@ -654,14 +654,15 @@ def grid(args):
             ev = r["eval"][args.preset]
             print(C.progress(len(res), len(jobs), t0, "draws", f"last: {'no_lat' if r['no_lat'] else 'lat'} N={r['learn']} "
                              f"d{r['draw']} coll {ev['collision']:.3f}"), flush=True)
-    print(f"[clo] hand controllers ...", flush=True)
+    json.dump({"draws": res, "baselines": {}, "args": vars(args)}, open(f"{args.out}/draws.json", "w"), indent=1)
+    print(f"[clo] hand controllers ... (draws saved: {args.out}/draws.json)", flush=True)
     base = {}
     nz = C.NOISE[args.noise]
     for ev in C.eval_presets(args.preset):
         e = dict(C.ENV, **C.PRESETS[ev])
         for name, cls in BASELINES.items():
-            if nz and name in PRIVILEGED and name != "follow_oracle":
-                continue                    # the privileged ones read the 'lead' label (missing under noise)
+            if (nz or e.get("backend") == "highway") and name in PRIVILEGED and name != "follow_oracle":
+                continue                    # they read the 'lead' label (missing under noise and in highway-env)
             m = evaluate(lambda s: cls(env=e, seed=s), e, range(EVAL_SEED0, EVAL_SEED0 + args.eval),
                          nz if name != "follow_oracle" else None)
             base[f"{ev}/{name}"] = {k: float(m[k]) for k in KEYS}
