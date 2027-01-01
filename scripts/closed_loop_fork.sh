@@ -14,7 +14,8 @@ O=$ROOT/CauVid_output/roadpp/closed_loop/sync/${STAMP}_fork_${PRESET}_noise$NOIS
 mkdir -p logs "$O"
 log() { echo "[clf] $* ($(date '+%F %T'))"; }
 log "fork tests (draws $DRAWS, eval $EVAL, learned $LEARNED) -> $O"
-docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=1 cauvid-pipeline \
+source scripts/hw_pylib.sh
+docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=1 $HWENV cauvid-pipeline \
   python -m src.exp_roadpp.synth.sumo.closed_loop_fork --preset "$PRESET" --draws "$DRAWS" --eval "$EVAL" \
   --workers "$WORKERS" --noise "$NOISE" --learned $LEARNED --check --out "$O" && log "done" || log "FAILED"
 log "pull: ./sync_results.sh -e closed_loop -s $ROOT"

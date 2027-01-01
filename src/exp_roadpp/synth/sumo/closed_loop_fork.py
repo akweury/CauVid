@@ -126,6 +126,9 @@ def fork_seed(proto, env, seed, noise):
             if not y:                                     # C: j cannot reach me in H_CF even if I do not react
                 o["C_n"] += 1
                 o["C_changed"] += int(abs(f.a0 - acts[k]) > DA)
+                if j.startswith("park"):                  # (2027-01-01) the nuisance cue of the *_cue presets
+                    o["Cp_n"] += 1
+                    o["Cp_changed"] += int(abs(f.a0 - acts[k]) > DA)
             if is_brake and f.a0 >= B_ON:                 # B: hiding j removes the brake -> an effective reason
                 eff += 1
                 c = int(hit == j)
@@ -165,7 +168,7 @@ def train_draw(job):
     table, gain, v_top, _, _ = M.learn(env, demo_seeds, range(probe0, probe0 + drives), False, verbose=False, noise=nz)
     pols = LB.train_all(env, demo_seeds, range(probe0, probe0 + drives + M.EXTRA), nz, which=which) if which else {}
     protos = {}
-    for ev in (preset, preset.replace("easy", "hard")):
+    for ev in C.eval_presets(preset):
         e = dict(C.ENV, **C.PRESETS[ev])
         protos[ev] = {"rules": M.Policy(table, gain, v_top, False, env=e)}
         protos[ev].update({n: mk(e) for n, mk in pols.items() if n in which})
@@ -194,22 +197,22 @@ def summarize(per, args):
              "B at brakes: share of brakes with an effective reason (hiding j removes the brake), share of effective "
              "reasons confirmed (hidden j is hit), brakes with a confirmed reason; stated: the rules' deciding object "
              "is effective / confirmed; C: action changes when hiding an object that cannot hit me in H_CF", "",
-             f"{'model':10s} {'env':9s} {'coll':>6s} {'A prec':>7s} {'A rec':>6s} {'A pos':>6s} {'brakes':>7s} "
+             f"{'model':10s} {'env':13s} {'coll':>6s} {'A prec':>7s} {'A rec':>6s} {'A pos':>6s} {'brakes':>7s} "
              f"{'B eff':>6s} {'B conf':>7s} {'B ok':>6s} {'stated eff':>10s} {'stated conf':>11s} "
-             f"{'C n':>7s} {'C chg':>6s}"]
+             f"{'C n':>7s} {'C chg':>6s} {'cue n':>6s} {'cue chg':>7s}"]
     hk = f"A{H_CF:g}_"
     for (ev, name), o in sorted(per.items()):
         g = lambda k: o.get(hk + k[2:], 0) if k.startswith("A_") else o.get(k, 0)
         av = g("has_verdict") > 0
         lines.append(
-            f"{name:10s} {ev:9s} {_rate(g('collided'), g('episodes')):6.3f} "
+            f"{name:10s} {ev:13s} {_rate(g('collided'), g('episodes')):6.3f} "
             f"{_rate(g('A_tp'), g('A_tp') + g('A_fp')) if av else float('nan'):7.3f} "
             f"{_rate(g('A_tp'), g('A_tp') + g('A_fn')) if av else float('nan'):6.3f} {g('A_tp') + g('A_fn'):6d} "
             f"{g('brakes'):7d} {_rate(g('B_brakes_eff'), g('brakes')):6.3f} {_rate(g('B_conf'), g('B_eff')):7.3f} "
             f"{_rate(g('B_brakes_conf'), g('brakes')):6.3f} "
             f"{_rate(g('B_stated_eff'), g('B_stated')) if g('B_stated') else float('nan'):10.3f} "
             f"{_rate(g('B_stated_conf'), g('B_stated')) if g('B_stated') else float('nan'):11.3f} "
-            f"{g('C_n'):7d} {_rate(g('C_changed'), g('C_n')):6.3f}")
+            f"{g('C_n'):7d} {_rate(g('C_changed'), g('C_n')):6.3f} {g('Cp_n'):6d} {_rate(g('Cp_changed'), g('Cp_n')):7.3f}")
     lines += ["", "A at other horizons (precision / recall / positives):"]
     for (ev, name), o in sorted(per.items()):
         if not o.get("has_verdict"):
@@ -218,7 +221,7 @@ def summarize(per, args):
         for h in A_HORIZONS:
             tp, fp, fn = (o.get(f"A{h:g}_{x}", 0) for x in ("tp", "fp", "fn"))
             cells.append(f"H {h:g}s {_rate(tp, tp + fp):.3f} / {_rate(tp, tp + fn):.3f} / {tp + fn}")
-        lines.append(f"{name:10s} {ev:9s} " + "   ".join(cells))
+        lines.append(f"{name:10s} {ev:13s} " + "   ".join(cells))
     return "\n".join(lines)
 
 

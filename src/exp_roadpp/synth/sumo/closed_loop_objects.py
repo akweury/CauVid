@@ -608,7 +608,7 @@ BASELINES = {"r3": C.TrueR3, "aeb": C.AEB, "follow": C.Follow, "r3_p": C.R3p, "a
              "follow_oracle": C.FollowOracle}
 PRIVILEGED = ("r3", "aeb", "follow", "follow_oracle")
 KEYS = ("collision", "near_miss", "brakes_per_min", "unnecessary_per_min", "mean_speed", "mean_speed_ok",
-        "cutins_per_min", "coll_per_cutin")
+        "cutins_per_min", "coll_per_cutin", "cue_unnec_per_min")
 EVAL_SEED0 = 10_000_000     # (2026-12-29) the final evaluation block; seeds 0.. were used during development
 
 
@@ -627,7 +627,7 @@ def one_draw(job):
         from src.exp_roadpp.synth.sumo import closed_loop_learned as LB
         pols = LB.train_all(env, demo_seeds, range(500_000 + 1000 * d, 500_000 + 1000 * d + drives + EXTRA), nz,
                             which=learned)
-    for ev in (preset, preset.replace("easy", "hard")):
+    for ev in C.eval_presets(preset):
         e = dict(C.ENV, **C.PRESETS[ev])
         m = evaluate(lambda s: Policy(table, gain, v_top, no_lat, env=e), e, range(EVAL_SEED0, EVAL_SEED0 + n_eval), nz)
         out["eval"][ev] = {k: float(m[k]) for k in KEYS}
@@ -657,7 +657,7 @@ def grid(args):
     print(f"[clo] hand controllers ...", flush=True)
     base = {}
     nz = C.NOISE[args.noise]
-    for ev in (args.preset, args.preset.replace("easy", "hard")):
+    for ev in C.eval_presets(args.preset):
         e = dict(C.ENV, **C.PRESETS[ev])
         for name, cls in BASELINES.items():
             if nz and name in PRIVILEGED and name != "follow_oracle":
@@ -668,9 +668,9 @@ def grid(args):
     json.dump({"draws": res, "baselines": base, "args": vars(args)}, open(f"{args.out}/draws.json", "w"), indent=1)
     lines = [f"objects grid: preset {args.preset}, noise {args.noise}, {args.draws} draws per cell, drives {args.drives}, "
              f"eval {args.eval} seeds; demonstrators {DEMOS}", ""]
-    hdr = (f"{'cell':22s} {'env':9s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} "
+    hdr = (f"{'cell':22s} {'env':13s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} "
            f"{'v mean':>7s} {'v ok':>6s} {'cut/min':>7s} {'coll/cut':>8s} | {'v min':>6s} {'beside unsafe':>13s} "
-           f"{'demo coll':>9s} {'extra drives':>12s}")
+           f"{'demo coll':>9s} {'extra drives':>12s} {'cue unn/min':>11s}")
     lines.append(hdr)
     for nl in (False, True):
         for n in args.learn_grid:
@@ -681,10 +681,10 @@ def grid(args):
                 b = np.mean([r["n_unsafe_beside"] > 0 for r in rr]); dc = np.mean([r["n_demo_coll"] for r in rr])
                 ex = np.mean([r.get("n_extra_drives", 0) for r in rr])
                 g = lambda k_: np.mean([r["eval"][ev].get(k_, np.nan) for r in rr])
-                lines.append(f"{('no_lat ' if nl else 'lat ') + f'N={n} x3 demos':22s} {ev:9s} {c.mean():9.3f} {c.max():6.3f} "
+                lines.append(f"{('no_lat ' if nl else 'lat ') + f'N={n} x3 demos':22s} {ev:13s} {c.mean():9.3f} {c.max():6.3f} "
                              f"{(c > 0).mean():6.2f} {nm.mean():6.3f} {u.mean():9.2f} {v.mean():7.2f} "
                              f"{g('mean_speed_ok'):6.2f} {g('cutins_per_min'):7.2f} {g('coll_per_cutin'):8.3f} | "
-                             f"{v.min():6.2f} {b:13.2f} {dc:9.2f} {ex:12.2f}")
+                             f"{v.min():6.2f} {b:13.2f} {dc:9.2f} {ex:12.2f} {g('cue_unnec_per_min'):11.2f}")
     lines.append("")
     lines.append("learned baselines (same demos, drives + EXTRA random drives; K-nearest observation, no lead label):")
     for n in args.learn_grid:
@@ -693,16 +693,18 @@ def grid(args):
             for name in rr[0]["learned"][ev]:
                 c = np.array([r["learned"][ev][name]["collision"] for r in rr])
                 g = lambda k: np.mean([r["learned"][ev][name][k] for r in rr])
-                lines.append(f"{name + f' N={n}':22s} {ev:9s} {c.mean():9.3f} {c.max():6.3f} {(c > 0).mean():6.2f} "
+                lines.append(f"{name + f' N={n}':22s} {ev:13s} {c.mean():9.3f} {c.max():6.3f} {(c > 0).mean():6.2f} "
                              f"{g('near_miss'):6.3f} {g('unnecessary_per_min'):9.2f} {g('mean_speed'):7.2f} "
-                             f"{g('mean_speed_ok'):6.2f} {g('cutins_per_min'):7.2f} {g('coll_per_cutin'):8.3f}")
+                             f"{g('mean_speed_ok'):6.2f} {g('cutins_per_min'):7.2f} {g('coll_per_cutin'):8.3f} | "
+                             f"cue unn/min {np.mean([r['learned'][ev][name].get('cue_unnec_per_min', np.nan) for r in rr]):.2f}")
     lines.append("")
     lines.append("hand controllers (*_p: car in front selected from what is seen; r3 / aeb / follow / follow_oracle "
                  "read privileged truth):")
     for k, m in base.items():
         lines.append(f"baseline {k:24s} coll {m['collision']:.3f} near {m['near_miss']:.3f} unnec/min "
                      f"{m['unnecessary_per_min']:.2f} v {m['mean_speed']:.2f} v ok {m['mean_speed_ok']:.2f} "
-                     f"cut/min {m['cutins_per_min']:.2f} coll/cut {m['coll_per_cutin']:.3f}")
+                     f"cut/min {m['cutins_per_min']:.2f} coll/cut {m['coll_per_cutin']:.3f} cue unn/min "
+                     f"{m.get('cue_unnec_per_min', 0.0):.2f}")
     lines.append("")
     cnt = Counter(tuple(r["unsafe"]) for r in res if not r["no_lat"])
     lines.append("learned unsafe sets (lat), count over draws:")
@@ -735,7 +737,7 @@ def main():
     table, gain, v_top, unsafe, _ = learn(env, range(10_000, 10_000 + args.learn), range(20_000, 20_000 + args.drives),
                                           args.no_lat, noise=nz)
     print(f"\n4. closed loop, {args.eval} held-out seeds")
-    for preset in sorted({args.preset, args.preset.replace("easy", "hard")}):
+    for preset in C.eval_presets(args.preset):
         e = dict(C.ENV, **C.PRESETS[preset])
         for name, mk in (("objects (learned)", lambda s: Policy(table, gain, v_top, args.no_lat, env=e)),
                          ("r3", lambda s: C.TrueR3(env=e, seed=s)), ("aeb", lambda s: C.AEB(env=e, seed=s)),

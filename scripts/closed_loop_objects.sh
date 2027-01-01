@@ -21,7 +21,8 @@ O=$ROOT/CauVid_output/roadpp/closed_loop/sync/${STAMP}_objects_${PRESET}_noise$N
 mkdir -p logs "$O"
 log() { echo "[clo] $* ($(date '+%F %T'))"; }
 log "objects grid (draws $DRAWS, drives $DRIVES, eval $EVAL) -> $O"
-docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=1 cauvid-pipeline \
+source scripts/hw_pylib.sh
+docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=1 $HWENV cauvid-pipeline \
   python -m src.exp_roadpp.synth.sumo.closed_loop_objects --preset "$PRESET" --draws "$DRAWS" --drives "$DRIVES" \
   --eval "$EVAL" --workers "$WORKERS" --learn_grid 1 2 3 --noise "$NOISE" --learned $LEARNED --out "$O" \
   && log "done" || log "FAILED"

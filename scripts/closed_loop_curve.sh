@@ -13,7 +13,8 @@ O=$ROOT/CauVid_output/roadpp/closed_loop/sync/${STAMP}_curve_${PRESET}_noise$NOI
 mkdir -p logs "$O"
 log() { echo "[clv] $* ($(date '+%F %T'))"; }
 log "learning curve ($NAMES; drives $CURVE; draws $DRAWS; eval $EVAL) -> $O"
-docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=1 cauvid-pipeline \
+source scripts/hw_pylib.sh
+docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=1 $HWENV cauvid-pipeline \
   python -m src.exp_roadpp.synth.sumo.closed_loop_learned --preset "$PRESET" --draws "$DRAWS" --eval "$EVAL" \
   --workers "$WORKERS" --curve $CURVE --names $NAMES --noise "$NOISE" --out "$O" && log "done" || log "FAILED"
 log "pull: ./sync_results.sh -e closed_loop -s $ROOT"

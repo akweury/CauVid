@@ -79,6 +79,35 @@ PRESETS["hard_cut"] = dict(PRESETS["hard"], **ONC, **dict(CUT, cut_frac=(0.2, 0.
 # (2026-12-29) perception noise on what the policies (and the learner) see; collisions / metrics use the truth.
 # Per frame and object: position jitter (along, across the lane), speed jitter, missed detections. The ego's own speed
 # is exact (odometry). Contact with an object is sensed (the hit object is known after a collision).
+# (2027-01-01, causal confusion, as de Haan et al. 2019) a nuisance cue that is perfectly correlated with the
+# demonstrators' brakes in the learning world and independent of them in the test world: parked cars on the shoulder
+# (3.2 m to the right, never in my lane, never hit). cue "brake": one parked car beside the point where the lead is
+# cue_after_s into each brake (the lead's path depends on its script only), so it is ahead of me when I brake;
+# cue "rand": the same number of parked cars at random places along the route. The rest of the world is exactly the
+# oncoming preset (own rng for the cue). Learn in *_cue, evaluate in *_cue and *_cue_rand (eval_as).
+CUE = {"cue": "brake", "cue_y": -3.2, "cue_see_m": 40.0, "cue_after_s": 3.0}   # beside the lead 3 s into its brake
+PRESETS["easy_cue"] = dict(ONC, **CUE)
+PRESETS["hard_cue"] = dict(PRESETS["hard"], **ONC, **CUE)
+PRESETS["easy_cue_rand"] = dict(ONC, **dict(CUE, cue="rand"))
+PRESETS["hard_cue_rand"] = dict(PRESETS["hard"], **ONC, **dict(CUE, cue="rand"))
+PRESETS["easy_cue"]["eval_as"] = ["easy_cue", "hard_cue", "easy_cue_rand", "hard_cue_rand"]
+# the control: the same world without the cue (= easy_onc, the same demos / drives), tested in the random-cue world
+PRESETS["easy_nocue"] = dict(ONC, eval_as=["easy_nocue", "hard_nocue", "easy_cue_rand", "hard_cue_rand"])
+PRESETS["hard_nocue"] = dict(PRESETS["hard_onc"])
+
+
+# (2027-01-01) highway-env (closed_loop_highway): its own IDM / MOBIL traffic on a multi-lane highway, ego longitudinal
+# control only. v_set = highway-env's ego start speed (its traffic drives 20-30 m/s); hard = denser traffic.
+HW = {"backend": "highway", "v_set": 25.0, "hw_lanes": 3, "hw_count": 30, "hw_density": 1.0}
+PRESETS["easy_hw"] = dict(HW)
+PRESETS["hard_hw"] = dict(HW, hw_density=1.6, hw_count=40)
+
+
+def eval_presets(preset):
+    """The presets a model learned in `preset` is evaluated in: itself + its hard version, or its eval_as list."""
+    return PRESETS[preset].get("eval_as", [preset, preset.replace("easy", "hard")])
+
+
 NOISE = {"none": None, "low": {"pos_sd": (0.2, 0.05), "v_sd": 0.1, "p_miss": 0.02},
          "high": {"pos_sd": (0.5, 0.15), "v_sd": 0.3, "p_miss": 0.08}}
 
@@ -176,6 +205,26 @@ def cutin_script(seed, env):
         cut = rng.random() < env["p_cut"]
         lat_v = rng.uniform(*env["cut_lat_v"])
         out.append((round(t, 1), frac, dv, lat_v if cut else None, seed * 151 + len(out)))
+
+
+def cue_script(seed, env, events, pl0):
+    """Front x of the parked cars (cue presets): beside the lead's position at each brake start ("brake"), or the same
+    number at random places along the route ("rand"). The lead's path is simulated from its script alone."""
+    if not env.get("cue"):
+        return []
+    assert not env.get("n_ahead"), "cue presets: the lead must follow its script only"
+    if env["cue"] == "rand":
+        rng = random.Random(seed * 4_256_233 + 13)
+        return sorted(rng.uniform(pl0 + 20.0, pl0 + env["v_set"] * env["duration_s"]) for _ in events)
+    lead, x, v, out, starts = Lead(events, env), pl0, env["v_set"], [], [e[0] + env["cue_after_s"] for e in events]
+    for k in range(int(round(env["duration_s"] / DT)) + 1):
+        t = round(k * DT, 1)
+        if starts and abs(t - starts[0]) < DT / 2:
+            out.append(x)
+            starts.pop(0)
+        v = max(v + lead.accel(t, v) * DT, 0.0)
+        x += v * DT
+    return out
 
 
 def overlap(a, b):
@@ -464,6 +513,9 @@ POLICIES = {p.name: p for p in (Cruise, Slow, AEB, TrueR3, Follow, AEBp, R3p, Fo
 def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None, stop_s=None):
     """noise: a NOISE entry; the policy (and the kept frames, i.e. what a learner sees) get the noisy view.
     stop_s: end the episode at this time (counterfactual forks, closed_loop_fork); the world is the same up to it."""
+    if env.get("backend") == "highway":
+        from src.exp_roadpp.synth.sumo import closed_loop_highway as HWE
+        return HWE.run_episode(seed, policy, env, keep_frames, noise, stop_s)
     rng = random.Random(seed * 2_654_435 + 1)
     nrng = random.Random(seed * 3_141_593 + 7)
     gap0 = rng.uniform(*env["gap0_m"])
@@ -484,6 +536,7 @@ def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None, stop_s=Non
     cut_plan, cut = cutin_script(seed, env), {}           # id -> [x_front, y, v, a, Lead, lat_v or None, t_lc]
     cut_starts, obs, hit, nprev = [], [], None, {}
     fr_on, front_onsets = {}, []                  # brake onsets of whichever vehicle is truly in front of me
+    parked, cue_onsets = cue_script(seed, env, events, pl), []    # front x of the parked cars; my brakes next to one
     for k in range(n + 1):
         t = round(k * DT, 1)
         for i, (ts, x0, v0, ev) in enumerate(onc_plan):
@@ -496,6 +549,9 @@ def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None, stop_s=Non
             w["veh"][i] = _veh_onc(o[0], o[1], o[2], env.get("onc_y", 3.5))
         for i, c in enumerate(plt):
             w["veh"][f"fw{i + 1}"] = _veh(c[0], c[1], c[2])
+        for i, xp in enumerate(parked):
+            if pe - 100.0 < xp < pe + 250.0:
+                w["veh"][f"park{i}"] = dict(_veh(xp, 0.0, 0.0), y=env["cue_y"], lane="shoulder", lane_index=-1)
         for i, (ts, frac, dv, lv, ss) in enumerate(cut_plan):
             if f"cut{i}" not in cut and abs(t - ts) < DT / 2:
                 v0 = max(ve - dv, 2.0)                      # slower than me; at the change point its rear at frac x gap
@@ -531,6 +587,8 @@ def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None, stop_s=Non
                         front_onsets.append(t)
         if ego_on.step(w["veh"]["ego"]):
             ego_onsets.append(t)
+            if any(0.0 < xp - CAR["length"] - pe <= env.get("cue_see_m", 0.0) for xp in parked):
+                cue_onsets.append(t)
         if lead_on.step(w["veh"]["lead"]):
             lead_onsets.append(t)
         if gap_of(w) <= 0.0:
@@ -585,6 +643,7 @@ def run_episode(seed, policy, env=ENV, keep_frames=False, noise=None, stop_s=Non
            "t_collision": collided_t, "min_gap": round(min(gaps), 2), "min_ttc": round(min(ttcs), 2),
            "near_miss": min(ttcs) < env["near_ttc"], "ego_brakes": ego_onsets, "lead_brakes": lead_onsets,
            "unnecessary": len(unnec), "hard_brake_steps": hard,
+           "cue_unnecessary": sum(t in cue_onsets for t in unnec),
            "mean_speed": round((frames[-1]["veh"]["ego"]["lane_pos"] - env["ego_start_m"]) / max(dur, DT), 3),
            "duration": dur, "platoon_collisions": plt_coll, "hit": hit, "cut_starts": cut_starts,
            "hit_cut": bool(hit and hit.startswith("cut")), "lead_events": [list(map(lambda x: round(x, 2), e)) for e in events]}
@@ -610,6 +669,8 @@ def summarize(results, policies):
                   "mean_speed_ok": (sum(r["mean_speed"] for r in rs if not r["collided"])
                                     / max(sum(not r["collided"] for r in rs), 1)),
                   "cutins_per_min": sum(len(r.get("cut_starts", [])) for r in rs) / sum(r["duration"] for r in rs) * 60,
+                  # (2027-01-01) unnecessary brakes with a parked car (the nuisance cue) 0-40 m ahead
+                  "cue_unnec_per_min": sum(r.get("cue_unnecessary", 0) for r in rs) / sum(r["duration"] for r in rs) * 60,
                   "coll_per_cutin": (sum(r.get("hit_cut", False) for r in rs)
                                      / max(sum(len(r.get("cut_starts", [])) for r in rs), 1))}
     return out

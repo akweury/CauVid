@@ -337,7 +337,7 @@ def curve_job(job):
     pols = train_all(env, range(100_000 + 1000 * d, 100_000 + 1000 * d + n_learn),
                      range(2_000_000 + 10_000 * d, 2_000_000 + 10_000 * d + n_drives), nz, which=names)
     out = {"draw": d, "drives": n_drives, "eval": {}}
-    for ev in (preset, preset.replace("easy", "hard")):
+    for ev in C.eval_presets(preset):
         e = dict(C.ENV, **C.PRESETS[ev])
         for name, mk in pols.items():
             rs = [C.run_episode(s, mk(e), env=e, noise=nz) for s in range(EVAL_SEED0, EVAL_SEED0 + n_eval)]
