@@ -159,6 +159,9 @@ def train_bc(demos, drives, v_set, kind="gbm", filtered=False):
         T = len(r["frames"])
         keep = np.ones(T, bool) if not r["collided"] else np.arange(T) < T - 1 - M.H
         X.append(knn[keep]), y.append(tgt[keep])
+    if not sum(len(x) for x in X):      # (2027-01-01, highway-env) every run crashed within H of its start: keep all frames
+        X = [episode_feats(r["frames"], v_set)[0] for r in demos + (drives if filtered else [])]
+        y = [_ego_acc_next(r["frames"]) for r in demos + (drives if filtered else [])]
     X, y = np.concatenate(X), np.concatenate(y)
     model = {"gbm": lambda: HistGradientBoostingRegressor(max_iter=200, random_state=0),
              "mlp": lambda: make_pipeline(StandardScaler(), MLPRegressor(hidden_layer_sizes=(64, 64), max_iter=500, random_state=0)),
