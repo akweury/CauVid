@@ -641,7 +641,8 @@ def grid(args):
     import json, os, time
     from multiprocessing import Pool
     learned = tuple(args.learned) if args.learned != ["none"] else ()
-    jobs = [(d, args.preset, n, args.drives, args.eval, nl, args.noise, learned) for nl in (False, True)
+    lat_grid = (False,) if args.skip_no_lat else (False, True)
+    jobs = [(d, args.preset, n, args.drives, args.eval, nl, args.noise, learned) for nl in lat_grid
             for n in args.learn_grid for d in range(args.draws)]
     os.makedirs(args.out, exist_ok=True)
     t0 = time.time()
@@ -669,11 +670,11 @@ def grid(args):
     json.dump({"draws": res, "baselines": base, "args": vars(args)}, open(f"{args.out}/draws.json", "w"), indent=1)
     lines = [f"objects grid: preset {args.preset}, noise {args.noise}, {args.draws} draws per cell, drives {args.drives}, "
              f"eval {args.eval} seeds; demonstrators {DEMOS}", ""]
-    hdr = (f"{'cell':22s} {'env':13s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} "
+    hdr = (f"{'cell':22s} {'env':17s} {'coll mean':>9s} {'worst':>6s} {'coll>0':>6s} {'near':>6s} {'unnec/min':>9s} "
            f"{'v mean':>7s} {'v ok':>6s} {'cut/min':>7s} {'coll/cut':>8s} | {'v min':>6s} {'beside unsafe':>13s} "
            f"{'demo coll':>9s} {'extra drives':>12s} {'cue unn/min':>11s}")
     lines.append(hdr)
-    for nl in (False, True):
+    for nl in lat_grid:
         for n in args.learn_grid:
             rr = [r for r in res if r["no_lat"] == nl and r["learn"] == n]
             for ev in rr[0]["eval"]:
@@ -682,7 +683,7 @@ def grid(args):
                 b = np.mean([r["n_unsafe_beside"] > 0 for r in rr]); dc = np.mean([r["n_demo_coll"] for r in rr])
                 ex = np.mean([r.get("n_extra_drives", 0) for r in rr])
                 g = lambda k_: np.mean([r["eval"][ev].get(k_, np.nan) for r in rr])
-                lines.append(f"{('no_lat ' if nl else 'lat ') + f'N={n} x3 demos':22s} {ev:13s} {c.mean():9.3f} {c.max():6.3f} "
+                lines.append(f"{('no_lat ' if nl else 'lat ') + f'N={n} x3 demos':22s} {ev:17s} {c.mean():9.3f} {c.max():6.3f} "
                              f"{(c > 0).mean():6.2f} {nm.mean():6.3f} {u.mean():9.2f} {v.mean():7.2f} "
                              f"{g('mean_speed_ok'):6.2f} {g('cutins_per_min'):7.2f} {g('coll_per_cutin'):8.3f} | "
                              f"{v.min():6.2f} {b:13.2f} {dc:9.2f} {ex:12.2f} {g('cue_unnec_per_min'):11.2f}")
@@ -694,10 +695,27 @@ def grid(args):
             for name in rr[0]["learned"][ev]:
                 c = np.array([r["learned"][ev][name]["collision"] for r in rr])
                 g = lambda k: np.mean([r["learned"][ev][name][k] for r in rr])
-                lines.append(f"{name + f' N={n}':22s} {ev:13s} {c.mean():9.3f} {c.max():6.3f} {(c > 0).mean():6.2f} "
+                lines.append(f"{name + f' N={n}':22s} {ev:17s} {c.mean():9.3f} {c.max():6.3f} {(c > 0).mean():6.2f} "
                              f"{g('near_miss'):6.3f} {g('unnecessary_per_min'):9.2f} {g('mean_speed'):7.2f} "
                              f"{g('mean_speed_ok'):6.2f} {g('cutins_per_min'):7.2f} {g('coll_per_cutin'):8.3f} | "
                              f"cue unn/min {np.mean([r['learned'][ev][name].get('cue_unnec_per_min', np.nan) for r in rr]):.2f}")
+    paired = [ev for ev in C.eval_presets(args.preset) if C.nocue_of(ev) in C.eval_presets(args.preset)]
+    if paired:
+        lines.append("")
+        lines.append("parked cars, paired: extra unnecessary brakes/min = unn/min with the parked cars - without them (same "
+                     "seeds, same world otherwise); mean [95% CI over draws]; rules and learned baselines (lat cells)")
+        for n in args.learn_grid:
+            rr = [r for r in res if not r["no_lat"] and r["learn"] == n]
+            models = ["rules"] + list(rr[0]["learned"].get(paired[0], {}) if rr else [])
+            for name in models:
+                get = (lambda r, ev: r["eval"][ev]) if name == "rules" else (lambda r, ev: r["learned"][ev][name])
+                cells = []
+                for ev in paired:
+                    d_ = np.array([get(r, ev)["unnecessary_per_min"] - get(r, C.nocue_of(ev))["unnecessary_per_min"]
+                                   for r in rr])
+                    h = 1.96 * d_.std(ddof=1) / np.sqrt(len(d_)) if len(d_) > 1 else np.nan
+                    cells.append(f"{ev}: {d_.mean():+.2f} [{d_.mean() - h:+.2f}, {d_.mean() + h:+.2f}]")
+                lines.append(f"  {name + f' N={n}':18s} " + "  ".join(cells))
     lines.append("")
     lines.append("hand controllers (*_p: car in front selected from what is seen; r3 / aeb / follow / follow_oracle "
                  "read privileged truth):")
@@ -725,6 +743,7 @@ def main():
     ap.add_argument("--no_lat", action="store_true")
     ap.add_argument("--draws", type=int, default=0, help="> 0: grid mode, this many fresh demo / probe draws per cell")
     ap.add_argument("--learn_grid", type=int, nargs="+", default=[1, 2, 3])
+    ap.add_argument("--skip_no_lat", action="store_true", help="grid without the no_lat ablation cells")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default="closed_loop_objects_out")
     ap.add_argument("--noise", default="none", choices=list(C.NOISE))

@@ -16,6 +16,8 @@ cd "$(dirname "$0")/.."
 ROOT=${ROOT:-/storage-01/ml-jsha}
 DRAWS=${DRAWS:-50}; EVAL=${EVAL:-300}; WORKERS=${WORKERS:-100}; DRIVES=${DRIVES:-5}; PRESET=${PRESET:-easy_onc}
 NOISE=${NOISE:-none}; LEARNED=${LEARNED:-bc_gbm bc_mlp bc_tree bc_filt critic fqi iql}
+# (2027-01-02) LEARN_GRID="1 2 3" (demo sets per demonstrator), NOLAT=0 skips the no_lat ablation cells
+LEARN_GRID=${LEARN_GRID:-1 2 3}; NOLAT=${NOLAT:-1}; XARGS=""; [ "$NOLAT" = 0 ] && XARGS="--skip_no_lat"
 STAMP=$(date '+%Y%m%d_%H%M')
 O=$ROOT/CauVid_output/roadpp/closed_loop/sync/${STAMP}_objects_${PRESET}_noise$NOISE
 mkdir -p logs "$O"
@@ -24,6 +26,6 @@ log "objects grid (draws $DRAWS, drives $DRIVES, eval $EVAL) -> $O"
 source scripts/hw_pylib.sh
 docker run --rm -v "$ROOT":"$ROOT" -v "$PWD":/w -w /w -e OMP_NUM_THREADS=1 $HWENV cauvid-pipeline \
   python -m src.exp_roadpp.synth.sumo.closed_loop_objects --preset "$PRESET" --draws "$DRAWS" --drives "$DRIVES" \
-  --eval "$EVAL" --workers "$WORKERS" --learn_grid 1 2 3 --noise "$NOISE" --learned $LEARNED --out "$O" \
+  --eval "$EVAL" --workers "$WORKERS" --learn_grid $LEARN_GRID --noise "$NOISE" --learned $LEARNED --out "$O" $XARGS \
   && log "done" || log "FAILED"
 log "pull: ./sync_results.sh -e closed_loop -s $ROOT"

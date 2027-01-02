@@ -75,3 +75,16 @@ Chapters 1 (introduction), 2 (background: ILP, NeSy, αILP, causality, Rashomon 
 3. Time chapter (workshop paper or thesis-only).
 4. Integration experiment, after A and B; it is the material for chapter 7.
 5. Write the thesis: unify the notation, complete the theory, introduction and conclusion.
+
+## Where the closed-loop paper fits (proposal 2027-01-02, discussion with the user, not decided)
+
+Frame the thesis as a climb up the causal ladder on top of language -> scale -> time:
+- association (observe only): ROAD++ / SUMO video rules (ch. 5, time + real perception; C1 faithful, tie with GBM in accuracy);
+- intervention (the learner acts): paper A's k = 2 interventions for shortcuts, and the closed loop's own test drives (probe + targeted drives) that confirm or refute unsafe-state hypotheses (ch. 6);
+- counterfactual: the closed loop's fork tests (hold my speed / hide object j, re-simulate) check every stated reason (ch. 6).
+So the closed loop becomes the main evidence for RQ4 (causality through interaction), and adds the last step "from explaining to acting".
+Links to the earlier papers, to write explicitly:
+- Language (NeSy-π): the closed loop designs primitives (lane relation, ahead / behind, speed relation, sideways motion, approach) and learns the predicates on top (unsafe state sets, the two axis laws); the axis laws are a small case of invented predicates. Write the learned rules as clauses, e.g. forbid(keep) :- obj(O), in_my_lane(O), ahead(O), ego_faster(O), so they read in αILP / NeSy-π notation.
+- Scale (GRM, paper B): each object is judged alone and the allowed actions are intersected -> cost linear in the number of objects (highway-env 30-40 cars), where αILP grounding stops at about 5 objects.
+- Difference to state: αILP / NeSy-π / GRM learn from labels (positive / negative images); the closed loop learns from the outcomes of its own actions (few demos + its own drives).
+Integration chapter (ch. 7) = real to sim: rules / atoms learned on ROAD++ used and checked in the closed loop (after ICML).

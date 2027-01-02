@@ -90,10 +90,24 @@ PRESETS["easy_cue"] = dict(ONC, **CUE)
 PRESETS["hard_cue"] = dict(PRESETS["hard"], **ONC, **CUE)
 PRESETS["easy_cue_rand"] = dict(ONC, **dict(CUE, cue="rand"))
 PRESETS["hard_cue_rand"] = dict(PRESETS["hard"], **ONC, **dict(CUE, cue="rand"))
-PRESETS["easy_cue"]["eval_as"] = ["easy_cue", "hard_cue", "easy_cue_rand", "hard_cue_rand"]
+# (2027-01-02) the random parked cars farther from the lane (lateral-distance check: does a model use the lateral
+# position at all?); the same world otherwise
+PRESETS["easy_cue_rand_y8"] = dict(PRESETS["easy_cue_rand"], cue_y=-8.0)
+PRESETS["easy_cue_rand_y15"] = dict(PRESETS["easy_cue_rand"], cue_y=-15.0)
+# the same worlds without any parked car (the background for the paired difference: extra unnecessary brakes caused
+# by the parked cars = unn/min in the world with them - unn/min in the world without them, same seeds)
+NOCUE_EVAL = ["easy_nocue", "hard_nocue", "easy_cue_rand", "hard_cue_rand", "easy_cue_rand_y8", "easy_cue_rand_y15"]
+PRESETS["easy_cue"]["eval_as"] = ["easy_cue", "hard_cue"] + NOCUE_EVAL
 # the control: the same world without the cue (= easy_onc, the same demos / drives), tested in the random-cue world
-PRESETS["easy_nocue"] = dict(ONC, eval_as=["easy_nocue", "hard_nocue", "easy_cue_rand", "hard_cue_rand"])
+PRESETS["easy_nocue"] = dict(ONC, eval_as=list(NOCUE_EVAL))
 PRESETS["hard_nocue"] = dict(PRESETS["hard_onc"])
+
+
+def nocue_of(preset):
+    """The world without parked cars that `preset` differs from only by them (None: not a cue world)."""
+    if not PRESETS.get(preset, {}).get("cue"):
+        return None
+    return "hard_nocue" if preset.startswith("hard") else "easy_nocue"
 
 
 # (2027-01-01) highway-env (closed_loop_highway): its own IDM / MOBIL traffic on a multi-lane highway, ego longitudinal
