@@ -18,6 +18,7 @@ DRAWS=${DRAWS:-50}; EVAL=${EVAL:-300}; WORKERS=${WORKERS:-100}; DRIVES=${DRIVES:
 NOISE=${NOISE:-none}; LEARNED=${LEARNED:-bc_gbm bc_mlp bc_tree bc_filt critic fqi iql}
 # (2027-01-02) LEARN_GRID="1 2 3" (demo sets per demonstrator), NOLAT=0 skips the no_lat ablation cells
 LEARN_GRID=${LEARN_GRID:-1 2 3}; NOLAT=${NOLAT:-1}; XARGS=""; [ "$NOLAT" = 0 ] && XARGS="--skip_no_lat"
+HAND=${HAND:-1}; [ "$HAND" = 0 ] && XARGS="$XARGS --no_hand"     # HAND=0: skip the (serial) hand controllers
 STAMP=$(date '+%Y%m%d_%H%M')
 O=$ROOT/CauVid_output/roadpp/closed_loop/sync/${STAMP}_objects_${PRESET}_noise$NOISE
 mkdir -p logs "$O"

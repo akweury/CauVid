@@ -44,7 +44,9 @@ DT_DECIDE = 0.1
 EXTRA = 5           # at most this many targeted test drives for under-observed unsafe states
 MIN_OBS = 3         # fewer observations of an action in a state -> back off to the coarser state
 PURE = 0.9          # "always" with tracking noise: the state makes the distance decrease in >= 90% of its frames
-NEED_AXIS = os.environ.get("CLO_NEED_AXIS", "1") == "1"   # run-up conditions only on atoms no axis law uses (2026-12-31)
+NEED_AXIS = os.environ.get("CLO_NEED_AXIS", "1") == "1"
+NEED_CHECK = os.environ.get("CLO_NEED_CHECK", "1") == "1"     # (2027-01-02) test run-up conditions with own drives
+NEED_CHECK_MAX = 3                                              # at most this many of the EXTRA drives   # run-up conditions only on atoms no axis law uses (2026-12-31)
 ABS = ["brake", "hold", "up"]
 REL = ["rel_brake", "rel_up"]
 ACTS = ABS + REL
@@ -216,6 +218,8 @@ class Probe(C.Cruise):
         if self.seek is not None and t >= self.until and k is None:
             self.act_ = "up" if frames[-1]["veh"]["ego"]["speed"] < self.seek[2] - EPS_V else "hold"
             self.until = t + DT_DECIDE
+        elif k is not None and self.seek[3] is None:    # a check drive: do not react in the state under test
+            self.act_, self.until = "hold", t + DT_DECIDE
         elif k is not None:
             seen = self.seek[3].get(k, {})
             self.act_ = min(ACTS, key=lambda a: (len(seen.get(a, [])), self.rng.random()))
@@ -366,22 +370,29 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True, noise=None):
     # necessary conditions: atom values that hold throughout the run-up (H frames) to every collision, with the hit
     # object (>= PURE of those frames); an unsafe state must agree with them
     run, at_hit = defaultdict(Counter), defaultdict(set)
-    for r, objs, At, cf in per_demo:
-        for i, A in At.items():
-            idx = objs[i]["idx"]
-            if not hit_by(r, i, A, idx, cf):
-                continue
-            for j in range(len(idx)):
-                if cf - H <= idx[j] <= cf:
-                    for n, v in zip(NAMES[1:] if no_lat else NAMES, key(A, j, no_lat)):
-                        run[n][v] += 1
-                        if idx[j] == idx[-1]:           # the last observation of the hit object (contact)
-                            at_hit[n].add(v)
+
+    def add_runup(items):
+        for r, objs, At, cf in items:
+            for i, A in At.items():
+                idx = objs[i]["idx"]
+                if not hit_by(r, i, A, idx, cf):
+                    continue
+                for j in range(len(idx)):
+                    if cf - H <= idx[j] <= cf:
+                        for n, v in zip(NAMES[1:] if no_lat else NAMES, key(A, j, no_lat)):
+                            run[n][v] += 1
+                            if idx[j] == idx[-1]:           # the last observation of the hit object (contact)
+                                at_hit[n].add(v)
+
+    def necessary():
+        # ... and that also hold at the collision frame itself (a value that only dominates the run-up by chance, e.g.
+        # a long same-speed follow before a sudden stop, is not necessary: at contact the ego must be closing in)
+        return {n: c.most_common(1)[0][0] for n, c in run.items()
+                if c.most_common(1)[0][1] >= PURE * sum(c.values()) and at_hit[n] == {c.most_common(1)[0][0]}}
+
+    add_runup(per_demo)
     names = NAMES[1:] if no_lat else NAMES
-    # ... and that also hold at the collision frame itself (a value that only dominates the run-up by chance, e.g. a
-    # long same-speed follow before a sudden stop, is not necessary: at contact the ego must be closing in)
-    need = {n: c.most_common(1)[0][0] for n, c in run.items()
-            if c.most_common(1)[0][1] >= PURE * sum(c.values()) and at_hit[n] == {c.most_common(1)[0][0]}}
+    need = necessary()
     say("    necessary in the run-up to every collision: "
         + (", ".join(NM[n][v] for n, v in need.items()) if need else "(no collision seen)"))
     unsafe = set()
@@ -461,6 +472,38 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True, noise=None):
             say("    run-up conditions left to the axis laws: " + ", ".join(NM[n][v] for n, v in dropped.items())
                 + "; kept: " + (", ".join(NM[n][v] for n, v in need.items()) or "none"))
     space = list(itertools.product(*[vals[n] for n in names]))
+    # (2027-01-02, highway draw 21) a run-up condition is a hypothesis from the few collisions seen: all 7 demo crashes
+    # of a draw happened at a constant approach, so 'approach constant' became necessary and the ego kept its speed
+    # when the car ahead slowed down. Test it with the model's own drives: drive into the states that the axis laws
+    # call closing on both axes but the run-up conditions veto, and do not react there (hold). A collision adds its
+    # run-up to the evidence; a condition it breaks is dropped. Shares the EXTRA budget with the targeted drives.
+    n_check = 0
+    if NEED_CHECK:
+        def vetoed():
+            return {k for k in space if not all(k[names.index(n)] == v for n, v in need.items())
+                    and all(verdict(k).values())}
+        while need and n_check < NEED_CHECK_MAX:
+            vk = vetoed()
+            if not vk:
+                break
+            s_ = max(probe_seeds) + 100 + n_check
+            pol = Probe(env=env, seed=s_, seek=(vk, no_lat, v_top, None))
+            r_ = C.run_episode(s_, pol, env=env, keep_frames=True, noise=noise)
+            probes.append((r_, pol.log))
+            n_check += 1
+            if r_["collided"]:
+                ego_, objs_ = object_tracks(r_["frames"])
+                add_runup([(r_, objs_, all_atoms(ego_, objs_, v_top), len(r_["frames"]) - 1)])
+                new_need = necessary()
+                if NEED_AXIS:
+                    new_need = {n: v for n, v in new_need.items() if n not in in_law}
+                new_need = {n: v for n, v in new_need.items() if need.get(n) == v}    # only ever drop
+                if new_need != need:
+                    say(f"    check drive {n_check}: collision breaks the run-up condition(s) "
+                        + ", ".join(NM[n][v] for n, v in need.items() if n not in new_need))
+                    need = new_need
+        say(f"    check drives for the run-up conditions: {n_check}; kept: "
+            + (", ".join(NM[n][v] for n, v in need.items()) or "none"))
     for k in space:
         c = entries.get(k, Counter())
         ok_need = all(k[names.index(n)] == v for n, v in need.items())
@@ -499,7 +542,7 @@ def learn(env, demo_seeds, probe_seeds, no_lat=False, verbose=True, noise=None):
                 dvc[key(A, j, no_lat)][Lg[f]].append(A["gxr"][pos[f + W]] - A["gxr"][j])
     eff, gain = observe(probes)
     # targeted test drives: unsafe states in which some action was observed < 2 MIN_OBS times
-    n_extra = 0
+    n_extra = n_check
     while n_extra < EXTRA:
         todo = [k for k in unsafe if min(len(eff.get(k, {}).get(a, [])) for a in ACTS) < 2 * MIN_OBS]
         if not todo:
@@ -659,7 +702,7 @@ def grid(args):
     print(f"[clo] hand controllers ... (draws saved: {args.out}/draws.json)", flush=True)
     base = {}
     nz = C.NOISE[args.noise]
-    for ev in C.eval_presets(args.preset):
+    for ev in (C.eval_presets(args.preset) if not args.no_hand else []):
         e = dict(C.ENV, **C.PRESETS[ev])
         for name, cls in BASELINES.items():
             if (nz or e.get("backend") == "highway") and name in PRIVILEGED and name != "follow_oracle":
@@ -744,6 +787,7 @@ def main():
     ap.add_argument("--draws", type=int, default=0, help="> 0: grid mode, this many fresh demo / probe draws per cell")
     ap.add_argument("--learn_grid", type=int, nargs="+", default=[1, 2, 3])
     ap.add_argument("--skip_no_lat", action="store_true", help="grid without the no_lat ablation cells")
+    ap.add_argument("--no_hand", action="store_true", help="grid without the hand-controller evaluation (serial)")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default="closed_loop_objects_out")
     ap.add_argument("--noise", default="none", choices=list(C.NOISE))
